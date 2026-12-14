@@ -1,0 +1,13 @@
+[project]
+name = "mncf"
+version = "0.1.0"
+description = "Find It, Measure It: AI-guided correlative microscopy (SE / 4Q-BSD / EDS / AFM)"
+requires-python = ">=3.10"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100

@@ -1,0 +1,20 @@
+name: mncf
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy>=1.24
+  - scipy>=1.10
+  - scikit-image>=0.21
+  - tifffile>=2023.7.10
+  - pillow>=10.0
+  - h5py>=3.9
+  - pandas>=2.0
+  - matplotlib>=3.7
+  - plotly>=5.18
+  - streamlit>=1.32
+  - pytest>=7.4
+  - pip
+  - pip:
+      - anthropic>=0.40
+      - mcp>=1.0

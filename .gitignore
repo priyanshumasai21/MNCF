@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+.env
+*.egg-info/
+
+# datasets are large and distributed by the organisers: keep them out of git
+data/*
+!data/README.md
+
+# generated outputs (keep the folder)
+reports/*
+!reports/.gitkeep
