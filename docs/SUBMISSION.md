@@ -3,9 +3,9 @@
 ML for Microscopy Hackathon 3, December 15–17, 2026. Challenge 1.22, "Find It, Measure It".
 
 ## Required deliverables
-- [ ] Video, about 2 minutes
-- [ ] Summary, 1–2 pages (Google Docs preferred)
-- [ ] Code: GitHub link or shared drive folder (this repository)
+- [ ] Video, about 2 minutes. The script with timings is ready in `docs/VIDEO_SCRIPT.md`; recording still to do.
+- [x] Summary, 1–2 pages (Google Docs preferred): written as a 2-page Google Doc in the team Drive
+- [x] Code: https://github.com/priyanshumasai21/MNCF (make sure the judges can access it)
 
 ## Support
 Organizers are on Zoom and Slack daily from 7:30 PM to 3:30 AM IST. The Slack link is still to be shared.
