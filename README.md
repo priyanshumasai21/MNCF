@@ -263,6 +263,20 @@ pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 * Information-gain weights and costs are hand-set priors, not learned.
 * The curated references must be checked before citing.
 
+## Hackathon submission
+
+| Deliverable | Where |
+|---|---|
+| Code | this repository |
+| 1–2 page summary | Google Doc "MOBLANDS – Find It, Measure It – Summary", in the team's Google Drive |
+| ~2 min video | `docs/video/MOBLANDS_demo_captioned.mp4`, captions in `docs/video/captions.srt`, script in `docs/VIDEO_SCRIPT.md` |
+| Checklist | `docs/SUBMISSION.md` |
+
+### Running the co-pilot with live Valency MCP literature
+1. Set the server from your Valency setup guide: `export VALENCY_MCP_URL=https://<valency-server>/mcp`, plus `VALENCY_API_KEY` if Valency gives you a key. A local server can be set with `VALENCY_MCP_COMMAND` instead.
+2. Check the connection: `python tools/valency_check.py`. It lists the server's tools, runs one search and prints the references. Exit code 0 means the connection is live.
+3. Run online: `python evaluate.py` (without `--offline`). Each report's metrics JSON records whether Valency or the offline fallback supplied the references.
+
 ## Roadmap
 
 - [x] **Step 1:** layout, `data_loader.py`, `inspect_dataset.py`, `synthetic.py`, tests

@@ -15,6 +15,7 @@ Organizers are on Zoom and Slack daily from 7:30 PM to 3:30 AM IST. The Slack li
 - Free for academics. Sign up on Valency's site and follow its setup guide (linked from the resources page). Free Claude plans can run it.
 - Help is in the hackathon Slack channel (Tom Kissane, Valency).
 - Our position: `src/agent_copilot.py` already has `ValencyMCPProvider` (set `VALENCY_MCP_URL` or `VALENCY_MCP_COMMAND`, plus `VALENCY_API_KEY`), but it has only been tested against mocks.
+- Ready: `python tools/valency_check.py` tests the connection in one step (checked against a local stand-in MCP server).
 - To do: connect a real account, run the co-pilot live, and show real citations in the video and summary.
 
 ## Other notes
