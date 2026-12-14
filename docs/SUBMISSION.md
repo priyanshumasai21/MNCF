@@ -10,6 +10,17 @@ ML for Microscopy Hackathon 3, December 15–17, 2026. Challenge 1.22, "Find It,
 ## Support
 Organizers are on Zoom and Slack daily from 7:30 PM to 3:30 AM IST. The Slack link is still to be shared.
 
+## Valency MCP prize
+- Valency is sponsoring a prize for the best use of Valency MCP. It is judged on how well Valency helped the project, not on how many searches were run.
+- Free for academics. Sign up on Valency's site and follow its setup guide (linked from the resources page). Free Claude plans can run it.
+- Help is in the hackathon Slack channel (Tom Kissane, Valency).
+- Our position: `src/agent_copilot.py` already has `ValencyMCPProvider` (set `VALENCY_MCP_URL` or `VALENCY_MCP_COMMAND`, plus `VALENCY_API_KEY`), but it has only been tested against mocks.
+- To do: connect a real account, run the co-pilot live, and show real citations in the video and summary.
+
+## Other notes
+- The Miro board with this year's challenges opens December 14, 2026.
+- Microscope simulators (digital twins) from the community are listed on the resources page.
+
 ## Links
 - Resources: https://kaliningroup.github.io/mic_hackathon_3/resources/
 - Announcement (MNCF, CeNSE, IISc): https://www.linkedin.com/posts/mncf-cense-iisc-share-7510232795105943560-xOwO
