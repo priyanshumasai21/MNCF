@@ -222,7 +222,9 @@ with tab_bsd:
                               showscale=False), 1, 1)
             f2.add_trace(heat(zb, g, "height", plotly_scale(SEQ), lo, hi, units="nm",
                               colorbar_x=0.465), 1, 2)
-            r = zb - za
+            # FC: the benchmark's own residual (plane and Z-bias fitted jointly), so the
+            # map matches the class map and the report; Poisson: levelled difference
+            r = bm.residual["residual_nm"] if key == "frankot_chellappa" else zb - za
             v = float(np.nanpercentile(np.abs(r), 99)) or 1.0
             f2.add_trace(heat(r, g, "residual", plotly_scale(DIV), -v, v, units="nm",
                               colorbar_x=0.735), 1, 3)

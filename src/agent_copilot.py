@@ -478,7 +478,8 @@ class Copilot:
         for r in facts["registration"]:
             if r["method"] == "metadata_only":
                 c.append(f"`{r['field']}:{r['channel']}`: image registration was rejected "
-                         "(weak or implausible peak), so the stage metadata alignment is kept.")
+                         "(weak or implausible peak), so its initial alignment (stage metadata or the "
+                         "group leader's warp) is kept.")
             elif r["confidence"] is not None and r["confidence"] < 0.35:
                 c.append(f"`{r['field']}:{r['channel']}`: low registration confidence "
                          f"({r['confidence']:.2f}). Treat sub-µm overlays with caution.")
