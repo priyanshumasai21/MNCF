@@ -104,7 +104,7 @@ def test_nb3sn_hierarchy_and_coordinates(samples):
     assert ov.region.bounds == pytest.approx((-350, -350, 350, 350))
     assert c60.region.bounds == pytest.approx((-30, -285, 30, -225))
     # nested AFM given relative to parent -> translated into the stage frame
-    assert n20.region.bounds == pytest.approx((-8, -267, 12, -247))
+    assert n20.region.bounds == pytest.approx((-8, -251, 12, -231))
     assert n20.region.source == "parent_relative"
     afm = s.get("AFM_height", field_id="nested_afm_20um")
     assert afm.pixel_size_um == pytest.approx((0.125, 0.125))

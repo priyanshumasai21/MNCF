@@ -11,10 +11,10 @@ dependencies:
   - h5py>=3.9
   - pandas>=2.0
   - matplotlib>=3.7
-  - plotly>=5.18
-  - streamlit>=1.32
+  - plotly>=5.19
+  - streamlit>=1.50
   - pytest>=7.4
   - pip
   - pip:
-      - anthropic>=0.40
-      - mcp>=1.0
+      - anthropic>=2.21
+      - mcp>=2.3

@@ -108,13 +108,16 @@ def brass_phantom(seed: int = 0) -> Phantom:
     """Two-phase α/β brass: β (Zn-rich, higher mean Z) islands, polishing relief + scratches."""
     phase = _noise_field(seed, 80.0, 2.5)
     rough = _noise_field(seed + 1, 80.0, 0.3)
+    orient = _noise_field(seed + 2, 80.0, 6.0)  # grain orientation -> polishing rate
 
     def props(X, Y):
         p = phase(X, Y)
         beta = 1.0 / (1.0 + np.exp(-p / 0.08))  # soft phase boundary
         zn = 0.30 * (1 - beta) + 0.46 * beta
         scratch = 4.0 * np.exp(-((0.6 * X + 0.8 * Y) % 9.0 - 4.5) ** 2 / 0.05)
-        h = 12.0 * beta + 1.5 * rough(X, Y) - scratch  # nm; β stands proud after polishing
+        # β relief depends on grain orientation, so height is not a proxy for composition
+        relief = 10.0 * beta * np.tanh(1.5 * orient(X, Y))
+        h = relief + 1.5 * rough(X, Y) - scratch  # nm
         return {"c_Cu": 1 - zn, "c_Zn": zn, "height_nm": h, "phase_beta": beta}
 
     return Phantom("brass", ("Cu", "Zn"), props)
@@ -209,13 +212,20 @@ def slopes(height_nm: np.ndarray, win: Window) -> tuple[np.ndarray, np.ndarray]:
 
 
 def render_bsd_quadrants(r: dict, win: Window, rng: np.random.Generator, k: float = 6.0,
-                         noise: float = 0.01) -> dict[int, np.ndarray]:
-    """Forward model of the 4 BSD quadrants (see module docstring)."""
+                         noise: float = 0.01, z_leak_um: float = 0.0) -> dict[int, np.ndarray]:
+    """Forward model of the 4 BSD quadrants (see module docstring).
+
+    ``z_leak_um`` adds a Z-dependent asymmetry ``z_leak * ∇ln C · d_i``: a change
+    in composition then looks like a slope to the quadrant differences. This is
+    the composition bias that :mod:`src.bsd_geometry` has to detect.
+    """
     comp = (r["mean_Z"] / 30.0) ** 1.2
     gx, gy = slopes(r["height_nm"], win)
+    dx, dy = win.pixel_um
+    lcy, lcx = np.gradient(np.log(comp), dy, dx)
     out = {}
     for q, (ux, uy) in QUADRANT_DIRS.items():
-        sig = comp * (1 + k * (gx * ux + gy * uy))
+        sig = comp * (1 + k * (gx * ux + gy * uy) + z_leak_um * (lcx * ux + lcy * uy))
         out[q] = sig + noise * rng.standard_normal(sig.shape)
     return out
 
@@ -298,7 +308,8 @@ def _write_rpl(path: Path, cube: np.ndarray, disp_eV: float, pix_um: float) -> N
     cube.astype("<u2").tofile(path.with_suffix(".raw"))
 
 
-def write_brass(out: Path, seed: int = 0) -> Path:
+def write_brass(out: Path, seed: int = 0, errors: dict | None = None) -> Path:
+    errors = errors or {}
     rng = np.random.default_rng(seed)
     ph = brass_phantom(seed)
     root = out / "brass_CuZn"
@@ -315,7 +326,7 @@ def write_brass(out: Path, seed: int = 0) -> Path:
     _write_tif(root / "SEM" / "Brass_SE.tif", render_se(r, sem, rng).astype(np.float32))
     _write_json(root / "SEM" / "Brass_SE.json", {**common, "detector": "SE (ETD)"})
     _write_png(root / "SEM" / "Brass_SE_preview.png", render_se(r, sem, rng))
-    quads = render_bsd_quadrants(r, sem, rng)
+    quads = render_bsd_quadrants(r, sem, rng, noise=0.004, z_leak_um=2.5)
     for q, a in quads.items():
         _write_tif(root / "SEM" / f"Brass_BSD_Q{q}.tif", a.astype(np.float32))
     _write_json(root / "SEM" / "bsd_manifest.json", {
@@ -331,7 +342,7 @@ def write_brass(out: Path, seed: int = 0) -> Path:
                 {**common, "signal": "BSD 3D height reconstruction", "z_unit": "nm"})
     # AFM 20 µm inside the SEM field, exported as Gwyddion-style ASCII in metres
     afm = Window(sem.x + 12.0, sem.y + 8.0, 20, 20, 200, 200)
-    ra = ph.render(afm)
+    ra = ph.render(_shift(afm, errors.get("AFM")))  # metadata says `afm`; truth is shifted
     h_m = (ra["height_nm"] + 0.3 * rng.standard_normal(ra["height_nm"].shape)) * 1e-9
     hdr = "# Channel: Height\n# Width: 20.000 µm\n# Height: 20.000 µm\n# Value units: m\n"
     with open(root / "AFM" / "Brass_AFM_Height.txt", "w", encoding="utf-8") as fh:
@@ -342,7 +353,7 @@ def write_brass(out: Path, seed: int = 0) -> Path:
                  "z_unit": "m", "mode": "AFM topography"})
     # EDS: maps (TIFF, coarser grid), spectrum image (RPL/RAW), point spectrum (EMSA)
     eds = Window(sem.x, sem.y, sem.w, sem.h, 64, 64)
-    re_ = ph.render(eds)
+    re_ = ph.render(_shift(eds, errors.get("EDS")))
     eds_meta = {"field_of_view": {"value": 40, "unit": "um"},
                 "stage": {"center": {"x": stage_c[0], "y": stage_c[1], "unit": "µm"}},
                 "units": "counts"}
@@ -351,7 +362,7 @@ def write_brass(out: Path, seed: int = 0) -> Path:
         _write_json(root / "EDS" / f"Brass_EDS_{el}_{line}.json", eds_meta)
     si = Window(sem.x, sem.y, sem.w, sem.h, 32, 32)
     energy = np.arange(1024) * 0.02
-    cube = render_si(ph.render(si), ph.elements, energy, rng)
+    cube = render_si(ph.render(_shift(si, errors.get("EDS"))), ph.elements, energy, rng)
     _write_rpl(root / "EDS" / "Brass_EDS_SI.rpl", cube, 20.0, si.w / si.nx)
     _write_json(root / "EDS" / "Brass_EDS_SI.json",
                 {"stage": {"center": {"x": stage_c[0], "y": stage_c[1], "unit": "µm"}}})
@@ -360,7 +371,8 @@ def write_brass(out: Path, seed: int = 0) -> Path:
     return root
 
 
-def write_ps_ldpe(out: Path, seed: int = 0) -> Path:
+def write_ps_ldpe(out: Path, seed: int = 0, errors: dict | None = None) -> Path:
+    errors = errors or {}
     rng = np.random.default_rng(seed + 10)
     ph = ps_ldpe_phantom(seed)
     root = out / "PS_LDPE_polymer"
@@ -374,6 +386,9 @@ def write_ps_ldpe(out: Path, seed: int = 0) -> Path:
     _write_tif(root / "PS-LDPE_BSD_4Q_stack.tif",
                np.stack([quads[q] for q in (1, 2, 3, 4)]).astype(np.float32))
     files.append({"file": "PS-LDPE_BSD_4Q_stack.tif", "detector": "BSD", "unit": "a.u."})
+    if errors.get("SPM"):  # the SPM scan is offset from the SEM scan it is labelled with
+        r = {**r, **{k: v for k, v in ph.render(_shift(win, errors["SPM"])).items()
+                     if k in ("height_nm", "friction", "modulus_MPa", "adhesion_nN")}}
     np.save(root / "afm_topography.npy", (r["height_nm"] + 0.5 * rng.standard_normal(
         r["height_nm"].shape)).astype(np.float32))
     files.append({"file": "afm_topography.npy", "channel": "AFM height", "unit": "nm"})
@@ -401,7 +416,8 @@ def write_ps_ldpe(out: Path, seed: int = 0) -> Path:
     return root
 
 
-def write_nb3sn(out: Path, seed: int = 0) -> Path:
+def write_nb3sn(out: Path, seed: int = 0, errors: dict | None = None) -> Path:
+    errors = errors or {}
     rng = np.random.default_rng(seed + 20)
     ph = nb3sn_phantom(seed)
     root = out / "Nb3Sn_wire"
@@ -437,10 +453,10 @@ def write_nb3sn(out: Path, seed: int = 0) -> Path:
                                             "center": {"x": c60.center[0], "y": c60.center[1],
                                                        "unit": "µm"}}})
     # 20 µm nested AFM, position given relative to its parent field
-    n20 = Window(c60.x + 22, c60.y + 18, 20, 20, 160, 160)
+    n20 = Window(c60.x + 22, c60.y + 34, 20, 20, 160, 160)
     d = root / "nested_afm_20um"
     d.mkdir(parents=True, exist_ok=True)
-    r = ph.render(n20)
+    r = ph.render(_shift(n20, errors.get("nested_afm_20um")))
     np.savetxt(d / "AFM_20um_height.txt", r["height_nm"] + 0.2 * rng.standard_normal(
         r["height_nm"].shape), fmt="%.4f")
     np.savetxt(d / "AFM_20um_phase.txt", r["afm_phase_deg"] + 0.3 * rng.standard_normal(
@@ -448,7 +464,7 @@ def write_nb3sn(out: Path, seed: int = 0) -> Path:
     _write_json(d / "metadata.json", {
         "parent_field": "correlated_60um", "coordinate_frame": "parent",
         "scan_size": {"value": 20, "unit": "µm"},
-        "offset": {"x": 22.0, "y": 18.0, "unit": "µm"},
+        "offset": {"x": 22.0, "y": 34.0, "unit": "µm"},
         "channels": {"AFM_20um_height.txt": {"unit": "nm"},
                      "AFM_20um_phase.txt": {"unit": "deg"}}})
     return root
@@ -456,21 +472,47 @@ def write_nb3sn(out: Path, seed: int = 0) -> Path:
 
 WRITERS = {"brass": write_brass, "ps_ldpe": write_ps_ldpe, "nb3sn": write_nb3sn}
 
+#: Metadata errors injected by ``write_synthetic_dataset(..., inject_errors=True)``:
+#: true position = metadata position + error (µm), so a correct registration reports
+#: ``correction_um == error`` for the named channel group / field.
+INJECTED_ERRORS_UM = {
+    "brass": {"AFM": (0.7, -1.1), "EDS": (0.45, 0.3)},
+    "ps_ldpe": {"SPM": (0.6, -0.45)},
+    "nb3sn": {"nested_afm_20um": (0.5, -0.4)},
+}
+
+
+def _shift(w: Window, e) -> Window:
+    if not e:
+        return w
+    return Window(w.x + e[0], w.y + e[1], w.w, w.h, w.nx, w.ny)
+
 
 def write_synthetic_dataset(out_dir: str | Path, which=("brass", "ps_ldpe", "nb3sn"),
-                            seed: int = 0) -> dict[str, Path]:
+                            seed: int = 0, inject_errors: bool = False) -> dict[str, Path]:
+    """Write the phantoms. With ``inject_errors`` the metadata is wrong by
+    :data:`INJECTED_ERRORS_UM` and ``ground_truth.json`` records the truth."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    return {k: WRITERS[k](out, seed) for k in which}
+    errs = INJECTED_ERRORS_UM if inject_errors else {}
+    paths = {k: WRITERS[k](out, seed, errs.get(k)) for k in which}
+    _write_json(out / "ground_truth.json", {
+        "generator": "src.synthetic", "seed": seed,
+        "injected_registration_errors_um": {k: {g: list(v) for g, v in errs.get(k, {}).items()}
+                                            for k in which},
+        "convention": "true_position = metadata_position + error; expect correction_um == error"})
+    return paths
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="data/synthetic")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--inject-errors", action="store_true",
+                    help="write wrong stage metadata (ground truth in ground_truth.json)")
     ap.add_argument("--only", nargs="*", choices=list(WRITERS), default=list(WRITERS))
     a = ap.parse_args()
-    for k, p in write_synthetic_dataset(a.out, a.only, a.seed).items():
+    for k, p in write_synthetic_dataset(a.out, a.only, a.seed, a.inject_errors).items():
         print(f"{k:8s} -> {p}")
 
 

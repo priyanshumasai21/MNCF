@@ -1,0 +1,106 @@
+"""Planner: JSON schema, physical boxes, ranking, policy behaviour."""
+
+import json
+
+import numpy as np
+import pytest
+
+from src.feature_planner import (ACQUISITIONS, SURVEY_SUFFICIENT_BELOW, UNCERTAINTY_WEIGHTS,
+                                 compute_feature_maps, plan_field)
+
+ROI_KEYS = {"roi_id", "rank", "field_id", "type", "box_um", "center_um", "interest",
+            "channel_evidence", "uncertainty", "recommended_next_step", "z_bias_risk",
+            "priority"}
+STEP_KEYS = {"action_id", "modality", "box_um", "estimated_cost_min", "information_gain",
+             "value_per_min", "tier", "justification"}
+BOX_KEYS = {"x", "y", "width", "height"}
+
+
+def _inside(b, reg, tol):
+    return (b["x"] >= reg.x_um - tol and b["y"] >= reg.y_um - tol
+            and b["x"] + b["width"] <= reg.x_um + reg.width_um + tol
+            and b["y"] + b["height"] <= reg.y_um + reg.height_um + tol)
+
+
+@pytest.mark.parametrize("sample", ["brass", "ps_ldpe", "nb3sn"])
+def test_plan_schema_and_json(results, sample):
+    res = results[sample]
+    plan = res.plan_json()
+    json.dumps(plan)  # must be JSON-serialisable
+    rois = plan["rois"]
+    assert 1 <= len(rois) <= 12
+    assert [r["rank"] for r in rois] == list(range(1, len(rois) + 1))
+    assert len({r["roi_id"] for r in rois}) == len(rois)
+    for r in rois:
+        assert ROI_KEYS <= set(r), set(r) ^ ROI_KEYS
+        step = r["recommended_next_step"]
+        assert STEP_KEYS <= set(step)
+        assert BOX_KEYS == set(r["box_um"]) and BOX_KEYS == set(step["box_um"])
+        assert step["action_id"] in set(ACQUISITIONS) | {"survey_sufficient"}
+        assert 0.0 <= r["uncertainty"]["total"] <= 1.0
+        assert set(r["uncertainty"]["components"]) <= set(UNCERTAINTY_WEIGHTS)
+        assert all(0.0 <= v <= 1.0 for v in r["uncertainty"]["components"].values())
+        assert r["channel_evidence"] and all(0 <= v["strength"] <= 1
+                                             for v in r["channel_evidence"].values())
+        assert len(step["justification"]) > 40
+
+
+@pytest.mark.parametrize("sample", ["brass", "ps_ldpe", "nb3sn"])
+def test_boxes_inside_registered_field(results, sample):
+    res = results[sample]
+    for r in res.plan["rois"]:
+        reg = res.stacks[r["field_id"]].grid.region
+        assert _inside(r["box_um"], reg, 1e-6)
+        nb = r["recommended_next_step"]["box_um"]
+        assert _inside(nb, reg, nb["width"])  # point boxes may straddle the edge
+        a = ACQUISITIONS.get(r["recommended_next_step"]["action_id"])
+        if a and a.box_scale == 0.0:
+            assert nb["width"] == pytest.approx(max(a.min_box_um,
+                                                    2 * res.stacks[r["field_id"]].grid.dx),
+                                                abs=1e-3)
+
+
+def test_priority_sorted_and_recommendations_diverse(results):
+    actions = set()
+    for res in results.values():
+        pr = [r["priority"] for r in res.plan["rois"]]
+        assert pr == sorted(pr, reverse=True)
+        actions |= {r["recommended_next_step"]["action_id"] for r in res.plan["rois"]}
+    # the policy must not collapse onto a single modality
+    assert len(actions) >= 3, actions
+
+
+def test_bsd_afm_discrepancy_only_where_afm(results):
+    res = results["brass"]
+    fm = compute_feature_maps(res.stacks["SEM+EDS"], res.benchmarks["SEM+EDS"])
+    if "bsd_afm_discrepancy" in fm.maps:
+        afm = res.stacks["SEM+EDS"].layers.get("AFM_height")
+        assert afm is not None
+        outside = ~np.isfinite(afm)
+        assert np.nanmax(np.where(outside, fm.maps["bsd_afm_discrepancy"], 0)) == 0
+
+
+def test_no_afm_recommended_inside_existing_afm_scan(results):
+    """Where AFM already covers the ROI, the policy should ask for chemistry, not AFM."""
+    res = results["brass"]
+    for r in res.plan["rois"]:
+        if r["field_id"] == "AFM":
+            assert r["recommended_next_step"]["action_id"] != "afm"
+
+
+def test_featureless_field_is_survey_sufficient(results):
+    st = results["brass"].stacks["AFM"]
+    import copy
+    flat = copy.copy(st)
+    rng = np.random.default_rng(0)
+    flat.layers = {n: 1.0 + 1e-3 * rng.standard_normal(a.shape)
+                   for n, a in st.layers.items() if n in ("SE", "AFM_height")}
+    flat.units = {n: st.units[n] for n in flat.layers}
+    flat.modality = {n: st.modality[n] for n in flat.layers}
+    flat.confidence = {n: 1.0 for n in flat.layers}
+    flat.residual_um = np.zeros_like(st.residual_um)
+    p = plan_field(flat, None, sample_type="brass")
+    for r in p["rois"]:
+        tot = r["uncertainty"]["total"]
+        if tot < SURVEY_SUFFICIENT_BELOW:
+            assert r["recommended_next_step"]["action_id"] == "survey_sufficient"

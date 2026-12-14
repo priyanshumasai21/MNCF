@@ -9,12 +9,12 @@ h5py>=3.9            # optional: HDF5/EMD exports
 # Analysis, reporting, dashboard (Step 3)
 pandas>=2.0
 matplotlib>=3.7
-plotly>=5.18
-streamlit>=1.32
+plotly>=5.19
+streamlit>=1.50
 
 # LLM + MCP literature grounding (optional; pipeline has an offline fallback)
-anthropic>=0.40
-mcp>=1.0
+anthropic>=2.21         # server-side refusal fallbacks (fallbacks="default")
+mcp>=2.3
 
 # Tests
 pytest>=7.4

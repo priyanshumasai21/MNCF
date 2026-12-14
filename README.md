@@ -12,8 +12,10 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **Step 1 done** (repository layout, unified loader, dataset inspector,
-> synthetic phantoms and tests). Steps 2–3 are planned, see the [roadmap](#roadmap).
+> Status: **all three steps are implemented and tested** (104 tests). The real
+> challenge files are not in this repository. Every number below comes from seeded
+> synthetic phantoms with known ground truth (see [Results](#results-on-synthetic-ground-truth)).
+> Run `python evaluate.py --data data/` once the datasets are in `data/`.
 
 ---
 
@@ -24,18 +26,18 @@ MNCF/
 ├── README.md
 ├── requirements.txt / environment.yml / pyproject.toml
 ├── inspect_dataset.py          # CLI: channels, units, bounds, hierarchy, missing channels
-├── app.py                      # [Step 3] Streamlit + Plotly judge dashboard
-├── evaluate.py                 # [Step 3] headless end-to-end benchmark on all 3 samples
+├── app.py                      # Streamlit + Plotly dashboard
+├── evaluate.py                 # headless end-to-end run + checks + ground-truth benchmark
 ├── src/
-│   ├── data_loader.py          # [Step 1] CorrelativeSample / Field / Channel / ScanRegion
-│   ├── synthetic.py            # [Step 1] physically consistent multi-modal phantoms
-│   ├── registration.py         # [Step 2] metadata init → NMI/phase-corr → affine → TPS
-│   ├── bsd_geometry.py         # [Step 2] 4Q-BSD composition + Frankot-Chellappa height vs AFM
-│   ├── feature_planner.py      # [Step 3] ROI detection, info-gain/cost ranking, next step
-│   └── agent_copilot.py        # [Step 3] LLM + Valency MCP grounding, reports, offline mode
-├── tests/
-│   ├── conftest.py             # builds synthetic datasets once per session
-│   └── test_data_loader.py
+│   ├── data_loader.py          # CorrelativeSample / Field / Channel / ScanRegion
+│   ├── synthetic.py            # physically consistent phantoms (+ injected stage errors)
+│   ├── registration.py         # metadata init → phase corr/NMI → affine → TPS; confidence
+│   ├── bsd_geometry.py         # 4Q-BSD composition + Frankot-Chellappa/Poisson height vs AFM
+│   ├── feature_planner.py      # ROI detection, uncertainty, information gain vs cost
+│   ├── agent_copilot.py        # Claude + Valency MCP grounding, reports, offline mode
+│   ├── pipeline.py             # load → align → resample → benchmark → plan (shared)
+│   └── viz.py                  # palette + static figures
+├── tests/                      # loader, registration, BSD, planner, co-pilot, evaluate
 ├── data/                       # datasets go here (git-ignored) — see data/README.md
 └── reports/                    # <sample>_report.md, <sample>_metrics.json, figures
 ```
@@ -46,7 +48,9 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 61 tests, ~2 s
+pytest                                       # 104 tests, ~30 s
+python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
+streamlit run app.py                         # dashboard
 ```
 
 `inspect_dataset.py` exits with status 1 if any expected channel is missing, so it can
@@ -115,16 +119,160 @@ check the result against their JSON sidecars, and add any new spelling to the
 `_CTX` patterns or key lists in `data_loader.py`. The test table in
 `tests/test_data_loader.py::test_classify` makes that a one-line change.
 
+## Step 2: Registration (`src/registration.py`)
+
+Every channel is resampled onto one µm grid per field. The warp *pulls* true-frame
+coordinates into a channel's metadata frame, so `correction_um` reads as "the stage
+metadata was off by this much".
+
+1. **Metadata initialisation** from `ScanRegion`. Parent-relative offsets are composed
+   and fields without a position are located by template matching (`locate_in_parent`).
+2. **Coarse translation** by phase correlation. It is partially whitened, finds a
+   sub-pixel peak and reports a peak-to-sidelobe ratio (PSR). Four representations are
+   tried (intensity/gradient pairs), because SE and AFM height relate through slope
+   rather than intensity.
+3. **Affine refinement** maximises normalised mutual information (Powell, bounded). It is
+   kept only if NMI improves.
+4. **Local residuals:** 4×4 tile phase correlation gives a residual map. For SPM, an
+   optional thin-plate-spline displacement field corrects scan drift.
+5. **Gate and confidence:** a weak peak that implies a big jump is rejected and the
+   metadata is kept. Confidence = 0.4·PSR + 0.3·NMI + 0.3·tile agreement, each in [0, 1].
+
+Channels are grouped (SE, BSD, EDS, SPM). Group members that share a scan inherit their
+leader's warp. EDS is registered against the BSD sum, because both carry composition
+contrast and brass SE does not.
+
+## Step 2: BSD geometry (`src/bsd_geometry.py`)
+
+* Composition is `ΣQ / median`. Slopes are `(Q1−Q3)/ΣQ` and `(Q4−Q2)/ΣQ`.
+* The quadrant-to-axis assignment is chosen as the best of 8 dihedral options against
+  AFM slopes, so a mislabelled detector is detected and reported.
+* Gain is calibrated in the *height* domain, `z_AFM ≈ g·z_unit`, with 2-fold left/right
+  cross-validation. A slope-domain fit is biased low by quadrant noise.
+* Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver.
+* Metrics against AFM: plane-levelled RMSE, MAE, bias, RMSE/AFM rms, Pearson r, SSIM.
+  The saved vendor BSD height reconstruction is benchmarked the same way.
+* **Geometry vs composition:** `z_BSD − z_AFM` is regressed jointly on a plane and the
+  composition map. The composition-locked part is the Z-bias. Each pixel is labelled
+  *agree*, *Z-biased* or *AFM needed*.
+
+## Step 3: Planner, co-pilot, evaluation, dashboard
+
+**`feature_planner.py`.** It builds 0–1 feature maps: phase boundary, EDS gradient,
+inclusion (multi-scale LoG), void/pit, topography, mechanical contrast, and BSD-vs-AFM
+discrepancy. It scans windows at three scales and applies NMS within and across nested
+fields. Each ROI gets an uncertainty vector:
+
+* cross-modal disagreement,
+* registration residual and confidence,
+* EDS counting statistics on the native grid,
+* BSD-vs-AFM discrepancy,
+* unknown topography or mechanics.
+
+Each acquisition (zoom BSD 1 min, point EDS 2, EDS map 15, AFM 20, FIRE 25) removes part
+of that uncertainty. The recommended step maximises
+`information gain − 0.012·minutes`. Further rules:
+
+* Zoom BSD is discounted where the Z-bias risk is high.
+* AFM is discounted where AFM already exists.
+* Material priors apply: EDS and BSD carry little contrast in PS/LDPE, and ΔZ = 1 in Cu-Zn.
+
+ROI output (JSON):
+
+```json
+{"roi_id": "brass-01", "field_id": "SEM+EDS", "type": "inclusion / particle",
+ "box_um": {"x": 1242.5, "y": -338.75, "width": 5.0, "height": 5.0},
+ "channel_evidence": {"EDS": {"strength": 0.36, "share": 0.21}, "...": {}},
+ "uncertainty": {"total": 0.76, "components": {"bsd_afm_discrepancy": 0.58, "eds_snr": 0.32}},
+ "z_bias_risk": {"value": 0.57, "source": "BSD-vs-AFM class map"},
+ "recommended_next_step": {"action_id": "point_eds", "modality": "Point EDS spectrum",
+   "box_um": {"x": 1246.08, "y": -336.42, "width": 0.5, "height": 0.5},
+   "estimated_cost_min": 2.0, "information_gain": 0.43,
+   "justification": "BSD-vs-AFM discrepancy (strength 0.73); total uncertainty 0.77 …"}}
+```
+
+**`agent_copilot.py`.** It writes `reports/<sample>_report.md` and
+`reports/<sample>_metrics.json`. Each records a UTC timestamp, the SHA-256 of all input
+files, package versions, registration quality, the BSD benchmark, ranked ROIs with
+literature, computed caveats and references. Apart from the timestamp the output is
+byte-reproducible.
+
+* **Literature:** a Valency MCP server via the official `mcp` SDK (streamable HTTP or
+  stdio), with automatic fallback to a curated offline knowledge base. Curated entries
+  are labelled *verify before citing*. Retrieval is per material system, so polymer
+  physics is never cited for brass.
+* **Reasoning:** Claude (`claude-opus-5-5`, effort `medium`) writes the interpretation
+  from the computed facts and numbered references only. Server-side refusal fallbacks
+  are enabled (`fallbacks="default"`). Citations are checked against the supplied list.
+  Without credentials, or with `--offline`, a deterministic interpretation is used.
+
+| Variable | Purpose |
+|---|---|
+| `VALENCY_MCP_URL` / `VALENCY_MCP_COMMAND` | Valency MCP endpoint (HTTP) or stdio command |
+| `VALENCY_MCP_TOOL`, `VALENCY_API_KEY` | tool name (default: first `*search*` tool), bearer token |
+| `MNCF_LLM_MODEL` | override the Claude model |
+| `MNCF_OFFLINE=1` | force offline mode |
+
+Claude credentials: `ant auth login   # or set ANTHROPIC_API_KEY`.
+
+**`evaluate.py`.** It runs every sample, writes reports and figures (overlay with ROIs,
+registration residual, BSD vs AFM) and verifies:
+
+* JSON schema and µm boxes inside the registered field,
+* confidence and uncertainty ranges, literature attached to each ROI.
+
+On synthetic data it also checks recovery of the injected stage errors and BSD accuracy.
+The summary goes to `reports/benchmark_summary.json` and the exit code is non-zero on
+failure.
+
+**`app.py`.** Sample switcher with four tabs:
+
+* **Correlative Layer Explorer:** base layer plus up to 3 overlays with opacity
+  sliders, µm axes, ROI boxes, residual map and registration table.
+* **BSD vs AFM Benchmark:** metric cards, 2D maps (AFM, BSD, residual, class map),
+  3D surfaces and an integrator comparison.
+* **AI Measurement Planner:** clickable ROI markers, evidence and uncertainty bars,
+  the next-measurement box, literature rationale and JSON download.
+* **Report:** generate and download the report and metrics.
+
+## Results on synthetic ground truth
+
+From `python evaluate.py --offline` (seed 0). Stage metadata was made wrong on purpose
+(`write_synthetic_dataset(..., inject_errors=True)`).
+
+| Sample | Registration (injected → recovered, µm) | Error |
+|---|---|---|
+| Brass AFM field | (0.70, −1.10) → (0.68, −1.09) | 0.03 µm |
+| Brass EDS (0.625 µm pixels) | (0.45, 0.30) → (0.40, 0.37) | 0.09 µm |
+| PS/LDPE SPM | (0.60, −0.45) → (0.57, −0.45) | 0.03 µm |
+| Nb3Sn nested 20 µm AFM | (0.50, −0.40) → (0.49, −0.43) | 0.03 µm |
+
+| Field | BSD height vs AFM (Frankot-Chellappa) |
+|---|---|
+| Brass AFM (rms 3.95 nm) | RMSE 0.87 nm, r 0.976, SSIM 0.76 |
+| PS/LDPE (rms 13.0 nm) | RMSE 2.45 nm, r 0.982, SSIM 0.63 |
+
+Brass Z-bias: composition explains 41–48 % of the BSD-vs-AFM residual, and 8–20 % of
+pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
+
+**Limitations:**
+
+* The phantoms are idealised (Gaussian noise, no charging, no channelling).
+* Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
+  ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
+* Information-gain weights and costs are hand-set priors, not learned.
+* The curated references must be checked before citing.
+
 ## Roadmap
 
 - [x] **Step 1:** layout, `data_loader.py`, `inspect_dataset.py`, `synthetic.py`, tests
-- [ ] **Step 2:** `registration.py` (confidence and residual maps) and `bsd_geometry.py`
-      (Frankot-Chellappa/Poisson height, RMSE/r/SSIM vs AFM, geometry-vs-composition
-      residual). Unit tests on the synthetic phantoms, which have known ground truth.
-- [ ] **Step 3:** `feature_planner.py`, `agent_copilot.py` (Valency MCP plus offline
-      fallback), `evaluate.py`, `app.py`
+- [x] **Step 2:** `registration.py`, `bsd_geometry.py`, tests on phantoms with known ground truth
+- [x] **Step 3:** `feature_planner.py`, `agent_copilot.py`, `pipeline.py`, `evaluate.py`, `app.py`
+- [ ] Run on the real Quantum Design exports, then tune loader patterns and planner costs
 
 ## Reproducibility
 
-The phantoms are seeded, the loader is deterministic and there are no network calls
-in Steps 1–2. Reports (Step 3) will record the inputs, versions and timestamps.
+Phantoms are seeded and every step is deterministic. With `--offline` (or no
+credentials) there are no network calls. Each report records the input hash,
+package versions and a UTC timestamp. `reports/benchmark_summary.json` collects every
+check.
