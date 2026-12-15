@@ -27,6 +27,21 @@ without refitting.
 Result (README): the learned values help the *budget-aware* planner, which ranks by
 gain per minute, and hurt the stop-early planner, whose fixed cost penalty per
 minute was tuned to the hand-set gain sizes. They are therefore opt-in.
+
+Re-tuning that penalty does not rescue the stop-early planner (closed-loop error,
+lower is better; scales from the fit on seeds 0-3):
+
+==========================  ==================  ====================
+penalty per minute          training seeds 0-3  held-out seeds 4-7
+==========================  ==================  ====================
+hand-set values, 0.012      0.811               0.796
+learned values, 0.012       0.906               0.904
+learned values, 0.06 (best  0.799               0.871
+on training)
+==========================  ==================  ====================
+
+The training optimum is a knife edge (0.045 gives 0.874, 0.07 stops after 21 min) and
+does not transfer, so the stop-early planner keeps hand-set values.
 """
 from __future__ import annotations
 

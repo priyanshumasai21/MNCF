@@ -408,6 +408,8 @@ Tested on four phantoms not used in the fit (seeds 4–7), overall error (lower 
 
 The learned values help the budget-aware planner on all four (it ranks by gain per minute, so it still does the 2-minute point spectra first, then adds AFM where it pays). They hurt the stop-early planner: its fixed cost penalty per minute was tuned to the hand-set gains, so with AFM worth ~4× more it books 20-minute AFM scans first. The learned values are therefore **opt-in** (`learn_values.load_action_scales(...)`); the defaults, reports and tests use the hand-set priors. Expected and realised gains correlate only weakly step by step (r = 0.30), and all of this is on one synthetic brass phantom family.
 
+Re-tuning the stop-early planner's penalty for the learned values does not fix this. The best penalty on the training phantoms (0.06 per minute) scores 0.799 there, against 0.811 for hand-set values, but **0.871 vs 0.796 on the held-out phantoms**. The optimum is a knife edge (0.045 gives 0.874, 0.07 stops after 21 min), so the stop-early planner keeps hand-set values (table in `src/learn_values.py`).
+
 **Digital twins (`src/twin_adapter.py`).** An instrument only needs `acquire(action_id, X_um, Y_um) -> {layer: values}`. `DTMicroscopeAFM` serves the planner's AFM action from the University of Tennessee SPM twin ([DTMicroscope](https://github.com/pycroscopy/DTMicroscope)), through its Pyro5 server or its Python class, with optional tip/PID artefacts. It maps our stage µm onto the twin's field, scans the height channel and resamples it; points outside the twin's field are left unwritten. `RoutedInstrument` sends AFM to the twin and everything else to the phantom. It is tested against stand-ins with the twin's interface; the live check is `python -m src.twin_adapter --pyro PYRO:microscope.server@localhost:9092 ...` (steps in `docs/MANUAL_STEPS.md`). Not done yet: rendering the survey from the twin's surface so the whole loop is scored against the twin. The INL Virtual SEM Simulator has no public API we could find, so it has no adapter.
 
 ## Hackathon submission
@@ -435,7 +437,8 @@ The learned values help the budget-aware planner on all four (it ranks by gain p
 - [x] **SEM twin:** `EdmoreSEM` drives the EDMORE GeminiSEM twin (SmartSEM-style API) for SE + ESB zooms; tested on a fake API, run it against the app with `python -m src.twin_adapter --edmore 127.0.0.1:8300`
 - [ ] INL Virtual SEM adapter: needs its API from the INL team
 - [x] **Learned action values:** `learn_values.py` fits them from closed-loop runs; better on 4 of 4 held-out phantoms for the budget-aware planner
-- [ ] Re-tune the stop-early planner's cost penalty for learned values, and learn on more than one phantom family
+- [x] Re-tune the stop-early planner's penalty for learned values: tried, does not transfer to held-out phantoms (0.871 vs 0.796), so it keeps hand-set values
+- [ ] Learn action values on more than one phantom family (the closed loop's simulated instrument is brass-only)
 - [x] **Real data:** package reader + wide-search registration; all three samples pass
 - [x] **Real-data follow-ups:** AFM cross-check against BSD height (polymer fine 0.17 → 0.54; broad flagged contested); planner charges acquisition times measured from the metadata; live Valency literature in the reports
 - [x] Polymer broad-area AFM: the height references disagree by 0.73 µm. Same-scan FIRE maps break the tie 2–0 for the placement used
