@@ -435,7 +435,7 @@ def plot(res: dict, budget: float, path: Path) -> None:
              ("point_eds_all", "Point EDS on every ROI", CAT[1]),
              ("eds_map_all", "EDS map on every ROI", CAT[2]),
              ("afm_all", "AFM on every ROI", CAT[3])]
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4.6), dpi=150)
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5.0), dpi=150)
     def val(s, key):
         if key == "overall":
             return 0.5 * (s.truth_error + s.truth_error_peak)
@@ -451,7 +451,10 @@ def plot(res: dict, budget: float, path: Path) -> None:
             r = res[pol]
             t = [s.cum_minutes for s in r.steps] + [budget]
             v = [val(s, key) for s in r.steps]
-            ax.step(t, v + [v[-1]], where="post", color=c, lw=2, label=label)
+            # the stop-early planner often tracks point EDS: dash it and draw it on top
+            dashed = pol == "planner"
+            ax.step(t, v + [v[-1]], where="post", color=c, lw=2, label=label,
+                    ls=(0, (4, 2)) if dashed else "-", zorder=4 if dashed else 3)
         ax.set_xlim(0, budget)
         ax.set_xlabel("instrument time (min)", color=INK)
         ax.set_title(title, color=INK, fontsize=11, loc="left")
@@ -459,8 +462,10 @@ def plot(res: dict, budget: float, path: Path) -> None:
         for s in ("top", "right"):
             ax.spines[s].set_visible(False)
     axes[0].plot([], [], color="#b5bcc8", lw=1, label="Random actions (5 runs)")
-    axes[0].legend(frameon=False, fontsize=8, labelcolor=MUTED)
-    fig.tight_layout()
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, fontsize=9,
+               labelcolor=MUTED)
+    fig.tight_layout(rect=(0, 0.1, 1, 1))
     fig.savefig(path)
     plt.close(fig)
 

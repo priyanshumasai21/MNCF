@@ -296,7 +296,7 @@ We compare the planner with fixed policies on 8 brass ROIs over a 90-minute budg
 | AFM on every ROI | 0.945 | 0.975 | 1.030 | 0.930 | 1.020 | 0.929 | 0.971 | 80 |
 
 What this shows:
-- Both planners beat point EDS on every ROI on all six phantoms. The budget-aware planner starts with point EDS where chemistry at the feature is the main unknown, then spends the remaining time on zoom BSD and EDS maps where they still add information; it books no AFM, because the calibrated BSD height is already good to about 1 nm.
+- The budget-aware planner beats point EDS on every ROI on all six phantoms; the stop-early planner ties it on two and beats it on four. The budget-aware planner starts with point EDS where chemistry at the feature is the main unknown, then spends the remaining time on zoom BSD and EDS maps where they still add information; it books no AFM, because the calibrated BSD height is already good to about 1 nm.
 - The margins are small (0.005–0.026): point EDS everywhere is a strong baseline on brass. The planner's value is that it gets there without being told, and it picks zoom BSD instead on PS/LDPE, where EDS cannot separate the phases.
 - Earlier versions over-booked AFM, because they ignored the calibrated BSD height. Fixing that from the data, not by retuning the cost penalty, closed the gap (a larger penalty helped one phantom and hurt another).
 
