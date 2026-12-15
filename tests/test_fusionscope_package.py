@@ -1,5 +1,6 @@
 """FusionScope package reader and the wide (union-grid) registration search."""
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -120,3 +121,39 @@ def test_wide_search_refuses_a_periodic_pattern():
     moving = Raster(pat[50:250, 50:250], ScanRegion(5.0, 5.0, 20, 20), "AFM_height")
     # the saved placement is already right; a periodic copy must not be preferred
     assert wide_search(fixed, moving, Warp(), Warp()) is None
+
+
+# ----------------------------------------------------------------------------- cross-check
+def _field_with_height_ref(ref_shift_um):
+    from src.data_loader import Channel, Field, Modality
+    big = _texture(400, 2)
+    reg = ScanRegion(0.0, 0.0, 40.0, 40.0)
+
+    def ch(name, mod, arr, region):
+        return Channel(name=name, modality=mod, kind="image", source=Path("x"), region=region,
+                       shape=arr.shape, _data=arr)
+    sh = int(round(ref_shift_um / 0.1))
+    f = Field("f", region=reg)
+    f.channels["SE"] = ch("SE", Modality.SE, big, reg)
+    f.channels["BSD_height"] = ch("BSD_height", Modality.BSD, np.roll(big, sh, axis=1), reg)
+    afm = big[100:300, 120:320] * 3.0
+    f.channels["AFM_height"] = ch("AFM_height", Modality.AFM, afm,
+                                  ScanRegion(12.0 - 1.0, 10.0 + 0.5, 20.0, 20.0))
+    return f
+
+
+@pytest.mark.parametrize("ref_shift,agrees", [(0.0, True), (3.0, False)])
+def test_cross_check_with_independent_height_reference(ref_shift, agrees):
+    from src.registration import _cross_check
+    f = _field_with_height_ref(ref_shift)
+    mv = Raster.from_channel(f.channels["AFM_height"])
+    res = register(Raster.from_channel(f.channels["SE"]), mv)
+    assert res.summary()["correction_um"] == pytest.approx([1.0, -0.5], abs=0.2)
+    before = res.confidence
+    _cross_check(res, f, mv, Warp(), "affine")
+    cc = res.metrics["cross_check"]
+    assert cc["agrees"] is agrees
+    if agrees:
+        assert res.confidence >= before
+    else:
+        assert res.confidence <= 0.25 and cc["difference_um"] > 2.0

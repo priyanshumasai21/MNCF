@@ -807,6 +807,8 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
                 res = register(fixed, _group_raster(members, gname), fixed_warp=A_F,
                                init=Warp(A_F.M.copy()), model=model,
                                tps=(tps_spm and gname == "SPM"))
+                if gname == "SPM":
+                    _cross_check(res, f, _group_raster(members, gname), A_F, model)
                 al.channel_results[(fid, lead.name)] = res
                 lead_warp = res.warp
             for c in members:
@@ -821,6 +823,43 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
                     al.channel_results[(fid, c.name)] = res
                     al.channel_warps[(fid, c.name)] = res.warp
     return al
+
+
+def _cross_check(res: RegistrationResult, f: Field, moving: Raster, A_F: Warp, model: str,
+                 ref_name: str = "BSD_height", tol_um: float = 0.5) -> None:
+    """Register the AFM a second time, to an independent height reference.
+
+    A saved BSD height reconstruction shares the SE/BSD frame but carries height
+    contrast, so it is an independent estimate of the same placement. Agreement
+    (within ``tol_um`` or two reference pixels) combines the two confidences as
+    independent tests; disagreement caps the confidence at 0.25 ("contested", above
+    the 0.1 of a metadata-only fallback) and ``difference_um`` is the size of the
+    placement uncertainty.
+    """
+    ch = f.channels.get(ref_name)
+    if ch is None or ch.region is None or res.method == "metadata_only":
+        return
+    try:
+        ref = Raster.from_channel(ch)
+        r2 = register(ref, moving, fixed_warp=A_F, init=Warp(A_F.M.copy()), model=model)
+    except Exception as e:  # pragma: no cover - defensive: the check must not sink alignment
+        res.metrics["cross_check"] = {"reference": ref_name, "error": str(e)}
+        return
+    g = res.grid
+    cx, cy = g.x0 + g.dx * g.nx / 2, g.y0 + g.dy * g.ny / 2
+    e1, e2 = res.warp.correction_at(cx, cy), r2.warp.correction_at(cx, cy)
+    diff = float(math.hypot(e1[0] - e2[0], e1[1] - e2[1]))
+    agrees = r2.method != "metadata_only" and diff <= max(tol_um, 2 * max(ref.pixel_um))
+    before = res.confidence
+    if agrees:
+        res.confidence = 1.0 - (1.0 - before) * (1.0 - r2.confidence)
+    else:
+        res.confidence = min(before, 0.25)
+    res.metrics["cross_check"] = {
+        "reference": ref_name, "method": r2.method,
+        "correction_um": [round(float(v), 4) for v in e2],
+        "difference_um": round(diff, 4), "agrees": bool(agrees),
+        "confidence_before": round(before, 4), "reference_confidence": round(r2.confidence, 4)}
 
 
 def _counterpart(parent: Field, ref_ch: Channel, groups: dict[str, list[Channel]]
