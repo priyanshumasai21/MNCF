@@ -314,7 +314,7 @@ python -m src.closed_loop --seeds 0 1 2 3 4 5   # six phantoms, reports/closed_l
 | Deliverable | Where |
 |---|---|
 | Code | this repository |
-| 1–2 page summary | Google Doc "MOBLANDS – Find It, Measure It – Summary", in the team's Google Drive |
+| 1–2 page summary | Google Doc "MOBLANDS – Find It, Measure It – Summary", in the team's Google Drive; text in `docs/SUMMARY.md` |
 | ~2 min video | `docs/video/MOBLANDS_demo_captioned.mp4`, captions in `docs/video/captions.srt`, script in `docs/VIDEO_SCRIPT.md` |
 | Checklist | `docs/SUBMISSION.md` |
 
