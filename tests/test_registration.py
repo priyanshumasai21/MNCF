@@ -135,3 +135,23 @@ def test_aligned_stack_layers_share_grid(results):
                 assert a.shape == st.grid.shape, name
                 assert 0.0 <= st.confidence[name] <= 1.0
             assert st.residual_um.shape == st.grid.shape
+
+
+def test_phase_correlate_subpixel_is_unbiased():
+    """Upsampled-DFT refinement: mean error well under 0.05 px on random sub-pixel shifts."""
+    import numpy as np
+    from scipy import ndimage
+
+    from src.registration import phase_correlate
+
+    rng = np.random.default_rng(3)
+    big = ndimage.gaussian_filter(rng.standard_normal((300, 300)), 2)
+    errs = []
+    for _ in range(12):
+        d = rng.uniform(-3, 3, 2)
+        ref = big[80:208, 80:208]
+        mov = ndimage.shift(big, d, order=3)[80:208, 80:208]
+        est, psr = phase_correlate(ref, mov)
+        errs.append(np.abs(est - d))
+        assert psr > 10
+    assert np.mean(errs) < 0.05

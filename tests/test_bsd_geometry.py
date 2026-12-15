@@ -115,3 +115,26 @@ def test_quadrant_orientation_detected_when_mislabelled(results):
     o = bm.metrics["quadrant_orientation"]
     assert o["sign_x"] == -1 and not o["swap_xy"]
     assert bm.metrics["frankot_chellappa"]["pearson_r"] > 0.9
+
+
+def test_joint_gain_leak_fit_removes_composition_leak():
+    """a = k·∇z + λ·∇lnC integrates to k·z + λ·lnC; the joint fit must undo both."""
+    from src.bsd_geometry import calibrate_gain_leak, leak_basis
+
+    z, p, q, d = _analytic(128)
+    Y, X = np.mgrid[:128, :128]
+    from scipy import ndimage
+    # checkerboard "grains", edges blurred like a real beam profile
+    comp = ndimage.gaussian_filter(1 + 0.25 * (((X // 32) + (Y // 32)) % 2), 2.0)
+    lc = np.log(comp)
+    gy, gx = np.gradient(lc, d, d)
+    k, lam = 0.05, 3.0
+    z_unit = frankot_chellappa(k * p + lam * gx, k * q + lam * gy, d, d)
+    mask = np.ones_like(z, bool)
+    raw = height_metrics(calibrate_gain(z_unit, z, mask) * z_unit, z)
+    g, c = calibrate_gain_leak(z_unit, z, leak_basis(comp, 0.0), mask)
+    fixed = height_metrics(g * z_unit + c * leak_basis(comp, 0.0), z)
+    assert abs(g - 1 / k) / (1 / k) < 0.05
+    assert abs(c + lam / k) / (lam / k) < 0.1
+    assert fixed["rmse_rel"] < 0.5 * raw["rmse_rel"]
+    assert fixed["pearson_r"] > 0.99
