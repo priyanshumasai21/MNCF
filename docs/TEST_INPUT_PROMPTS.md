@@ -86,11 +86,19 @@ Paste one of these into Claude Code (or another coding assistant) in this reposi
 | `zn_map_large_shift` | AFM ≈ (+5.2, −3.1) µm; the Zn map registers with no "contrast inverted" note (a Cu map gets one) |
 | `mixed_formats_sizes` | every file loads (PNG, 16-bit and float TIFF, CSV); the non-square note appears; results as `brass_shifted` |
 | `no_quadrants` | no BSD height; AFM registered to SE with ~0.4 µm error and a "check by eye" note |
+| `brass_512_correlative` | full-size set (512 px, 0.117 µm/px): AFM (+2.18, −1.31) µm and EDS (−0.75, +0.56) µm; the answer key is in `brass_512_correlative_truth.zip` |
 
 These are the results from a headless-browser run of the current workbench. Re-run them after changing it:
 
 ```bash
 python tools/make_test_inputs.py --out test_inputs --zip site/workbench/samples
+```
+
+`brass_512_correlative` comes from its own generator, at the full 512 × 512 size and with a separate answer key (grain labels, Zn mask, true height). `tools/verify_shifts.py` measures its EDS and AFM offsets from the images alone to about 0.1 px:
+
+```bash
+python tools/make_brass_correlative.py --out site/workbench/samples --no-preview
+python tools/verify_shifts.py brass_test_out/brass_512_correlative
 ```
 
 One limit found while making these sets: browsers decode PNG and JPG at 8 bits, which throws away the small quadrant differences the BSD height comes from. 16-bit PNG quadrants gave r ≈ 0.4 instead of 0.97. The workbench now warns when that happens. For BSD quadrants, use 16-bit TIFF, `.npy` or CSV.
