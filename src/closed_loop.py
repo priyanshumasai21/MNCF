@@ -23,9 +23,9 @@ it measures at the given stage coordinates (µm, pixel centres of the ROI on the
 field grid) and returns the stack layers it updates. A hackathon digital twin
 (for example the INL Virtual SEM Simulator or the UTK SPM twin) plugs in as a
 class that requests a scan of the bounding box through the twin's API and
-resamples the result onto ``X_um, Y_um``. No twin is wired in yet because their
-APIs were not available to us; :class:`PhantomInstrument` is the reference
-implementation.
+resamples the result onto ``X_um, Y_um``. :mod:`src.twin_adapter` does this for
+the UTK SPM twin (DTMicroscope); :class:`PhantomInstrument` is the reference
+implementation and the hidden ground truth.
 
 Run ``python -m src.closed_loop`` to compare the planner with fixed policies
 on the brass phantom and write ``reports/closed_loop_brass.{json,png}``;
@@ -51,7 +51,7 @@ from .registration import AlignedStack
 from .synthetic import QUADRANT_DIRS, Window, brass_phantom, render_bsd_quadrants
 
 __all__ = ["Instrument", "PhantomInstrument", "LoopStep", "LoopResult", "run_loop",
-           "compare_policies"]
+           "compare_policies", "setup_seed"]
 
 _NAME_TO_KEY = {v: k for k, v in FEATURE_NAMES.items()}
 #: below this expected gain an action is not worth taking even in booked time
@@ -205,7 +205,12 @@ def _ingest(stack: AlignedStack, sl, data: dict[str, np.ndarray]) -> None:
             vals = vals / _TO_NM.get(stack.units.get("AFM_height"), 1.0)
         if name not in stack.layers:
             continue  # this field has no such layer to update
-        stack.layers[name][sl] = vals
+        vals = np.asarray(vals, dtype=float)
+        ok = np.isfinite(vals)  # NaN = not measured (e.g. outside a twin's scan field)
+        if ok.all():
+            stack.layers[name][sl] = vals
+        else:
+            stack.layers[name][sl] = np.where(ok, vals, stack.layers[name][sl])
 
 
 class _Scorer:
@@ -287,7 +292,8 @@ def _options(scored: list[dict], stack: AlignedStack):
 def run_loop(stack: AlignedStack, rois: list[dict], inst: PhantomInstrument, *, policy: str,
              budget_min: float = 120.0, sample_has: set[str] | None = None,
              sample_type: str = "unknown", seed: int = 0, max_steps: int = 40,
-             cost_penalty_per_min: float | None = None) -> LoopResult:
+             cost_penalty_per_min: float | None = None,
+             trace: list[dict] | None = None) -> LoopResult:
     """Run one acquisition policy on a copy of ``stack``.
 
     Policies: ``planner`` (top net utility, re-planned after every step; stops when no
@@ -295,6 +301,10 @@ def run_loop(stack: AlignedStack, rois: list[dict], inst: PhantomInstrument, *, 
     expected gain per minute until the budget or the gains run out),
     ``afm_all`` / ``eds_map_all`` / ``point_eds_all`` (one fixed action per ROI in rank
     order) and ``random`` (random feasible action on a random ROI).
+
+    If ``trace`` is a list, one record per step is appended to it: the action, the
+    planner's expected information gain for it at decision time, and the realised drop
+    in the overall truth error. :mod:`src.learn_values` fits action values from these.
     """
     from . import feature_planner as _fp
     saved = _fp.COST_PENALTY_PER_MIN
@@ -302,12 +312,13 @@ def run_loop(stack: AlignedStack, rois: list[dict], inst: PhantomInstrument, *, 
         _fp.COST_PENALTY_PER_MIN = cost_penalty_per_min
     try:
         return _run_loop(stack, rois, inst, policy, budget_min, sample_has, sample_type, seed,
-                         max_steps)
+                         max_steps, trace)
     finally:
         _fp.COST_PENALTY_PER_MIN = saved
 
 
-def _run_loop(stack, rois, inst, policy, budget_min, sample_has, sample_type, seed, max_steps):
+def _run_loop(stack, rois, inst, policy, budget_min, sample_has, sample_type, seed, max_steps,
+              trace=None):
     st = copy.deepcopy(stack)
     _prepare(st)
     sc = _Scorer(st, rois, inst, sample_has or set(), sample_type)
@@ -358,12 +369,19 @@ def _run_loop(stack, rois, inst, policy, budget_min, sample_has, sample_type, se
         if cum + cost > budget_min:
             reason = "budget used"
             break
+        pred = next((v["information_gain"] for v in scored[i].get("action_values", [])
+                     if v["action_id"] == aid), None)
+        before = 0.5 * (te + tp)
         sl = _box_slices(st, box)
         X, Y = _coords(st, sl)
         _ingest(st, sl, inst.acquire(aid, X, Y))
         cum += cost
         done.add((i, aid))
         scored, mu, h, z, zp, te, tp = sc.score(st)
+        if trace is not None:
+            trace.append({"policy": policy, "step": k, "roi": i, "action_id": aid,
+                          "minutes": cost, "predicted_gain": pred,
+                          "realised_drop": before - 0.5 * (te + tp)})
         steps.append(LoopStep(k, rois[i].get("roi_id", f"roi{i}"), aid, cost, cum, round(mu, 4),
                               round(h, 4), round(z, 4), round(zp, 4), round(te, 4), round(tp, 4)))
     return LoopResult(policy, steps, reason)
@@ -470,9 +488,12 @@ def plot(res: dict, budget: float, path: Path) -> None:
     plt.close(fig)
 
 
-def run_seed(data: Path, seed: int | None, *, budget: float, n_rois: int, out: Path,
-             penalties: tuple[float, ...] = (), verbose: bool = True) -> dict:
-    """Closed-loop comparison on one brass phantom; writes JSON + PNG, returns the summary."""
+def setup_seed(data: Path, seed: int | None, n_rois: int = 8):
+    """Brass phantom ``seed``: (stack, ROIs, modalities present, phantom seed).
+
+    Writes the synthetic dataset under ``data`` (or ``data/seed<N>``) if it is missing,
+    runs the pipeline and plans ``n_rois`` ROIs on the SEM+EDS field.
+    """
     from .data_loader import load_sample
     from .pipeline import run_sample
     from .synthetic import write_synthetic_dataset
@@ -493,7 +514,14 @@ def run_seed(data: Path, seed: int | None, *, budget: float, n_rois: int, out: P
                       sample_type="brass")["rois"]
     for i, r in enumerate(rois, 1):
         r["roi_id"] = f"brass-{i:02d}"
-    ps = int(gt.get("seed", 0))
+    return stack, rois, has, int(gt.get("seed", 0))
+
+
+def run_seed(data: Path, seed: int | None, *, budget: float, n_rois: int, out: Path,
+             penalties: tuple[float, ...] = (), verbose: bool = True) -> dict:
+    """Closed-loop comparison on one brass phantom; writes JSON + PNG, returns the summary."""
+    stack, rois, has, ps = setup_seed(data, seed, n_rois)
+    fid = "SEM+EDS"
     cmp_ = compare_policies(stack, rois, lambda: PhantomInstrument(brass_phantom(ps), ps),
                             budget_min=budget, sample_has=has, sample_type="brass",
                             penalties=penalties)

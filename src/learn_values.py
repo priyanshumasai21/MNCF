@@ -1,0 +1,184 @@
+"""Learn action values from closed-loop runs instead of hand-setting them.
+
+The planner ranks actions by an *expected* information gain built from hand-set
+priors (:data:`src.feature_planner.ACQUISITIONS` and ``UNCERTAINTY_WEIGHTS``).
+The closed loop (:mod:`src.closed_loop`) measures what each action *actually* did:
+the drop in the overall error against the phantom's hidden ground truth.
+
+This module collects (action, expected gain, realised drop) records from closed-loop
+runs on training phantoms and fits one multiplier per action:
+
+    k_a = sum(expected * realised) / sum(expected**2)       (least squares through 0)
+    scale_a = k_a / k_all                                   (relative to all actions)
+
+``scale_a > 1`` means the priors undervalue action ``a`` relative to the others. The
+scales are shrunk towards 1 for actions with few records and clipped to [0.25, 4].
+They multiply the expected gain in :func:`src.feature_planner._score_roi` through
+``feature_planner.LEARNED_ACTION_SCALE``; ranking changes, the overall size of the
+gains (and so the ``MIN_GAIN`` and cost-penalty thresholds) does not.
+
+The test is whether the budget-aware planner with learned scales does better than
+with hand-set priors on phantoms that were *not* used to fit them.
+
+Run ``python -m src.learn_values`` (train on seeds 0-3, test on 4-5) to write
+``reports/learned_action_values.json``.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from . import feature_planner as fp
+from .closed_loop import PhantomInstrument, run_loop, setup_seed, summarize
+from .synthetic import brass_phantom
+
+__all__ = ["collect_records", "fit_action_scales", "load_action_scales", "evaluate"]
+
+#: policies whose steps are used as training data; random runs cover states the
+#: planner never visits, so the fit is not just the planner grading itself
+TRAIN_POLICIES = ("random", "afm_all", "eds_map_all", "point_eds_all", "planner_budget")
+SHRINK_N = 5      # records worth of prior weight on scale = 1
+CLIP = (0.25, 4.0)
+
+
+def collect_records(data: Path, seeds, *, budget: float = 90.0, n_rois: int = 8,
+                    random_runs: int = 8, verbose: bool = True) -> list[dict]:
+    """Closed-loop step records on each training phantom (hand-set priors only)."""
+    recs: list[dict] = []
+    saved = dict(fp.LEARNED_ACTION_SCALE)
+    fp.LEARNED_ACTION_SCALE.clear()
+    try:
+        for seed in seeds:
+            stack, rois, has, ps = setup_seed(data, seed, n_rois)
+            inst = lambda: PhantomInstrument(brass_phantom(ps), ps)  # noqa: E731
+            for pol in TRAIN_POLICIES:
+                for r in range(random_runs if pol == "random" else 1):
+                    tr: list[dict] = []
+                    run_loop(stack, rois, inst(), policy=pol, budget_min=budget,
+                             sample_has=has, sample_type="brass", seed=1000 * ps + r, trace=tr)
+                    for t in tr:
+                        t["phantom_seed"] = ps
+                    recs += tr
+            if verbose:
+                print(f"phantom {ps}: {len(recs)} records so far")
+    finally:
+        fp.LEARNED_ACTION_SCALE.clear()
+        fp.LEARNED_ACTION_SCALE.update(saved)
+    return recs
+
+
+def fit_action_scales(records: list[dict]) -> dict:
+    """Per-action multipliers on the expected gain (see module docstring)."""
+    ok = [r for r in records if r["predicted_gain"] is not None and r["predicted_gain"] > 0]
+    if not ok:
+        raise ValueError("no records with a positive expected gain")
+    p = np.array([r["predicted_gain"] for r in ok])
+    d = np.array([r["realised_drop"] for r in ok])
+    k_all = float(p @ d / (p @ p))
+    if k_all <= 0:
+        raise ValueError("expected gains do not predict realised drops at all (k <= 0)")
+    out = {}
+    for aid in sorted({r["action_id"] for r in ok}):
+        m = np.array([r["action_id"] == aid for r in ok])
+        pa, da = p[m], d[m]
+        n = int(m.sum())
+        k = float(pa @ da / (pa @ pa))
+        raw = k / k_all
+        shrunk = (n * raw + SHRINK_N * 1.0) / (n + SHRINK_N)
+        out[aid] = {"n": n, "k": round(k, 5), "raw_scale": round(raw, 3),
+                    "scale": round(float(np.clip(shrunk, *CLIP)), 3),
+                    "mean_expected_gain": round(float(pa.mean()), 4),
+                    "mean_realised_drop": round(float(da.mean()), 5)}
+    r = np.corrcoef(p, d)[0, 1] if len(p) > 2 else float("nan")
+    return {"k_all": round(k_all, 5), "pearson_r_expected_vs_realised": round(float(r), 3),
+            "n_records": len(ok), "actions": out}
+
+
+def load_action_scales(path: Path | str) -> dict[str, float]:
+    """Load fitted scales into the planner; returns them."""
+    fit = json.loads(Path(path).read_text())
+    scales = {a: v["scale"] for a, v in fit["fit"]["actions"].items()}
+    fp.LEARNED_ACTION_SCALE.clear()
+    fp.LEARNED_ACTION_SCALE.update(scales)
+    return scales
+
+
+def evaluate(data: Path, seeds, scales: dict[str, float], *, budget: float = 90.0,
+             n_rois: int = 8) -> dict:
+    """Overall error of the planners with hand-set vs learned values, per phantom."""
+    out = {}
+    saved = dict(fp.LEARNED_ACTION_SCALE)
+    try:
+        for seed in seeds:
+            stack, rois, has, ps = setup_seed(data, seed, n_rois)
+            row = {}
+            for tag, sc in (("hand_set", {}), ("learned", scales)):
+                fp.LEARNED_ACTION_SCALE.clear()
+                fp.LEARNED_ACTION_SCALE.update(sc)
+                res = {}
+                for pol in ("planner", "planner_budget"):
+                    res[pol] = run_loop(stack, rois, PhantomInstrument(brass_phantom(ps), ps),
+                                        policy=pol, budget_min=budget, sample_has=has,
+                                        sample_type="brass")
+                summ = summarize(res, budget)
+                for pol, r in res.items():
+                    row[f"{pol}:{tag}"] = {
+                        "overall": summ[pol]["mean_truth_error_overall"],
+                        "minutes_used": summ[pol]["minutes_used"],
+                        "actions": [s.action_id for s in r.steps[1:]]}
+            fp.LEARNED_ACTION_SCALE.clear()
+            fp.LEARNED_ACTION_SCALE.update(saved)
+            # point EDS on every ROI is the strongest fixed policy: keep it as the yardstick
+            r = run_loop(stack, rois, PhantomInstrument(brass_phantom(ps), ps),
+                         policy="point_eds_all", budget_min=budget, sample_has=has,
+                         sample_type="brass")
+            row["point_eds_all"] = {"overall": summarize({"p": r}, budget)["p"]
+                                    ["mean_truth_error_overall"]}
+            out[ps] = row
+    finally:
+        fp.LEARNED_ACTION_SCALE.clear()
+        fp.LEARNED_ACTION_SCALE.update(saved)
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--data", default="data/synthetic")
+    ap.add_argument("--train", type=int, nargs="+", default=[0, 1, 2, 3])
+    ap.add_argument("--test", type=int, nargs="+", default=[4, 5])
+    ap.add_argument("--budget", type=float, default=90.0)
+    ap.add_argument("--rois", type=int, default=8)
+    ap.add_argument("--random-runs", type=int, default=8)
+    ap.add_argument("--out", default="reports/learned_action_values.json")
+    a = ap.parse_args()
+    data = Path(a.data)
+    recs = collect_records(data, a.train, budget=a.budget, n_rois=a.rois,
+                           random_runs=a.random_runs)
+    fit = fit_action_scales(recs)
+    scales = {k: v["scale"] for k, v in fit["actions"].items()}
+    print(f"fit on phantoms {a.train}: {fit['n_records']} records, "
+          f"r(expected, realised) = {fit['pearson_r_expected_vs_realised']}")
+    for k, v in fit["actions"].items():
+        print(f"  {k:10s} n={v['n']:3d}  raw {v['raw_scale']:6.3f}  scale {v['scale']:5.2f}")
+    ev = evaluate(data, a.test, scales, budget=a.budget, n_rois=a.rois)
+    print("held-out phantoms (overall error, lower is better):")
+    for ps, row in ev.items():
+        print(f"  seed {ps}: " + "  ".join(f"{k} {v['overall']:.3f}" for k, v in row.items()))
+    keys = list(next(iter(ev.values())).keys())
+    means = {k: round(float(np.mean([row[k]["overall"] for row in ev.values()])), 4)
+             for k in keys}
+    print("  mean:   " + "  ".join(f"{k} {v:.3f}" for k, v in means.items()))
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(a.out).write_text(json.dumps(
+        {"train_seeds": a.train, "test_seeds": a.test, "budget_min": a.budget,
+         "train_policies": list(TRAIN_POLICIES), "random_runs": a.random_runs,
+         "fit": fit, "test": {str(k): v for k, v in ev.items()}, "test_mean": means},
+        indent=1))
+    print(f"wrote {a.out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -90,6 +90,10 @@ SURVEY_SUFFICIENT_BELOW = 0.2  # total uncertainty
 #: Net utility = information gain - COST_PENALTY_PER_MIN * minutes. With 0.012/min a
 #: 20-min AFM scan must remove ~0.23 more (weighted) uncertainty than a free BSD zoom.
 COST_PENALTY_PER_MIN = 0.012
+#: Per-action multipliers on the expected information gain, learned from closed-loop
+#: runs by :mod:`src.learn_values` (empty = hand-set priors only). Set it with
+#: ``learn_values.load_action_scales(path)``.
+LEARNED_ACTION_SCALE: dict[str, float] = {}
 #: Material priors: the fraction of its nominal information gain that each action can
 #: deliver on a given system (1 if not listed), with the reason quoted in justifications.
 SYSTEM_PRIORS = {
@@ -525,6 +529,7 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
         ig = interest * sum(resolves.get(k, 0.0) * UNCERTAINTY_WEIGHTS[k] * v
                             for k, v in comps.items())
         ig *= prior.get(a.action_id, 1.0)
+        ig *= LEARNED_ACTION_SCALE.get(a.action_id, 1.0)
         options.append((ig - COST_PENALTY_PER_MIN * a.cost_min, ig, a))
     options.sort(key=lambda o: -o[0])
     if total < SURVEY_SUFFICIENT_BELOW or not options or options[0][1] < 0.05:
