@@ -1,7 +1,7 @@
 """Check the live Valency MCP connection before running the co-pilot online.
 
 Usage:
-    VALENCY_MCP_URL=https://<server>/mcp VALENCY_API_KEY=... python tools/valency_check.py
+    VALENCY_MCP_URL=https://mcp.valency.io/ VALENCY_API_KEY=<token> python tools/valency_check.py
     python tools/valency_check.py --query "BSD Z contrast brass Cu Zn"
 
 It lists the server's tools, runs one literature search through the same
@@ -29,7 +29,13 @@ async def _list_tools(p: ValencyMCPProvider) -> list[str]:
             async with streamable_http_client(p.url, http_client=http) as (r, w):
                 async with ClientSession(r, w) as s:
                     await s.initialize()
-                    return [t.name for t in (await s.list_tools()).tools]
+                    names = [t.name for t in (await s.list_tools()).tools]
+                    if "list_sources" in names:  # Valency: proves authenticated tool calls
+                        r = await s.call_tool("list_sources", {})
+                        txt = " ".join(getattr(c, "text", "") for c in r.content)
+                        err = getattr(r, "is_error", getattr(r, "isError", False))
+                        print("list_sources:", "ERROR" if err else "", txt[:300])
+                    return names
     import shlex
     from mcp import StdioServerParameters
     from mcp.client.stdio import stdio_client

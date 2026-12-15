@@ -35,7 +35,18 @@ python -m pytest -q          # should end with "passed"
   API, HTTP and MCP interfaces. It is a candidate for our SEM/BSD adapter while the
   INL simulator has no public API.
 
-## 1. Valency (literature for the co-pilot)
+## 1. Valency (literature for the co-pilot): DONE, live
+
+Status (15 Dec 2026): working. The MNCF environment's network secret for
+`mcp.valency.io` now carries the token with the `Bearer` prefix.
+`tools/valency_check.py` gets 9 sources from `list_sources` and 3 PubMed references
+from `semantic_search_papers`, and the real-data reports cite live papers. **Revoke
+the token that was pasted in chat** (Valency Hub → Settings → Access tokens), create a
+new one, and save it in the MNCF environment's network secrets (header
+`Authorization`, prefix `Bearer`). The `hub.valency.io/connect?client=claude` link is
+only for the Claude app connector; the pipeline doesn't need it.
+
+The original setup notes follow.
 
 Our code talks to Valency **directly as an MCP server** (Valency calls this the
 "Direct API"). You do **not** need to add Valency as a Claude connector; connectors

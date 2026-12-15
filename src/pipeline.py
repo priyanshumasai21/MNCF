@@ -116,8 +116,11 @@ def run_sample(sample: CorrelativeSample, *, tps_spm: bool = True,
     t["bsd_benchmark"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
+    from .acquisition_costs import cost_table, measured_costs
+    measured = measured_costs(sample)
     plan = plan_sample(stacks, bms, sample.sample_type, max_rois_per_field=max_rois_per_field,
-                       max_total=max_total)
+                       max_total=max_total, costs=cost_table(measured))
+    plan["measured_costs"] = measured
     t["planning"] = time.perf_counter() - t0
     return SampleResult(sample, al, stacks, bms, plan,
                         {k: round(v, 3) for k, v in t.items()}, errors)

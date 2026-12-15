@@ -610,6 +610,9 @@ class Copilot:
                                      "stacks", "bsd_benchmark", "timings_s",
                                      "pipeline_errors")},
             "rois": facts["plan"], "references": reflist, "caveats": caveats,
+            "acquisition_costs_min": res.plan.get("acquisition_costs_min"),
+            "acquisition_cost_source": res.plan.get("cost_source"),
+            "measured_costs": res.plan.get("measured_costs"),
         }
         mpath = out / f"{res.sample_type}_metrics.json"
         mpath.write_text(json.dumps(jsonable(metrics), indent=2, sort_keys=False))
@@ -630,6 +633,17 @@ class Copilot:
              f"- **Versions:** " + ", ".join(f"{k} {v}" for k, v in m["versions"].items()),
              f"- **Runtime (s):** " + ", ".join(f"{k} {v}" for k, v in m["timings_s"].items()),
              "", "## Field hierarchy", "", "```", *m["hierarchy"], "```", ""]
+        costs = m.get("acquisition_costs_min") or {}
+        if costs:
+            src = m.get("acquisition_cost_source") or {}
+            meas = m.get("measured_costs") or {}
+            L += ["## Acquisition times used by the planner", "",
+                  "| action | minutes | source |", "|---|---|---|"]
+            for k, v in costs.items():
+                how = ("measured: " + ", ".join(meas[k]["source"])) if src.get(k) == "measured" \
+                    and k in meas else "catalogue estimate"
+                L.append(f"| {k} | {v:g} | {how} |")
+            L.append("")
         missing = {fid: v.get("missing") for fid, v in m["completeness"].items()
                    if isinstance(v, dict) and v.get("missing")}
         if missing:

@@ -12,7 +12,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (130 tests), and the
+> Status: **all three steps are implemented and tested** (136 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -54,7 +54,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 130 tests
+pytest                                       # 136 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -288,7 +288,7 @@ pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 ## Results on the real Quantum Design data
 
 `python evaluate.py --data data/real --offline`: all three samples pass their 14
-output checks (1.5 min in total).
+output checks (1.5 min in total; add the Valency variables and drop `--offline` for live literature).
 
 **Registration.** The saved scan coordinates are not pixel-accurate: the package
 README says so, and the data confirms it.
@@ -298,13 +298,19 @@ README says so, and the data confirms it.
 | Brass AFM → SE | **(+10.4, −6.2) µm**, tile residual 0.05 µm | wide search, 3/8 pairings agree | AFM vs saved BSD height: r = −0.34 at the saved coordinates, +0.22 at the package's one-landmark anchor (8.4, −5.5), **+0.86** at ours |
 | Polymer 15 kV SE → 7.5 kV SE/BSD frame | (+7.8, +4.0) µm | wide search, 4/8 agree | the 7.5 kV SE and BSD frames agree with each other |
 | Wire 60 µm EDS → SE | (+1.5, +0.6) µm, residual 0.16 µm | wide search | |
-| Polymer fine AFM → SE | (+3.1, −3.8) µm | phase correlation | **low confidence (0.17)**: treat as uncertain |
+| Polymer fine AFM → SE | (+3.1, −3.8) µm | phase correlation, cross-checked | repeat against BSD height agrees within 0.28 µm: confidence 0.17 → **0.54** |
+| Polymer broad AFM → SE | (see report) | phase correlation, cross-checked | repeat against BSD height disagrees by 0.73 µm: marked **contested**, confidence capped at 0.25 |
+| Brass AFM (cross-check) | BSD height gives (10.50, −6.26) µm | | agrees within 0.13 µm: confidence **0.91** |
 
 The wide search (`registration.wide_search`) puts both images on a grid covering both
 footprints and runs masked normalised cross-correlation for four representation
 pairings and both contrast signs. It accepts a shift only if at least two estimates
 agree **and** the overlap correlation rises clearly over the saved placement (this
 guard rejects a false 4-vote match on the synthetic polymer's repeating domains).
+Every AFM placement is then registered a second time against the BSD height
+(`registration._cross_check`). If the two agree within 0.5 µm or 2 px, the
+confidences combine. If they disagree, confidence is capped at 0.25 and the match is
+marked contested.
 
 **BSD height vs AFM** (plane-levelled, cross-validated gain):
 
@@ -314,8 +320,31 @@ guard rejects a false 4-vote match on the synthetic polymer's repeating domains)
 | Polymer broad area | 0.51 | 39 nm / 45 nm |
 | Polymer fine area | 0.26 | 12.9 nm / 13.3 nm |
 
-Brass works; polymer is weak because the domains are nearly flat (13 nm rms) and
-the fine-area AFM placement is uncertain. Reports and figures are in `reports/real/`
+Brass works; polymer is weak because the domains are nearly flat (13 nm rms).
+
+**Measured acquisition times** (`src/acquisition_costs.py`). The planner charges
+measured minutes, read from the instrument metadata, in place of hand-set guesses
+wherever the package records them:
+
+| Action | Catalogue guess | Brass (measured) | Polymer (measured) | Source |
+|---|---|---|---|---|
+| Point EDS | 2 min | **0.42 min** | n/a | spectrum `realTime` 25 s |
+| EDS map (90×90) | 15 min | **67.5 min** | **67.5 min** | cumulative `realTime` 4050 s / 500 ms dwell × 8100 px |
+| AFM frame | 20 min | **16.7 min** | **20.8 min** (median of 8.3 and 33.3) | 500 lines / `afm_lineFrequency` |
+| FIRE frame | 25 min | n/a | **33.3 min** | 500 lines at 0.25 Hz |
+| BSD zoom | 1 min | not recorded | not recorded | the package gives pixel averages only, no dwell |
+
+Real timings change **10 of 24** recommendations. On brass, 7 ROIs move from an EDS
+map to a point spectrum, because a 67.5-min map cannot pay for itself against a
+25-s point measurement. On polymer, 3 ROIs move from FIRE to AFM. The wire
+package records no timings, so it keeps the catalogue values. Each report lists the
+times it used and where they came from.
+
+**Live literature.** With the Valency Direct API (below), the reports cite
+PubMed/arXiv papers found by `semantic_search_papers`. Example: Neggers et al.,
+*Principal image decomposition for multi-detector BSE topography reconstruction*,
+Ultramicroscopy (2021), for BSD-vs-AFM. `tools/valency_check.py` also calls
+`list_sources` (9 sources) to prove that authenticated tool calls work. Reports and figures are in `reports/real/`
 (git-ignored, regenerate with the command above).
 
 ## Closed loop: plan → acquire → re-plan (`src/closed_loop.py`)
@@ -390,7 +419,7 @@ The learned values help the budget-aware planner on all four (it ranks by gain p
 
 ### Running the co-pilot with live Valency MCP literature
 1. Valency MCP Bond's Direct API: `export VALENCY_MCP_URL=https://mcp.valency.io/` and `VALENCY_API_KEY=<token>`, the token from Valency Hub → Settings → Access tokens (sent as `Authorization: Bearer <token>`). The co-pilot calls `semantic_search_papers` and reads the argument name from the tool's schema. A local server can be set with `VALENCY_MCP_COMMAND` instead.
-2. Check the connection: `python tools/valency_check.py`. It lists the server's tools, runs one search and prints the references. Exit code 0 means the connection is live.
+2. Check the connection: `python tools/valency_check.py`. It calls `list_sources` (this proves that authenticated calls work), lists the tools, runs one search and prints the references. Exit code 0 means the connection is live.
 3. Run online: `python evaluate.py` (without `--offline`). Each report's metrics JSON records whether Valency or the offline fallback supplied the references.
 
 ## Roadmap
@@ -406,7 +435,8 @@ The learned values help the budget-aware planner on all four (it ranks by gain p
 - [x] **Learned action values:** `learn_values.py` fits them from closed-loop runs; better on 4 of 4 held-out phantoms for the budget-aware planner
 - [ ] Re-tune the stop-early planner's cost penalty for learned values, and learn on more than one phantom family
 - [x] **Real data:** package reader + wide-search registration; all three samples pass
-- [ ] Polymer fine-area AFM placement (confidence 0.17) and planner costs on real data
+- [x] **Real-data follow-ups:** AFM cross-check against BSD height (polymer fine 0.17 → 0.54; broad flagged contested); planner charges acquisition times measured from the metadata; live Valency literature in the reports
+- [ ] Polymer broad-area AFM: the two references disagree by 0.73 µm. Needs a landmark-based or manual check
 
 ## Reproducibility
 

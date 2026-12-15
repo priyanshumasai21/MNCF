@@ -22,7 +22,7 @@ traced back to the numbers that produced it.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as dc_replace
 
 import numpy as np
 from scipy import ndimage
@@ -326,9 +326,21 @@ def _noisy_or(vals) -> float:
     return 1 - p
 
 
+def catalogue(costs: dict[str, float] | None = None) -> dict[str, Acquisition]:
+    """ACQUISITIONS with measured minutes (e.g. from instrument metadata) swapped in."""
+    if not costs:
+        return ACQUISITIONS
+    return {k: (dc_replace(a, cost_min=float(costs[k])) if costs.get(k) else a)
+            for k, a in ACQUISITIONS.items()}
+
+
 def plan_field(stack: AlignedStack, bm: BSDBenchmark | None = None, *, max_rois: int = 6,
-               sample_has: set[str] | None = None, sample_type: str = "unknown") -> dict:
-    """Detect, score and plan ROIs for one aligned field. Returns a JSON-able dict."""
+               sample_has: set[str] | None = None, sample_type: str = "unknown",
+               costs: dict[str, float] | None = None) -> dict:
+    """Detect, score and plan ROIs for one aligned field. Returns a JSON-able dict.
+
+    ``costs`` maps action ids to measured minutes; actions it omits keep the catalogue's.
+    """
     fm = compute_feature_maps(stack, bm)
     g = stack.grid
     ny, nx = g.shape
@@ -358,7 +370,8 @@ def plan_field(stack: AlignedStack, bm: BSDBenchmark | None = None, *, max_rois:
             chosen.append(c)
         if len(chosen) >= max_rois * 2:
             break
-    rois = [_score_roi(stack, fm, bm, c, sample_has or set(), sample_type) for c in chosen]
+    rois = [_score_roi(stack, fm, bm, c, sample_has or set(), sample_type, costs=costs)
+            for c in chosen]
     rois.sort(key=lambda r: (-r["priority"], -r["interest"]))
     rois = rois[:max_rois]
     return {"field_id": stack.field_id, "grid": g.to_dict(), "composition_source":
@@ -410,7 +423,8 @@ def _bsd_height_rel_error(bm: BSDBenchmark | None, sl) -> float | None:
 
 
 def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, cand,
-               sample_has: set[str], sample_type: str) -> dict:
+               sample_has: set[str], sample_type: str,
+               costs: dict[str, float] | None = None) -> dict:
     interest, (y, x, s), strength = cand
     g = stack.grid
     sl = (slice(y, y + s), slice(x, x + s))
@@ -510,7 +524,7 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
     if prior:
         unotes.append(f"Material prior: {prior_why}")
     options = []
-    for a in ACQUISITIONS.values():
+    for a in catalogue(costs).values():
         if a.action_id == "fire" and not ("mechanical_unknown" in comps):
             continue
         if a.action_id == "zoom_bsd" and not (any(n.startswith("BSD") for n in stack.layers)
@@ -543,7 +557,9 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
         value = ig / (a.cost_min + 1.0)
         nbox = _action_box(a, peak_um, box, stack)
         step = {"action_id": a.action_id, "modality": a.modality, "box_um": nbox,
-                "estimated_cost_min": a.cost_min, "information_gain": round(ig, 4),
+                "estimated_cost_min": round(a.cost_min, 2),
+                "cost_source": "measured" if costs and costs.get(a.action_id) else "catalogue",
+                "information_gain": round(ig, 4),
                 "value_per_min": round(value, 5), "net_utility": round(utility, 5),
                 "tier": a.tier,
                 "justification": _justify(a, comps, strength, roi_type, bm, unotes, total,
@@ -663,8 +679,13 @@ def _justify_sufficient(comps: dict, total: float, ev: dict) -> str:
 
 
 def plan_sample(stacks: dict[str, AlignedStack], benchmarks: dict[str, BSDBenchmark],
-                sample_type: str, max_rois_per_field: int = 6, max_total: int = 12) -> dict:
-    """Plan every field and return a globally ranked ROI list."""
+                sample_type: str, max_rois_per_field: int = 6, max_total: int = 12,
+                costs: dict[str, float] | None = None) -> dict:
+    """Plan every field and return a globally ranked ROI list.
+
+    ``costs``: measured minutes per action id (see ``acquisition_costs``), used in place of
+    the catalogue's hand-set times wherever given.
+    """
     has = set()
     for st in stacks.values():
         for n, m in st.modality.items():
@@ -672,7 +693,7 @@ def plan_sample(stacks: dict[str, AlignedStack], benchmarks: dict[str, BSDBenchm
     per_field, all_rois = {}, []
     for fid, st in stacks.items():
         p = plan_field(st, benchmarks.get(fid), max_rois=max_rois_per_field, sample_has=has,
-                       sample_type=sample_type)
+                       sample_type=sample_type, costs=costs)
         per_field[fid] = p
         all_rois += p["rois"]
     all_rois.sort(key=lambda r: (-r["priority"], -r["interest"]))
@@ -684,7 +705,11 @@ def plan_sample(stacks: dict[str, AlignedStack], benchmarks: dict[str, BSDBenchm
     for i, r in enumerate(all_rois, 1):
         r["rank"] = i
         r["roi_id"] = f"{sample_type}-{i:02d}"
-    return {"rois": all_rois[:max_total], "per_field": per_field}
+    used = {k: round(a.cost_min, 3) for k, a in catalogue(costs).items()}
+    return {"rois": all_rois[:max_total], "per_field": per_field,
+            "acquisition_costs_min": used,
+            "cost_source": {k: ("measured" if costs and costs.get(k) else "catalogue")
+                            for k in used}}
 
 
 def _phys_overlap(a: dict, b: dict) -> float:
