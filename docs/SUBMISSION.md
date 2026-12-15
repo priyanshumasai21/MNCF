@@ -14,6 +14,21 @@ Ready to paste:
 | Summary (1–2 pages) | https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit: first set **Share → Anyone with the link → Viewer** |
 | Video (~2 min) | upload the final video with voice-over (YouTube unlisted or Drive "anyone with the link"), or link the file in the repository: https://github.com/priyanshumasai21/MNCF/blob/claude/sweet-keller-uwv4zj/docs/video/MOBLANDS_demo_captioned.mp4 |
 
+### Form fields (Tally form: https://tally.so/r/rD64k2)
+| Field | Answer |
+|---|---|
+| Project title | Find It, Measure It: an AI co-pilot for correlative microscopy |
+| Problem number | 1.22 |
+| Brief description (414/500 characters) | An AI co-pilot for correlative SEM, 4-quadrant BSD, EDS and AFM. It registers all channels on one µm grid, separates composition from topography by rebuilding AFM height from BSD, and plans the next measurement by uncertainty removed per minute, using instrument times read from the metadata. On the Quantum Design data it found a 12 µm AFM misplacement (BSD–AFM r 0.18→0.69); reports cite live Valency literature. |
+| Modality tags | SEM/TEM/STEM · SPM/AFM · Cross-corelative · AI agents · Digital Twin · Simulation · Valency MCP |
+| Keywords | correlative microscopy, BSD, AFM, EDS, registration, active measurement planning, uncertainty |
+| Code repository link | https://github.com/priyanshumasai21/MNCF (or the commit link above) |
+| Video pitch link | YouTube, public or unlisted, once the voice-over is added |
+| Documentation link | https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit (already "anyone with the link can view") |
+| Team size | 1 |
+| M1 | Priyanshu Bhatia · your email · affiliation (e.g. IISc Bangalore, MNCF/CeNSE) · role · site ("Online" or your local site) |
+| Confirmations | tick both. The Quantum Design data package is the organizers' own and is not redistributed in the repository |
+
 ## Required deliverables
 - [ ] Video, about 2 minutes: the captioned visuals in `docs/video/MOBLANDS_demo_captioned.mp4` are up to date (real-data scene at 1:52). Still to do: record the voice-over from `docs/VIDEO_SCRIPT.md`; it matches the captions word for word.
 - [x] Summary, 1–2 pages: "MOBLANDS – Find It, Measure It – Summary (final, 15 Dec)" in Drive, 2 pages, with real-data and live-Valency results (text also in `docs/SUMMARY.md`). Still to do: turn on link sharing.
