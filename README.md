@@ -12,7 +12,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (104 tests). The real
+> Status: **all three steps are implemented and tested** (108 tests). The real
 > challenge files are not in this repository. Every number below comes from seeded
 > synthetic phantoms with known ground truth (see [Results](#results-on-synthetic-ground-truth)).
 > Run `python evaluate.py --data data/` once the datasets are in `data/`.
@@ -48,7 +48,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 104 tests, ~30 s
+pytest                                       # 108 tests, ~45 s
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
