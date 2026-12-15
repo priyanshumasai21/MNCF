@@ -25,7 +25,7 @@ Organizers are on Zoom and Slack daily from 7:30 PM to 3:30 AM IST. The Slack li
 | SPM digital twin (University of Tennessee, Knoxville; notebooks) | **High**: AFM is the reference for the BSD-vs-AFM benchmark and the planner's 20-minute action |
 | TEM/STEM twins (Northwestern, dos Reis; HU Berlin, Zhao/Kumar/Koch, EDMORE) | Low: transmission imaging is outside our SEM/BSD/EDS/AFM scope |
 
-Plan: add an instrument adapter so the planner's top action is run on a twin, the result is ingested, and the uncertainty is updated (plan → acquire → re-plan). We need the API docs or notebook links for the INL SEM and UTK SPM twins.
+Done: `src/closed_loop.py` runs plan → acquire → re-plan against a simulated instrument with hidden ground truth (results in the README). Still to do: connect a twin as the instrument through an adapter. We need the API docs or notebook links for the INL SEM and UTK SPM twins.
 
 ## Other notes
 - The Miro board with this year's challenges opens December 14, 2026.

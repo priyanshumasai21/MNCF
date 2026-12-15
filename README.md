@@ -260,8 +260,48 @@ pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 * The phantoms are idealised (Gaussian noise, no charging, no channelling).
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
   ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
-* Information-gain weights and costs are hand-set priors, not learned.
+* Information-gain weights and costs are hand-set priors, not learned. The closed loop below shows they undervalue point EDS.
 * The curated references must be checked before citing.
+
+## Closed loop: plan → acquire → re-plan (`src/closed_loop.py`)
+
+The planner recommends one measurement per ROI. `src/closed_loop.py` runs the loop:
+1. send the top action to an instrument;
+2. write the returned data into the aligned stack;
+3. recompute the BSD benchmark, re-score every ROI and pick the next action;
+4. stop when no action has positive net utility or the time budget is spent.
+
+An action is never repeated on the same ROI.
+
+The planner's uncertainty is its own estimate, so the loop is scored against a **hidden ground truth**. `PhantomInstrument` measures the phantom that produced the survey data. After every step we compare the current best estimates in the ROIs with the truth:
+- **height:** AFM where measured, otherwise the BSD reconstruction;
+- **Zn fraction over the ROI maps;**
+- **Zn fraction at each ROI's feature peak.**
+
+We compare the planner with fixed policies on 8 brass ROIs over a 90-minute budget. Overall = mean of the time-averaged map and feature-peak errors, 1.0 at the start; lower is better.
+
+| Policy | Phantom seed 0 | Held-out phantom, seed 1 |
+|---|---|---|
+| Planner (re-plans each step) | 0.871 | 0.849 |
+| AFM on every ROI | 0.909 | 0.851 |
+| EDS map on every ROI | 0.880 | 0.892 |
+| Point EDS on every ROI (16 min) | **0.800** | **0.798** |
+| Random actions (mean of 5) | 0.913 | 0.890 |
+| Planner, cost penalty 0.02/min | 0.837 | 0.884 |
+
+What this shows, on both phantoms:
+- The planner beats random actions and blanket EDS mapping, and matches or beats blanket AFM.
+- **Point EDS on every ROI is better still.** The planner spends AFM time where the BSD height is already good to about 0.8 nm, so it undervalues cheap point spectra.
+- Raising the cost penalty helped on one phantom and hurt on the other. We keep the default and report this as the main lesson: action values should be learned from closed-loop data, not hand-set.
+
+Run it:
+
+```
+python -m src.closed_loop             # reports/closed_loop_brass.{json,png}
+python -m src.closed_loop --seed 1    # held-out phantom
+```
+
+**Digital twins.** An instrument only needs `acquire(action_id, X_um, Y_um) -> {layer: values}`. The hackathon's INL Virtual SEM Simulator or UTK SPM twin can be added as an adapter that scans the bounding box through the twin's API and resamples onto the given coordinates. No twin is connected yet because we didn't have their API docs.
 
 ## Hackathon submission
 
@@ -282,6 +322,9 @@ pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 - [x] **Step 1:** layout, `data_loader.py`, `inspect_dataset.py`, `synthetic.py`, tests
 - [x] **Step 2:** `registration.py`, `bsd_geometry.py`, tests on phantoms with known ground truth
 - [x] **Step 3:** `feature_planner.py`, `agent_copilot.py`, `pipeline.py`, `evaluate.py`, `app.py`
+- [x] **Closed loop:** `closed_loop.py` runs plan → acquire → re-plan against hidden ground truth
+- [ ] Connect a hackathon digital twin (INL SEM, UTK SPM) as an instrument adapter
+- [ ] Learn action values from closed-loop runs, not hand-set priors
 - [ ] Run on the real Quantum Design exports, then tune loader patterns and planner costs
 
 ## Reproducibility

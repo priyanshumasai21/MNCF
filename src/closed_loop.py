@@ -1,0 +1,507 @@
+"""Closed-loop acquisition: plan -> acquire -> ingest -> re-plan.
+
+The planner in :mod:`src.feature_planner` recommends one measurement per ROI and
+stops. This module runs the loop: the top-priority action is sent to an
+:class:`Instrument`, the returned data are written into the aligned stack, the
+BSD benchmark is recomputed, every ROI is re-scored, and the next action is
+chosen. It stops when no action has positive net utility or the time budget is
+used up.
+
+The planner's ROI uncertainty is the model's own view, so it cannot show on
+its own that the loop is right. :class:`PhantomInstrument` therefore keeps a
+hidden ground truth: the phantom that generated the survey data. After every
+step we score the current best estimates inside the ROIs against it:
+
+* height: AFM where measured, otherwise the BSD reconstruction; RMSE in nm
+  after removing each ROI's mean height (only shape is observable);
+* composition: Zn fraction from EDS counts, Zn/(Cu+Zn); mean absolute error.
+
+Instrument adapters
+-------------------
+An instrument implements ``acquire(action_id, X_um, Y_um) -> {layer: array}``:
+it measures at the given stage coordinates (µm, pixel centres of the ROI on the
+field grid) and returns the stack layers it updates. A hackathon digital twin
+(for example the INL Virtual SEM Simulator or the UTK SPM twin) plugs in as a
+class that requests a scan of the bounding box through the twin's API and
+resamples the result onto ``X_um, Y_um``. No twin is wired in yet because their
+APIs were not available to us; :class:`PhantomInstrument` is the reference
+implementation.
+
+Run ``python -m src.closed_loop`` to compare the planner with fixed policies
+on the brass phantom and write ``reports/closed_loop_brass.{json,png}``.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+import numpy as np
+
+from .bsd_geometry import run_bsd_benchmark
+from .feature_planner import (ACQUISITIONS, COST_PENALTY_PER_MIN, FEATURE_NAMES, _action_box,
+                              _score_roi, compute_feature_maps, plan_field)
+from .registration import AlignedStack
+from .synthetic import QUADRANT_DIRS, Window, brass_phantom, render_bsd_quadrants
+
+__all__ = ["Instrument", "PhantomInstrument", "LoopStep", "LoopResult", "run_loop",
+           "compare_policies"]
+
+_NAME_TO_KEY = {v: k for k, v in FEATURE_NAMES.items()}
+_TO_NM = {None: 1.0, "nm": 1.0, "m": 1e9, "um": 1e3, "µm": 1e3, "pm": 1e-3}
+
+
+class Instrument(Protocol):
+    name: str
+
+    def acquire(self, action_id: str, X_um: np.ndarray, Y_um: np.ndarray) -> dict[str, np.ndarray]:
+        """Measure at stage coordinates; return {stack layer name: values (same shape)}."""
+        ...
+
+
+@dataclass
+class PhantomInstrument:
+    """Simulated SEM/EDS/AFM that measures a phantom: the hidden ground truth.
+
+    Noise levels follow the survey data written by :mod:`src.synthetic`; the
+    slower acquisitions get more signal: an EDS map dwells 8× longer than the
+    survey map, a point spectrum 400×, a zoomed BSD frame has 4× less noise.
+    """
+
+    phantom: object
+    seed: int = 0
+    z_leak_um: float = 2.5  # same composition leak as the survey BSD
+    afm_noise_nm: float = 0.3
+    eds_counts: float = 60.0
+    name: str = "phantom"
+    _rng: np.random.Generator = field(init=False, repr=False)
+
+    def __post_init__(self):
+        self._rng = np.random.default_rng(self.seed + 1000)
+
+    def truth(self, X_um: np.ndarray, Y_um: np.ndarray) -> dict[str, np.ndarray]:
+        out = self.phantom.props(X_um, Y_um)
+        el = self.phantom.elements
+        from .synthetic import _MEAN_Z
+        comp = np.stack([out.get(f"c_{e}", np.zeros_like(X_um)) for e in el], -1)
+        out["mean_Z"] = comp @ np.array([_MEAN_Z[e] for e in el], float)
+        return out
+
+    def acquire(self, action_id: str, X_um: np.ndarray, Y_um: np.ndarray) -> dict[str, np.ndarray]:
+        r = self.truth(X_um, Y_um)
+        rng = self._rng
+        if action_id in ("afm", "fire"):
+            return {"AFM_height": r["height_nm"] + self.afm_noise_nm * rng.standard_normal(X_um.shape)}
+        if action_id in ("eds_map", "point_eds"):
+            # Maps are returned in survey units (counts per survey dwell), so a longer
+            # dwell lowers the noise without changing the scale; the collected counts
+            # go to "_eds_counts", which sets the planner's counting precision.
+            dwell = 8.0 if action_id == "eds_map" else 400.0
+            counts = {e: rng.poisson(dwell * (self.eds_counts * r[f"c_{e}"] + 1.0)).astype(float)
+                      for e in self.phantom.elements}
+            out = {f"EDS_{e}": c / dwell for e, c in counts.items()}
+            out["_eds_counts"] = sum(counts.values())
+            return out
+        if action_id == "zoom_bsd":
+            ny, nx = X_um.shape
+            dx = float(X_um[0, 1] - X_um[0, 0]) if nx > 1 else 0.1
+            dy = float(Y_um[1, 0] - Y_um[0, 0]) if ny > 1 else 0.1
+            win = Window(float(X_um[0, 0] - dx / 2), float(Y_um[0, 0] - dy / 2), nx * dx, ny * dy,
+                         nx, ny)
+            q = render_bsd_quadrants(r, win, rng, noise=0.001, z_leak_um=self.z_leak_um)
+            return {f"BSD_Q{i}": q[i] for i in QUADRANT_DIRS}
+        raise ValueError(f"{self.name} cannot perform {action_id}")
+
+
+@dataclass
+class LoopStep:
+    step: int
+    roi_id: str
+    action_id: str
+    minutes: float
+    cum_minutes: float
+    model_uncertainty: float
+    height_rmse_nm: float
+    zn_mae: float
+    zn_peak_err: float
+    truth_error: float
+    truth_error_peak: float
+
+
+@dataclass
+class LoopResult:
+    policy: str
+    steps: list[LoopStep]
+    stop_reason: str
+
+    def to_dict(self) -> dict:
+        return {"policy": self.policy, "stop_reason": self.stop_reason,
+                "steps": [s.__dict__ for s in self.steps]}
+
+
+# -----------------------------------------------------------------------------
+# helpers
+# -----------------------------------------------------------------------------
+
+def _cand_from_roi(stack: AlignedStack, roi: dict):
+    g = stack.grid
+    b = roi["box_um"]
+    x = int(round((b["x"] - g.x0) / g.dx))
+    y = int(round((b["y"] - g.y0) / g.dy))
+    s = int(round(b["width"] / g.dx))
+    strength = {_NAME_TO_KEY[k]: v for k, v in roi["feature_strength"].items()}
+    return roi["interest"], (y, x, s), strength
+
+
+def _box_slices(stack: AlignedStack, box: dict) -> tuple[slice, slice]:
+    g = stack.grid
+    x0 = max(int(math.floor((box["x"] - g.x0) / g.dx)), 0)
+    y0 = max(int(math.floor((box["y"] - g.y0) / g.dy)), 0)
+    x1 = min(int(math.ceil((box["x"] + box["width"] - g.x0) / g.dx)), g.nx)
+    y1 = min(int(math.ceil((box["y"] + box["height"] - g.y0) / g.dy)), g.ny)
+    return slice(y0, max(y1, y0 + 1)), slice(x0, max(x1, x0 + 1))
+
+
+def _coords(stack: AlignedStack, sl) -> tuple[np.ndarray, np.ndarray]:
+    g = stack.grid
+    xs = g.x0 + (np.arange(sl[1].start, sl[1].stop) + 0.5) * g.dx
+    ys = g.y0 + (np.arange(sl[0].start, sl[0].stop) + 0.5) * g.dy
+    return np.meshgrid(xs, ys)
+
+
+def _prepare(stack: AlignedStack) -> None:
+    """Make ``EDS_total`` the collected-counts layer at the EDS map resolution.
+
+    The planner reads counting precision from ``EDS_total`` when it is fine enough,
+    otherwise from the sum of the element maps. Starting from that sum keeps the
+    first plan identical, and lets longer dwells raise the counts without
+    rescaling the element maps that the feature maps are built from.
+    """
+    eds = [n for n in stack.layers if n.startswith("EDS_") and n != "EDS_total" and "@" not in n
+           and stack.units.get(n) == "counts"]
+    if not eds:
+        return
+    px = min(stack.layer_pixel_um.get(n, stack.grid.dx) for n in eds)
+    stack.layers["EDS_total"] = sum(np.nan_to_num(stack.layers[n]) for n in eds)
+    stack.layer_pixel_um["EDS_total"] = px
+    stack.units["EDS_total"] = "counts"
+
+
+def _ingest(stack: AlignedStack, sl, data: dict[str, np.ndarray]) -> None:
+    for name, vals in data.items():
+        if name == "_eds_counts":
+            if "EDS_total" in stack.layers:
+                stack.layers["EDS_total"][sl] = vals
+            continue
+        if name == "AFM_height":
+            vals = vals / _TO_NM.get(stack.units.get("AFM_height"), 1.0)
+        if name not in stack.layers:
+            continue  # this field has no such layer to update
+        stack.layers[name][sl] = vals
+
+
+class _Scorer:
+    """Re-scores a fixed ROI set and the truth error on the current stack."""
+
+    def __init__(self, stack: AlignedStack, rois: list[dict], inst: PhantomInstrument,
+                 sample_has: set[str], sample_type: str):
+        self.rois, self.has, self.type = rois, sample_has, sample_type
+        self.cands = [_cand_from_roi(stack, r) for r in rois]
+        self.sl = [_box_slices(stack, r["box_um"]) for r in rois]
+        self.truth = []
+        for sl in self.sl:
+            X, Y = _coords(stack, sl)
+            t = inst.truth(X, Y)
+            self.truth.append((t["height_nm"], t.get("c_Zn")))
+        # feature peak: the 0.5 µm spot a point spectrum would target
+        self.peak = []
+        for r in rois:
+            px, py = r["peak_um"]
+            psl = _box_slices(stack, {"x": px - 0.25, "y": py - 0.25, "width": 0.5, "height": 0.5})
+            X, Y = _coords(stack, psl)
+            self.peak.append((psl, float(np.mean(inst.truth(X, Y).get("c_Zn", np.nan)))))
+        self.ref = None
+
+    def score(self, stack: AlignedStack):
+        bm = run_bsd_benchmark(stack)
+        fm = compute_feature_maps(stack, bm)
+        scored = [_score_roi(stack, fm, bm, c, self.has, self.type) for c in self.cands]
+        w = np.array([r["interest"] for r in self.rois])
+        u = np.array([s["uncertainty"]["total"] for s in scored])
+        model_u = float((w * u).sum() / w.sum())
+        afm = stack.layers.get("AFM_height")
+        afm_nm = None if afm is None else afm * _TO_NM.get(stack.units.get("AFM_height"), 1.0)
+        h_err, z_err = [], []
+        for sl, (h_true, zn_true) in zip(self.sl, self.truth):
+            est = bm.z_bsd_nm[sl] if bm.z_bsd_nm is not None else np.full(h_true.shape, np.nan)
+            if afm_nm is not None:
+                a = afm_nm[sl]
+                est = np.where(np.isfinite(a), a, est)
+            m = np.isfinite(est)
+            if m.sum() > 3:
+                d = (est[m] - est[m].mean()) - (h_true[m] - h_true[m].mean())
+                h_err.append(float(np.sqrt(np.mean(d ** 2))))
+            if zn_true is not None and "EDS_Zn" in stack.layers:
+                cu, zn = stack.layers["EDS_Cu"][sl], stack.layers["EDS_Zn"][sl]
+                f = zn / np.where(cu + zn > 0, cu + zn, np.nan)
+                m = np.isfinite(f)
+                if m.any():
+                    z_err.append(float(np.mean(np.abs(f[m] - zn_true[m]))))
+        zp_err = []
+        if "EDS_Zn" in stack.layers:
+            for psl, zt in self.peak:
+                cu, zn = stack.layers["EDS_Cu"][psl], stack.layers["EDS_Zn"][psl]
+                tot = np.nansum(cu) + np.nansum(zn)
+                if tot > 0 and np.isfinite(zt):
+                    zp_err.append(abs(float(np.nansum(zn) / tot) - zt))
+        h, z = float(np.mean(h_err)), float(np.mean(z_err)) if z_err else float("nan")
+        zp = float(np.mean(zp_err)) if zp_err else float("nan")
+        if self.ref is None:
+            self.ref = (h, z, zp)
+        def rel(v, r):
+            return v / r if np.isfinite(v) and r > 0 else 1.0
+        te = 0.5 * (rel(h, self.ref[0]) + rel(z, self.ref[1]))
+        tp = 0.5 * (rel(h, self.ref[0]) + rel(zp, self.ref[2]))
+        return scored, model_u, h, z, zp, te, tp
+
+
+def _options(scored: list[dict], stack: AlignedStack):
+    """(net utility, roi index, action id, box) for every ROI's recommended action."""
+    out = []
+    for i, s in enumerate(scored):
+        st = s["recommended_next_step"]
+        if st["action_id"] == "survey_sufficient":
+            continue
+        out.append((st.get("net_utility", 0.0), i, st["action_id"], st["box_um"]))
+    return sorted(out, key=lambda o: -o[0])
+
+
+def run_loop(stack: AlignedStack, rois: list[dict], inst: PhantomInstrument, *, policy: str,
+             budget_min: float = 120.0, sample_has: set[str] | None = None,
+             sample_type: str = "unknown", seed: int = 0, max_steps: int = 40,
+             cost_penalty_per_min: float | None = None) -> LoopResult:
+    """Run one acquisition policy on a copy of ``stack``.
+
+    Policies: ``planner`` (top net utility, re-planned after every step),
+    ``afm_all`` / ``eds_map_all`` / ``point_eds_all`` (one fixed action per ROI in rank
+    order) and ``random`` (random feasible action on a random ROI).
+    """
+    from . import feature_planner as _fp
+    saved = _fp.COST_PENALTY_PER_MIN
+    if cost_penalty_per_min is not None:
+        _fp.COST_PENALTY_PER_MIN = cost_penalty_per_min
+    try:
+        return _run_loop(stack, rois, inst, policy, budget_min, sample_has, sample_type, seed,
+                         max_steps)
+    finally:
+        _fp.COST_PENALTY_PER_MIN = saved
+
+
+def _run_loop(stack, rois, inst, policy, budget_min, sample_has, sample_type, seed, max_steps):
+    st = copy.deepcopy(stack)
+    _prepare(st)
+    sc = _Scorer(st, rois, inst, sample_has or set(), sample_type)
+    rng = np.random.default_rng(seed)
+    scored, mu, h, z, zp, te, tp = sc.score(st)
+    steps = [LoopStep(0, "-", "survey", 0.0, 0.0, round(mu, 4), round(h, 4), round(z, 4),
+                      round(zp, 4), round(te, 4), round(tp, 4))]
+    cum, reason, queue, done = 0.0, "budget used", list(range(len(rois))), set()
+    for k in range(1, max_steps + 1):
+        if policy == "planner":
+            # never repeat an action on the same ROI: its data are already in the stack
+            opts = [o for o in _options(scored, st) if o[0] > 0 and (o[1], o[2]) not in done]
+            if not opts:
+                reason = "no action with positive net utility"
+                break
+            _, i, aid, box = opts[0]
+        elif policy.endswith("_all"):
+            if not queue:
+                reason = "every ROI measured"
+                break
+            aid = policy[: -len("_all")]
+            i = queue.pop(0)
+            box = _action_box(ACQUISITIONS[aid], tuple(scored[i]["peak_um"]),
+                              scored[i]["box_um"], st)
+        elif policy == "random":
+            i = int(rng.integers(len(rois)))
+            feas = [a for a in ("zoom_bsd", "point_eds", "eds_map", "afm")]
+            aid = feas[int(rng.integers(len(feas)))]
+            box = _action_box(ACQUISITIONS[aid], tuple(scored[i]["peak_um"]),
+                              scored[i]["box_um"], st)
+        else:
+            raise ValueError(policy)
+        cost = ACQUISITIONS[aid].cost_min
+        if cum + cost > budget_min:
+            reason = "budget used"
+            break
+        sl = _box_slices(st, box)
+        X, Y = _coords(st, sl)
+        _ingest(st, sl, inst.acquire(aid, X, Y))
+        cum += cost
+        done.add((i, aid))
+        scored, mu, h, z, zp, te, tp = sc.score(st)
+        steps.append(LoopStep(k, rois[i].get("roi_id", f"roi{i}"), aid, cost, cum, round(mu, 4),
+                              round(h, 4), round(z, 4), round(zp, 4), round(te, 4), round(tp, 4)))
+    return LoopResult(policy, steps, reason)
+
+
+def _area_under(steps: list[LoopStep], key: str, budget: float) -> float:
+    """Mean of ``key`` over [0, budget] minutes (step function)."""
+    t = [s.cum_minutes for s in steps] + [budget]
+    v = [getattr(s, key) for s in steps]
+    return float(sum(v[i] * (min(t[i + 1], budget) - t[i]) for i in range(len(v))
+                     if t[i] < budget) / budget)
+
+
+def compare_policies(stack: AlignedStack, rois: list[dict], inst_factory, *, budget_min: float,
+                     sample_has: set[str], sample_type: str, random_seeds: int = 5,
+                     penalties: tuple[float, ...] = ()) -> dict:
+    out = {}
+    out["planner"] = run_loop(stack, rois, inst_factory(), policy="planner", budget_min=budget_min,
+                              sample_has=sample_has, sample_type=sample_type)
+    for pen in penalties:
+        out[f"planner@{pen:g}"] = run_loop(stack, rois, inst_factory(), policy="planner",
+                                           budget_min=budget_min, sample_has=sample_has,
+                                           sample_type=sample_type, cost_penalty_per_min=pen)
+    for pol in ("afm_all", "eds_map_all", "point_eds_all"):
+        out[pol] = run_loop(stack, rois, inst_factory(), policy=pol, budget_min=budget_min,
+                            sample_has=sample_has, sample_type=sample_type)
+    out["random"] = [run_loop(stack, rois, inst_factory(), policy="random", budget_min=budget_min,
+                              sample_has=sample_has, sample_type=sample_type, seed=s)
+                     for s in range(random_seeds)]
+    return out
+
+
+def summarize(res: dict, budget: float) -> dict:
+    rows = {}
+    for pol, r in res.items():
+        runs = r if isinstance(r, list) else [r]
+        rows[pol] = {
+            "mean_truth_error_over_budget": round(float(np.mean(
+                [_area_under(x.steps, "truth_error", budget) for x in runs])), 4),
+            "mean_truth_error_peak_over_budget": round(float(np.mean(
+                [_area_under(x.steps, "truth_error_peak", budget) for x in runs])), 4),
+            "final_truth_error_peak": round(float(np.mean([x.steps[-1].truth_error_peak
+                                                           for x in runs])), 4),
+            "final_zn_peak_err": round(float(np.mean([x.steps[-1].zn_peak_err for x in runs])), 4),
+            "mean_truth_error_overall": round(float(np.mean(
+                [0.5 * (_area_under(x.steps, "truth_error", budget)
+                        + _area_under(x.steps, "truth_error_peak", budget)) for x in runs])), 4),
+            "mean_model_uncertainty_over_budget": round(float(np.mean(
+                [_area_under(x.steps, "model_uncertainty", budget) for x in runs])), 4),
+            "final_truth_error": round(float(np.mean([x.steps[-1].truth_error for x in runs])), 4),
+            "final_height_rmse_nm": round(float(np.mean([x.steps[-1].height_rmse_nm
+                                                         for x in runs])), 4),
+            "final_zn_mae": round(float(np.mean([x.steps[-1].zn_mae for x in runs])), 4),
+            "minutes_used": round(float(np.mean([x.steps[-1].cum_minutes for x in runs])), 1),
+            "actions": len(runs[0].steps) - 1 if len(runs) == 1 else None,
+        }
+    return rows
+
+
+def plot(res: dict, budget: float, path: Path) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from .viz import CAT, TEXT as INK
+    MUTED = "#5f6b7a"
+    order = [("planner", "Planner (re-plans each step)", CAT[0]),
+             ("point_eds_all", "Point EDS on every ROI", CAT[1]),
+             ("eds_map_all", "EDS map on every ROI", CAT[2]),
+             ("afm_all", "AFM on every ROI", CAT[3])]
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.6), dpi=150)
+    def val(s, key):
+        if key == "overall":
+            return 0.5 * (s.truth_error + s.truth_error_peak)
+        return getattr(s, key)
+    for ax, key, title in ((axes[0], "overall",
+                            "Error vs hidden ground truth: ROI maps + feature peaks (start = 1)"),
+                           (axes[1], "model_uncertainty", "Planner's own ROI uncertainty")):
+        for r in res["random"]:
+            t = [s.cum_minutes for s in r.steps] + [budget]
+            v = [val(s, key) for s in r.steps]
+            ax.step(t, v + [v[-1]], where="post", color="#b5bcc8", lw=1, alpha=0.8)
+        for pol, label, c in order:
+            r = res[pol]
+            t = [s.cum_minutes for s in r.steps] + [budget]
+            v = [val(s, key) for s in r.steps]
+            ax.step(t, v + [v[-1]], where="post", color=c, lw=2, label=label)
+        ax.set_xlim(0, budget)
+        ax.set_xlabel("instrument time (min)", color=INK)
+        ax.set_title(title, color=INK, fontsize=11, loc="left")
+        ax.grid(alpha=0.25)
+        for s in ("top", "right"):
+            ax.spines[s].set_visible(False)
+    axes[0].plot([], [], color="#b5bcc8", lw=1, label="Random actions (5 runs)")
+    axes[0].legend(frameon=False, fontsize=8, labelcolor=MUTED)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--data", default="data/synthetic")
+    ap.add_argument("--budget", type=float, default=90.0, help="instrument minutes")
+    ap.add_argument("--rois", type=int, default=8)
+    ap.add_argument("--out", default="reports")
+    ap.add_argument("--seed", type=int, default=None,
+                    help="phantom seed (default: the dataset's); another seed is written to "
+                         "<data>/seed<N> and gives a held-out phantom")
+    ap.add_argument("--penalties", type=float, nargs="*", default=[0.02],
+                    help="extra planner runs with these cost penalties per minute")
+    a = ap.parse_args()
+    from .data_loader import load_sample
+    from .pipeline import run_sample
+    from .synthetic import write_synthetic_dataset
+    root = Path(a.data)
+    if not (root / "brass_CuZn").is_dir():
+        write_synthetic_dataset(root, ("brass",), 0, inject_errors=True)
+    gt = json.loads((root / "ground_truth.json").read_text())
+    if a.seed is not None and a.seed != int(gt.get("seed", 0)):
+        root = root / f"seed{a.seed}"
+        if not (root / "brass_CuZn").is_dir():
+            write_synthetic_dataset(root, ("brass",), a.seed, inject_errors=True)
+        gt = json.loads((root / "ground_truth.json").read_text())
+    res = run_sample(load_sample(root / "brass_CuZn"))
+    fid = "SEM+EDS"
+    stack = res.stacks[fid]
+    has = {m.value for st in res.stacks.values() for m in st.modality.values()}
+    plan = plan_field(stack, res.benchmarks.get(fid), max_rois=a.rois, sample_has=has,
+                      sample_type="brass")
+    rois = plan["rois"]
+    for i, r in enumerate(rois, 1):
+        r["roi_id"] = f"brass-{i:02d}"
+    seed = int(gt.get("seed", 0))
+    cmp_ = compare_policies(stack, rois, lambda: PhantomInstrument(brass_phantom(seed), seed),
+                            budget_min=a.budget, sample_has=has, sample_type="brass",
+                            penalties=tuple(a.penalties))
+    summ = summarize(cmp_, a.budget)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    payload = {"sample": "brass (synthetic phantom)", "phantom_seed": seed, "field": fid, "budget_min": a.budget,
+               "n_rois": len(rois), "instrument": "PhantomInstrument (hidden ground truth)",
+               "cost_penalty_per_min": COST_PENALTY_PER_MIN, "summary": summ,
+               "runs": {k: ([x.to_dict() for x in v] if isinstance(v, list) else v.to_dict())
+                        for k, v in cmp_.items()}}
+    tag = "" if a.seed is None else f"_seed{seed}"
+    (out / f"closed_loop_brass{tag}.json").write_text(json.dumps(payload, indent=1))
+    plot(cmp_, a.budget, out / f"closed_loop_brass{tag}.png")
+    w = max(len(k) for k in summ)
+    print(f"phantom seed {seed}; overall = mean of the time-averaged map and peak errors")
+    print(f"{'policy':{w}s}  overall  map err avg/end  peak err avg/end  height nm  Zn map  Zn peak  min")
+    for k, v in summ.items():
+        print(f"{k:{w}s}  {v['mean_truth_error_overall']:7.3f}  {v['mean_truth_error_over_budget']:7.3f} {v['final_truth_error']:7.3f}"
+              f"  {v['mean_truth_error_peak_over_budget']:8.3f} {v['final_truth_error_peak']:7.3f}"
+              f"  {v['final_height_rmse_nm']:9.3f}  {v['final_zn_mae']:6.4f}"
+              f"  {v['final_zn_peak_err']:7.4f}  {v['minutes_used']:5.1f}")
+    print("planner steps:", [(s.roi_id, s.action_id) for s in cmp_["planner"].steps[1:]],
+          "| stop:", cmp_["planner"].stop_reason)
+
+
+if __name__ == "__main__":
+    main()
