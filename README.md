@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (137 tests), and the
+> Status: **all three steps are implemented and tested** (143 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -56,7 +56,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 137 tests
+pytest                                       # 143 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -275,13 +275,14 @@ From `python evaluate.py --offline` (seed 0). Stage metadata was made wrong on p
 | Sample | Registration (injected → recovered, µm) | Error |
 |---|---|---|
 | Brass AFM field | (0.70, −1.10) → (0.68, −1.09) | 0.03 µm |
-| Brass EDS (0.625 µm pixels) | (0.45, 0.30) → (0.40, 0.37) | 0.09 µm |
+| Brass EDS (0.625 µm pixels) | (0.45, 0.30) → (0.41, 0.26) | 0.06 µm |
 | PS/LDPE SPM | (0.60, −0.45) → (0.57, −0.45) | 0.03 µm |
-| Nb3Sn nested 20 µm AFM | (0.50, −0.40) → (0.49, −0.43) | 0.03 µm |
+| Nb3Sn nested 20 µm AFM | (0.50, −0.40) → (0.49, −0.42) | 0.02 µm |
 
 | Field | BSD height vs AFM (Frankot-Chellappa) |
 |---|---|
 | Brass AFM (rms 3.95 nm) | RMSE 0.87 nm, r 0.976, SSIM 0.76 |
+| Brass AFM, composition leak corrected (held-out half) | RMSE 0.46 nm, r 0.993 |
 | PS/LDPE (rms 13.0 nm) | RMSE 2.45 nm, r 0.982, SSIM 0.63 |
 
 Brass Z-bias: composition explains 41–48 % of the BSD-vs-AFM residual, and 8–20 % of
