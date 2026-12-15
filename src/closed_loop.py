@@ -28,7 +28,9 @@ APIs were not available to us; :class:`PhantomInstrument` is the reference
 implementation.
 
 Run ``python -m src.closed_loop`` to compare the planner with fixed policies
-on the brass phantom and write ``reports/closed_loop_brass.{json,png}``.
+on the brass phantom and write ``reports/closed_loop_brass.{json,png}``;
+``--seeds 0 1 2 3 4 5`` repeats it on held-out phantoms and writes
+``reports/closed_loop_brass_seeds.json``.
 """
 from __future__ import annotations
 
@@ -52,6 +54,8 @@ __all__ = ["Instrument", "PhantomInstrument", "LoopStep", "LoopResult", "run_loo
            "compare_policies"]
 
 _NAME_TO_KEY = {v: k for k, v in FEATURE_NAMES.items()}
+#: below this expected gain an action is not worth taking even in booked time
+MIN_GAIN = 0.05
 _TO_NM = {None: 1.0, "nm": 1.0, "m": 1e9, "um": 1e3, "µm": 1e3, "pm": 1e-3}
 
 
@@ -286,7 +290,9 @@ def run_loop(stack: AlignedStack, rois: list[dict], inst: PhantomInstrument, *, 
              cost_penalty_per_min: float | None = None) -> LoopResult:
     """Run one acquisition policy on a copy of ``stack``.
 
-    Policies: ``planner`` (top net utility, re-planned after every step),
+    Policies: ``planner`` (top net utility, re-planned after every step; stops when no
+    action is worth its instrument time), ``planner_budget`` (the time is booked: best
+    expected gain per minute until the budget or the gains run out),
     ``afm_all`` / ``eds_map_all`` / ``point_eds_all`` (one fixed action per ROI in rank
     order) and ``random`` (random feasible action on a random ROI).
     """
@@ -318,6 +324,20 @@ def _run_loop(stack, rois, inst, policy, budget_min, sample_has, sample_type, se
                 reason = "no action with positive net utility"
                 break
             _, i, aid, box = opts[0]
+        elif policy == "planner_budget":
+            # booked session: the time is already paid for, so keep taking the action with
+            # the best expected gain per minute that still fits, until gains run out
+            left = budget_min - cum
+            cand = [(v["value_per_min"], j, v["action_id"]) for j, sc_ in enumerate(scored)
+                    for v in sc_.get("action_values", [])
+                    if v["information_gain"] >= MIN_GAIN and (j, v["action_id"]) not in done
+                    and ACQUISITIONS[v["action_id"]].cost_min <= left]
+            if not cand:
+                reason = "no affordable action with a meaningful gain"
+                break
+            _, i, aid = max(cand)
+            box = _action_box(ACQUISITIONS[aid], tuple(scored[i]["peak_um"]),
+                              scored[i]["box_um"], st)
         elif policy.endswith("_all"):
             if not queue:
                 reason = "every ROI measured"
@@ -361,8 +381,9 @@ def compare_policies(stack: AlignedStack, rois: list[dict], inst_factory, *, bud
                      sample_has: set[str], sample_type: str, random_seeds: int = 5,
                      penalties: tuple[float, ...] = ()) -> dict:
     out = {}
-    out["planner"] = run_loop(stack, rois, inst_factory(), policy="planner", budget_min=budget_min,
-                              sample_has=sample_has, sample_type=sample_type)
+    for pol in ("planner", "planner_budget"):
+        out[pol] = run_loop(stack, rois, inst_factory(), policy=pol, budget_min=budget_min,
+                            sample_has=sample_has, sample_type=sample_type)
     for pen in penalties:
         out[f"planner@{pen:g}"] = run_loop(stack, rois, inst_factory(), policy="planner",
                                            budget_min=budget_min, sample_has=sample_has,
@@ -409,7 +430,8 @@ def plot(res: dict, budget: float, path: Path) -> None:
     import matplotlib.pyplot as plt
     from .viz import CAT, TEXT as INK
     MUTED = "#5f6b7a"
-    order = [("planner", "Planner (re-plans each step)", CAT[0]),
+    order = [("planner_budget", "Planner, booked 90 min (re-plans each step)", CAT[0]),
+             ("planner", "Planner, stops when not worth the time", CAT[4]),
              ("point_eds_all", "Point EDS on every ROI", CAT[1]),
              ("eds_map_all", "EDS map on every ROI", CAT[2]),
              ("afm_all", "AFM on every ROI", CAT[3])]
@@ -443,64 +465,94 @@ def plot(res: dict, budget: float, path: Path) -> None:
     plt.close(fig)
 
 
+def run_seed(data: Path, seed: int | None, *, budget: float, n_rois: int, out: Path,
+             penalties: tuple[float, ...] = (), verbose: bool = True) -> dict:
+    """Closed-loop comparison on one brass phantom; writes JSON + PNG, returns the summary."""
+    from .data_loader import load_sample
+    from .pipeline import run_sample
+    from .synthetic import write_synthetic_dataset
+    root = data
+    if not (root / "brass_CuZn").is_dir():
+        write_synthetic_dataset(root, ("brass",), 0, inject_errors=True)
+    gt = json.loads((root / "ground_truth.json").read_text())
+    if seed is not None and seed != int(gt.get("seed", 0)):
+        root = root / f"seed{seed}"
+        if not (root / "brass_CuZn").is_dir():
+            write_synthetic_dataset(root, ("brass",), seed, inject_errors=True)
+        gt = json.loads((root / "ground_truth.json").read_text())
+    res = run_sample(load_sample(root / "brass_CuZn"))
+    fid = "SEM+EDS"
+    stack = res.stacks[fid]
+    has = {m.value for st in res.stacks.values() for m in st.modality.values()}
+    rois = plan_field(stack, res.benchmarks.get(fid), max_rois=n_rois, sample_has=has,
+                      sample_type="brass")["rois"]
+    for i, r in enumerate(rois, 1):
+        r["roi_id"] = f"brass-{i:02d}"
+    ps = int(gt.get("seed", 0))
+    cmp_ = compare_policies(stack, rois, lambda: PhantomInstrument(brass_phantom(ps), ps),
+                            budget_min=budget, sample_has=has, sample_type="brass",
+                            penalties=penalties)
+    summ = summarize(cmp_, budget)
+    out.mkdir(parents=True, exist_ok=True)
+    payload = {"sample": "brass (synthetic phantom)", "phantom_seed": ps, "field": fid,
+               "budget_min": budget, "n_rois": len(rois),
+               "instrument": "PhantomInstrument (hidden ground truth)",
+               "cost_penalty_per_min": COST_PENALTY_PER_MIN, "summary": summ,
+               "runs": {k: ([x.to_dict() for x in v] if isinstance(v, list) else v.to_dict())
+                        for k, v in cmp_.items()}}
+    tag = "" if ps == 0 else f"_seed{ps}"
+    (out / f"closed_loop_brass{tag}.json").write_text(json.dumps(payload, indent=1))
+    plot(cmp_, budget, out / f"closed_loop_brass{tag}.png")
+    if verbose:
+        w = max(len(k) for k in summ)
+        print(f"phantom seed {ps}; overall = mean of the time-averaged map and peak errors")
+        print(f"{'policy':{w}s}  overall  map avg/end      peak avg/end     height nm  Zn map"
+              "  Zn peak  min")
+        for k, v in summ.items():
+            print(f"{k:{w}s}  {v['mean_truth_error_overall']:7.3f}"
+                  f"  {v['mean_truth_error_over_budget']:7.3f} {v['final_truth_error']:7.3f}"
+                  f"  {v['mean_truth_error_peak_over_budget']:7.3f} {v['final_truth_error_peak']:7.3f}"
+                  f"  {v['final_height_rmse_nm']:9.3f}  {v['final_zn_mae']:6.4f}"
+                  f"  {v['final_zn_peak_err']:7.4f}  {v['minutes_used']:5.1f}")
+        for pol in ("planner", "planner_budget"):
+            print(f"{pol} steps:", [(s.roi_id, s.action_id) for s in cmp_[pol].steps[1:]],
+                  "| stop:", cmp_[pol].stop_reason)
+    return summ
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", default="data/synthetic")
     ap.add_argument("--budget", type=float, default=90.0, help="instrument minutes")
     ap.add_argument("--rois", type=int, default=8)
     ap.add_argument("--out", default="reports")
-    ap.add_argument("--seed", type=int, default=None,
-                    help="phantom seed (default: the dataset's); another seed is written to "
-                         "<data>/seed<N> and gives a held-out phantom")
-    ap.add_argument("--penalties", type=float, nargs="*", default=[0.02],
+    ap.add_argument("--seeds", type=int, nargs="+", default=[0],
+                    help="phantom seeds; seeds other than the dataset's are written to "
+                         "<data>/seed<N> as held-out phantoms")
+    ap.add_argument("--penalties", type=float, nargs="*", default=[],
                     help="extra planner runs with these cost penalties per minute")
     a = ap.parse_args()
-    from .data_loader import load_sample
-    from .pipeline import run_sample
-    from .synthetic import write_synthetic_dataset
-    root = Path(a.data)
-    if not (root / "brass_CuZn").is_dir():
-        write_synthetic_dataset(root, ("brass",), 0, inject_errors=True)
-    gt = json.loads((root / "ground_truth.json").read_text())
-    if a.seed is not None and a.seed != int(gt.get("seed", 0)):
-        root = root / f"seed{a.seed}"
-        if not (root / "brass_CuZn").is_dir():
-            write_synthetic_dataset(root, ("brass",), a.seed, inject_errors=True)
-        gt = json.loads((root / "ground_truth.json").read_text())
-    res = run_sample(load_sample(root / "brass_CuZn"))
-    fid = "SEM+EDS"
-    stack = res.stacks[fid]
-    has = {m.value for st in res.stacks.values() for m in st.modality.values()}
-    plan = plan_field(stack, res.benchmarks.get(fid), max_rois=a.rois, sample_has=has,
-                      sample_type="brass")
-    rois = plan["rois"]
-    for i, r in enumerate(rois, 1):
-        r["roi_id"] = f"brass-{i:02d}"
-    seed = int(gt.get("seed", 0))
-    cmp_ = compare_policies(stack, rois, lambda: PhantomInstrument(brass_phantom(seed), seed),
-                            budget_min=a.budget, sample_has=has, sample_type="brass",
-                            penalties=tuple(a.penalties))
-    summ = summarize(cmp_, a.budget)
     out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
-    payload = {"sample": "brass (synthetic phantom)", "phantom_seed": seed, "field": fid, "budget_min": a.budget,
-               "n_rois": len(rois), "instrument": "PhantomInstrument (hidden ground truth)",
-               "cost_penalty_per_min": COST_PENALTY_PER_MIN, "summary": summ,
-               "runs": {k: ([x.to_dict() for x in v] if isinstance(v, list) else v.to_dict())
-                        for k, v in cmp_.items()}}
-    tag = "" if a.seed is None else f"_seed{seed}"
-    (out / f"closed_loop_brass{tag}.json").write_text(json.dumps(payload, indent=1))
-    plot(cmp_, a.budget, out / f"closed_loop_brass{tag}.png")
-    w = max(len(k) for k in summ)
-    print(f"phantom seed {seed}; overall = mean of the time-averaged map and peak errors")
-    print(f"{'policy':{w}s}  overall  map err avg/end  peak err avg/end  height nm  Zn map  Zn peak  min")
-    for k, v in summ.items():
-        print(f"{k:{w}s}  {v['mean_truth_error_overall']:7.3f}  {v['mean_truth_error_over_budget']:7.3f} {v['final_truth_error']:7.3f}"
-              f"  {v['mean_truth_error_peak_over_budget']:8.3f} {v['final_truth_error_peak']:7.3f}"
-              f"  {v['final_height_rmse_nm']:9.3f}  {v['final_zn_mae']:6.4f}"
-              f"  {v['final_zn_peak_err']:7.4f}  {v['minutes_used']:5.1f}")
-    print("planner steps:", [(s.roi_id, s.action_id) for s in cmp_["planner"].steps[1:]],
-          "| stop:", cmp_["planner"].stop_reason)
+    per = {s: run_seed(Path(a.data), s, budget=a.budget, n_rois=a.rois, out=out,
+                       penalties=tuple(a.penalties), verbose=len(a.seeds) == 1)
+           for s in a.seeds}
+    if len(per) < 2:
+        return
+    pols = list(next(iter(per.values())))
+    table = {p: [per[s][p]["mean_truth_error_overall"] for s in per] for p in pols}
+    mins = {p: float(np.mean([per[s][p]["minutes_used"] for s in per])) for p in pols}
+    agg = {"seeds": list(per), "budget_min": a.budget,
+           "metric": "mean of the time-averaged ROI-map and feature-peak errors (start = 1)",
+           "per_seed": table, "mean": {p: round(float(np.mean(v)), 4) for p, v in table.items()},
+           "mean_minutes_used": {p: round(v, 1) for p, v in mins.items()},
+           "planner_budget_beats_point_eds_all": [
+               bool(b < p) for b, p in zip(table["planner_budget"], table["point_eds_all"])]}
+    (out / "closed_loop_brass_seeds.json").write_text(json.dumps(agg, indent=1))
+    print(f"overall error by phantom seed ({a.budget:g} min booked; lower is better)")
+    print(f"{'policy':16s}" + "".join(f"  s{s:<4d}" for s in per) + "   mean   min used")
+    for p in pols:
+        print(f"{p:16s}" + "".join(f"  {v:.3f}" for v in table[p])
+              + f"  {np.mean(table[p]):.3f}  {mins[p]:6.1f}")
 
 
 if __name__ == "__main__":

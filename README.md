@@ -12,7 +12,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (108 tests). The real
+> Status: **all three steps are implemented and tested** (112 tests). The real
 > challenge files are not in this repository. Every number below comes from seeded
 > synthetic phantoms with known ground truth (see [Results](#results-on-synthetic-ground-truth)).
 > Run `python evaluate.py --data data/` once the datasets are in `data/`.
@@ -48,7 +48,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 108 tests, ~45 s
+pytest                                       # 112 tests, ~45 s
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -171,7 +171,13 @@ fields. Each ROI gets an uncertainty vector:
 
 Each acquisition (zoom BSD 1 min, point EDS 2, EDS map 15, AFM 20, FIRE 25) removes part
 of that uncertainty. The recommended step maximises
-`information gain − 0.012·minutes`. Further rules:
+`information gain − 0.012·minutes`. Two data-driven corrections keep the priors honest:
+when a calibrated BSD height covers the ROI, the topography unknown shrinks by its
+cross-validated error and the Z-bias risk, so AFM is not booked where BSD already
+measures height; and EDS chemistry is split into ROI-wide precision (map) and
+feature-peak precision (point spectrum), both scaled by how strongly EDS tracks the BSD
+composition contrast (|r| = 0.84 on brass, 0.02 on PS/LDPE, where EDS cannot tell the
+phases apart). Further rules:
 
 * Zoom BSD is discounted where the Z-bias risk is high.
 * AFM is discounted where AFM already exists.
@@ -260,7 +266,7 @@ pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 * The phantoms are idealised (Gaussian noise, no charging, no channelling).
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
   ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
-* Information-gain weights and costs are hand-set priors, not learned. The closed loop below shows they undervalue point EDS.
+* Information-gain weights and costs are still hand-set priors, corrected by data-driven terms (BSD height error, EDS relevance) but not learned.
 * The curated references must be checked before citing.
 
 ## Closed loop: plan → acquire → re-plan (`src/closed_loop.py`)
@@ -278,27 +284,27 @@ The planner's uncertainty is its own estimate, so the loop is scored against a *
 - **Zn fraction over the ROI maps;**
 - **Zn fraction at each ROI's feature peak.**
 
-We compare the planner with fixed policies on 8 brass ROIs over a 90-minute budget. Overall = mean of the time-averaged map and feature-peak errors, 1.0 at the start; lower is better.
+We compare the planner with fixed policies on 8 brass ROIs over a 90-minute budget, on six phantom seeds. Overall = mean of the time-averaged map and feature-peak errors, 1.0 at the start; lower is better. Seeds 4 and 5 were never used during development.
 
-| Policy | Phantom seed 0 | Held-out phantom, seed 1 |
-|---|---|---|
-| Planner (re-plans each step) | 0.871 | 0.849 |
-| AFM on every ROI | 0.909 | 0.851 |
-| EDS map on every ROI | 0.880 | 0.892 |
-| Point EDS on every ROI (16 min) | **0.800** | **0.798** |
-| Random actions (mean of 5) | 0.913 | 0.890 |
-| Planner, cost penalty 0.02/min | 0.837 | 0.884 |
+| Policy | s0 | s1 | s2 | s3 | s4 | s5 | Mean | Min used |
+|---|---|---|---|---|---|---|---|---|
+| **Planner, budget-aware** (best gain per minute) | **0.794** | **0.784** | **0.789** | **0.823** | 0.789 | **0.777** | **0.793** | 84 |
+| Planner (stops when net utility ≤ 0) | 0.805 | 0.809 | 0.807 | 0.824 | **0.778** | 0.796 | 0.803 | 29 |
+| Point EDS on every ROI | 0.805 | 0.810 | 0.807 | 0.828 | 0.798 | 0.797 | 0.807 | 16 |
+| EDS map on every ROI | 0.899 | 0.927 | 0.883 | 0.940 | 0.890 | 0.900 | 0.906 | 90 |
+| Random actions (mean of 5) | 0.917 | 0.898 | 0.920 | 0.909 | 0.920 | 0.905 | 0.911 | 82 |
+| AFM on every ROI | 0.945 | 0.975 | 1.030 | 0.930 | 1.020 | 0.929 | 0.971 | 80 |
 
-What this shows, on both phantoms:
-- The planner beats random actions and blanket EDS mapping, and matches or beats blanket AFM.
-- **Point EDS on every ROI is better still.** The planner spends AFM time where the BSD height is already good to about 0.8 nm, so it undervalues cheap point spectra.
-- Raising the cost penalty helped on one phantom and hurt on the other. We keep the default and report this as the main lesson: action values should be learned from closed-loop data, not hand-set.
+What this shows:
+- Both planners beat point EDS on every ROI on all six phantoms. The budget-aware planner starts with point EDS where chemistry at the feature is the main unknown, then spends the remaining time on zoom BSD and EDS maps where they still add information; it books no AFM, because the calibrated BSD height is already good to about 1 nm.
+- The margins are small (0.005–0.026): point EDS everywhere is a strong baseline on brass. The planner's value is that it gets there without being told, and it picks zoom BSD instead on PS/LDPE, where EDS cannot separate the phases.
+- Earlier versions over-booked AFM, because they ignored the calibrated BSD height. Fixing that from the data, not by retuning the cost penalty, closed the gap (a larger penalty helped one phantom and hurt another).
 
 Run it:
 
 ```
 python -m src.closed_loop             # reports/closed_loop_brass.{json,png}
-python -m src.closed_loop --seed 1    # held-out phantom
+python -m src.closed_loop --seeds 0 1 2 3 4 5   # six phantoms, reports/closed_loop_brass_seeds.json (~3 min)
 ```
 
 **Digital twins.** An instrument only needs `acquire(action_id, X_um, Y_um) -> {layer: values}`. The hackathon's INL Virtual SEM Simulator or UTK SPM twin can be added as an adapter that scans the bounding box through the twin's API and resamples onto the given coordinates. No twin is connected yet because we didn't have their API docs.

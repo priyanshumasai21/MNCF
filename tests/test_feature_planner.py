@@ -104,3 +104,33 @@ def test_featureless_field_is_survey_sufficient(results):
         tot = r["uncertainty"]["total"]
         if tot < SURVEY_SUFFICIENT_BELOW:
             assert r["recommended_next_step"]["action_id"] == "survey_sufficient"
+
+
+def test_calibrated_bsd_height_lowers_afm_need(results):
+    """Where a cross-validated BSD height covers an ROI, height is not 'unknown'."""
+    res = results["brass"]
+    rel = res.benchmarks["SEM+EDS"].metrics["cross_validated"]["rmse_rel"]
+    for r in res.plan["rois"]:
+        if r["field_id"] != "SEM+EDS":
+            continue
+        topo = r["uncertainty"]["components"]["topography_unknown"]
+        assert topo <= 1 - (1 - rel) * (1 - r["z_bias_risk"]["value"]) + 1e-6
+
+
+def test_eds_relevance_follows_data(results):
+    from src.feature_planner import _eds_relevance
+    assert _eds_relevance(results["brass"].benchmarks["SEM+EDS"]) > 0.7   # Cu/Zn: EDS separates
+    assert _eds_relevance(results["ps_ldpe"].benchmarks["field_30um"]) < 0.2  # C only
+    # with EDS unable to separate PS and LDPE, the planner must not ask for point spectra
+    assert all(r["recommended_next_step"]["action_id"] != "point_eds"
+               for r in results["ps_ldpe"].plan["rois"])
+
+
+def test_point_and_map_chemistry_are_separate_questions(results):
+    r = results["brass"].plan["rois"][0]
+    comps = r["uncertainty"]["components"]
+    assert {"eds_snr", "eds_peak"} <= set(comps)
+    assert ACQUISITIONS["point_eds"].resolves["eds_peak"] > ACQUISITIONS["point_eds"].resolves["eds_snr"]
+    assert ACQUISITIONS["eds_map"].resolves["eds_snr"] > ACQUISITIONS["eds_map"].resolves["eds_peak"]
+    ids = {v["action_id"] for v in r["action_values"]}
+    assert {"point_eds", "eds_map", "afm"} <= ids

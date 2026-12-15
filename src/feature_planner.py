@@ -60,11 +60,12 @@ ACQUISITIONS: dict[str, Acquisition] = {
         "seconds of beam time; separates Z from slope contrast at higher resolution"),
     "point_eds": Acquisition(
         "point_eds", "Point EDS spectrum", 2.0, "targeted",
-        {"eds_snr": 0.9, "cross_modal_disagreement": 0.5}, 0.5, 0.5, 0.0,
+        {"eds_peak": 0.9, "eds_snr": 0.1, "cross_modal_disagreement": 0.5}, 0.5, 0.5, 0.0,
         "full spectrum with good counting statistics identifies the phase/inclusion chemistry"),
     "eds_map": Acquisition(
         "eds_map", "High-dwell EDS map", 15.0, "slow",
-        {"eds_snr": 0.75, "cross_modal_disagreement": 0.7, "registration": 0.2}, 2.0, 30.0, 1.0,
+        {"eds_snr": 0.75, "eds_peak": 0.6, "cross_modal_disagreement": 0.7, "registration": 0.2},
+        2.0, 30.0, 1.0,
         "spatially resolved chemistry across a boundary or gradient"),
     "afm": Acquisition(
         "afm", "20 µm high-res AFM topography/phase", 20.0, "slow",
@@ -78,6 +79,7 @@ ACQUISITIONS: dict[str, Acquisition] = {
 }
 
 UNCERTAINTY_WEIGHTS = {"cross_modal_disagreement": 1.0, "registration": 0.8, "eds_snr": 0.8,
+                       "eds_peak": 0.8,
                        "bsd_afm_discrepancy": 1.0, "topography_unknown": 0.6,
                        "mechanical_unknown": 0.5}
 FEATURE_NAMES = {"phase_boundary": "phase boundary", "eds_gradient": "EDS gradient",
@@ -378,6 +380,31 @@ def _box_um(stack: AlignedStack, y, x, s) -> dict:
     return {"x": g.x0 + x * g.dx, "y": g.y0 + y * g.dy, "width": s * g.dx, "height": s * g.dy}
 
 
+def _z_bias_risk(bm: BSDBenchmark | None, sl, strength: dict) -> tuple[float, str]:
+    """How likely BSD-derived height is corrupted by composition in this window.
+
+    Measured from the BSD-vs-AFM class map where AFM exists, otherwise proxied by
+    composition-edge strength (Z leaks into the quadrant asymmetry at Z steps).
+    """
+    if bm is not None and bm.residual and np.isfinite(bm.residual["residual_nm"][sl]).mean() > 0.5:
+        cls = bm.residual["class_map"][sl]
+        return float(np.mean((cls == 1) | (cls == 2))), "BSD-vs-AFM class map"
+    if "phase_boundary" in strength:
+        return float(np.clip(0.8 * strength["phase_boundary"], 0, 1)), "composition-edge proxy"
+    return 0.0, "none"
+
+
+def _bsd_height_rel_error(bm: BSDBenchmark | None, sl) -> float | None:
+    """Cross-validated BSD height error relative to AFM relief, if BSD height covers ``sl``."""
+    if bm is None or bm.z_bsd_nm is None:
+        return None
+    cv = bm.metrics.get("cross_validated") or {}
+    rel = cv.get("rmse_rel")
+    if rel is None or not np.isfinite(rel) or np.isfinite(bm.z_bsd_nm[sl]).mean() < 0.5:
+        return None
+    return float(np.clip(rel, 0.05, 1.0))
+
+
 def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, cand,
                sample_has: set[str], sample_type: str) -> dict:
     interest, (y, x, s), strength = cand
@@ -408,22 +435,40 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
     mean_conf = float(np.mean(conf)) if conf else 1.0
     comps["registration"] = float(np.clip(0.5 * res_um / (0.25 * box["width"])
                                           + 0.5 * (1 - mean_conf), 0, 1))
+    # Two chemistry questions with different answers: how composition varies across the
+    # ROI (map precision, from the typical pixel) and what the feature itself is made of
+    # (precision in the 0.5 µm spot at the feature peak, where a point spectrum goes).
     if fm.eds_counts is not None:
         ec = fm.eds_counts[sl]
         fin = np.isfinite(ec)
-        mean_counts = float(np.nanmean(ec)) if fin.any() else 0.0
+        med_counts = float(np.nanmedian(ec)) if fin.any() else 0.0
         # counts on the *native* EDS grid inside the ROI (stack may be upsampled)
         n_native = _native_pixels(stack, box)
-        n_roi = max(mean_counts, 0.0) * n_native
+        n_roi = max(med_counts, 0.0) * n_native
         # relative counting precision 1/sqrt(N): 5 % -> fully uncertain, 1 % -> 0.2
-        comps["eds_snr"] = float(np.clip(20.0 / math.sqrt(n_roi), 0, 1)) if n_roi > 0 else 1.0
-        unotes.append(f"EDS ~{mean_counts:.1f} counts/pixel, ~{n_roi:.3g} counts in ROI "
-                      f"(precision ≈ {100 / math.sqrt(n_roi) if n_roi > 0 else 100:.2g} %)")
+        comps["eds_snr"] = _precision_u(n_roi)
+        spot = {"x": peak_um[0] - 0.25, "y": peak_um[1] - 0.25, "width": 0.5, "height": 0.5}
+        ps = _spot_slices(stack, spot)
+        sc = fm.eds_counts[ps]
+        n_spot = (max(float(np.nanmean(sc)), 0.0) * _native_pixels(stack, spot)
+                  if np.isfinite(sc).any() else 0.0)
+        comps["eds_peak"] = _precision_u(n_spot)
+        rel = _eds_relevance(bm)
+        if rel < 1.0:
+            # EDS that does not follow the composition contrast cannot settle it
+            comps["eds_snr"] = max(comps["eds_snr"] * rel, 0.05)
+            comps["eds_peak"] = max(comps["eds_peak"] * rel, 0.05)
+        if rel < 0.5:
+            unotes.append(f"EDS follows the BSD composition contrast weakly here (|r| = {rel:.2f}), "
+                          "so more EDS counts add little")
+        unotes.append(f"EDS ~{med_counts:.1f} counts/pixel, ~{n_roi:.3g} counts in ROI "
+                      f"(precision ≈ {100 / math.sqrt(n_roi) if n_roi > 0 else 100:.2g} %), "
+                      f"~{n_spot:.3g} counts at the feature peak")
     elif _eds_maps(stack):
-        comps["eds_snr"] = 0.6
+        comps["eds_snr"] = comps["eds_peak"] = 0.6
         unotes.append("EDS maps are display images or lack counts: SNR not quantifiable")
     else:
-        comps["eds_snr"] = 1.0
+        comps["eds_snr"] = comps["eds_peak"] = 1.0
         unotes.append("no EDS in this field")
     if bm is not None and bm.residual:
         r = np.abs(bm.residual["residual_nm"][sl])
@@ -436,8 +481,17 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
     afm_cov = max([float(np.isfinite(stack.layers[n][sl]).mean()) for n in stack.layers
                    if n.split("@")[0] in ("AFM_height", "contact_height", "FIRE_height")]
                   or [0.0])
-    afm_px = min([stack.grid.dx] + [])
-    comps["topography_unknown"] = float(np.clip(1.0 - afm_cov, 0, 1)) if afm_cov < 0.9 else 0.05
+    zb_risk, zb_src = _z_bias_risk(bm, sl, strength)
+    topo = float(np.clip(1.0 - afm_cov, 0, 1)) if afm_cov < 0.9 else 0.05
+    bsd_rel = _bsd_height_rel_error(bm, sl)
+    if bsd_rel is not None and afm_cov < 0.9:
+        # A calibrated BSD height already covers the ROI: height is unknown only to the
+        # extent that BSD's cross-validated error and the local Z-bias leave it unknown.
+        u_bsd = 1.0 - (1.0 - bsd_rel) * (1.0 - zb_risk)
+        topo = max(topo * u_bsd, 0.05)
+        unotes.append(f"BSD height covers the ROI (cross-validated error {bsd_rel:.0%} of AFM "
+                      f"relief, Z-bias risk {zb_risk:.2f}): height uncertainty {topo:.2f}")
+    comps["topography_unknown"] = topo
     if sample_type == "ps_ldpe" or "FIRE" in sample_has:
         fire_cov = max([float(np.isfinite(stack.layers[n][sl]).mean()) for n in stack.layers
                         if n.startswith("FIRE_")] or [0.0])
@@ -448,13 +502,6 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
     # Z-bias risk: how likely BSD-derived height is corrupted by composition here.
     # Measured from the BSD-vs-AFM class map where AFM exists, otherwise proxied by
     # composition-edge strength (Z leaks into the quadrant asymmetry at Z steps).
-    zb_risk, zb_src = 0.0, "none"
-    if bm is not None and bm.residual and np.isfinite(bm.residual["residual_nm"][sl]).mean() > 0.5:
-        cls = bm.residual["class_map"][sl]
-        zb_risk, zb_src = float(np.mean((cls == 1) | (cls == 2))), "BSD-vs-AFM class map"
-    elif "phase_boundary" in strength:
-        zb_risk, zb_src = float(np.clip(0.8 * strength["phase_boundary"], 0, 1)), \
-            "composition-edge proxy"
     prior, prior_why = SYSTEM_PRIORS.get(sample_type, ({}, ""))
     if prior:
         unotes.append(f"Material prior: {prior_why}")
@@ -516,8 +563,39 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
                         "mean_layer_confidence": round(mean_conf, 4), "notes": unotes},
         "recommended_next_step": {**step, "box_um": _round(step["box_um"])},
         "z_bias_risk": {"value": round(zb_risk, 4), "source": zb_src},
+        # every feasible action with its expected gain: lets a fixed-budget session keep
+        # going after the open-ended recommendation stops paying for itself
+        "action_values": [{"action_id": o[2].action_id, "information_gain": round(o[1], 4),
+                           "value_per_min": round(o[1] / (o[2].cost_min + 1.0), 5),
+                           "net_utility": round(o[0], 5)} for o in options],
         "priority": round(priority, 6),
     }
+
+
+def _eds_relevance(bm: BSDBenchmark | None) -> float:
+    """How well EDS separates this field's phases: max |r| of element maps vs BSD composition.
+
+    1.0 (assume informative) when it cannot be measured, e.g. without 4-quadrant BSD.
+    """
+    if bm is None:
+        return 1.0
+    r = {k: v for k, v in (bm.metrics.get("composition_vs_eds_pearson") or {}).items()
+         if k != "EDS_total" and v is not None and np.isfinite(v)}
+    return float(np.clip(max(abs(v) for v in r.values()), 0.0, 1.0)) if r else 1.0
+
+
+def _precision_u(n_counts: float) -> float:
+    """Counting uncertainty in [0, 1]: 20/sqrt(N), i.e. 5 % precision -> 1, 1 % -> 0.2."""
+    return float(np.clip(20.0 / math.sqrt(n_counts), 0, 1)) if n_counts > 0 else 1.0
+
+
+def _spot_slices(stack: AlignedStack, box: dict) -> tuple[slice, slice]:
+    g = stack.grid
+    x0 = int(np.clip(math.floor((box["x"] - g.x0) / g.dx), 0, g.nx - 1))
+    y0 = int(np.clip(math.floor((box["y"] - g.y0) / g.dy), 0, g.ny - 1))
+    x1 = int(np.clip(math.ceil((box["x"] + box["width"] - g.x0) / g.dx), x0 + 1, g.nx))
+    y1 = int(np.clip(math.ceil((box["y"] + box["height"] - g.y0) / g.dy), y0 + 1, g.ny))
+    return slice(y0, y1), slice(x0, x1)
 
 
 def _native_pixels(stack: AlignedStack, box: dict) -> float:

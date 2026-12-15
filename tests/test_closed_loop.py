@@ -77,3 +77,14 @@ def test_afm_on_every_roi_reduces_height_error(brass_setup):
     assert r.steps[-1].height_rmse_nm < r.steps[0].height_rmse_nm
     s = summarize({"afm_all": r}, 200)["afm_all"]
     assert 0 < s["mean_truth_error_overall"] <= 1.0
+
+
+def test_budget_planner_uses_booked_time_without_repeats(brass_setup):
+    st, rois, has = brass_setup
+    r = run_loop(st, rois, _inst(), policy="planner_budget", budget_min=40, sample_has=has,
+                 sample_type="brass")
+    acts = [(s.roi_id, s.action_id) for s in r.steps[1:]]
+    assert len(acts) == len(set(acts))
+    assert r.steps[-1].cum_minutes <= 40
+    # cheap point spectra come first: best expected gain per minute
+    assert acts[0][1] == "point_eds"
