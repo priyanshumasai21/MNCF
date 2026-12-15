@@ -37,31 +37,26 @@ python -m pytest -q          # should end with "passed"
 
 ## 1. Valency (literature for the co-pilot)
 
-Our code talks to Valency **directly as an MCP server**. You do **not** need to add
-Valency as a Claude connector. You need two things from your Valency account: the
-MCP server address and, if Valency gives one, an API key.
+Our code talks to Valency **directly as an MCP server** (Valency calls this the
+"Direct API"). You do **not** need to add Valency as a Claude connector; connectors
+sign in with OAuth, the Direct API uses a token.
 
-1. Sign in at https://hub.valency.io/profile.
-2. Find Valency's MCP / API settings (follow the Valency setup guide linked on the
-   hackathon Resources page: https://kaliningroup.github.io/mic_hackathon_3/resources/).
-   Copy:
-   - the **MCP server URL** (it usually ends in `/mcp`), and
-   - the **API key or token**, if one is shown.
-   If you only see a command to run (for example something starting with `npx`),
-   copy that command instead of a URL.
-   If you can't find either, ask the organisers on Slack or Zoom (7:30 PM–3:30 AM
-   IST): "Where do we get the Valency MCP server URL and API key for the hackathon?"
+1. Sign in at https://hub.valency.io and open **Settings → Access tokens**
+   (https://hub.valency.io/settings/access-tokens). Create a token and copy it.
+2. The server address is fixed: `https://mcp.valency.io/` (from
+   https://docs.valency.io/guides/api/). The token goes in the header
+   `Authorization: Bearer <token>`.
 3. Set them in the terminal (never put them in a file you commit):
 
    macOS/Linux:
    ```
-   export VALENCY_MCP_URL="https://<the-url-you-copied>"
-   export VALENCY_API_KEY="<your-key>"        # skip if there is no key
+   export VALENCY_MCP_URL="https://mcp.valency.io/"
+   export VALENCY_API_KEY="<your-token>"
    ```
    Windows PowerShell:
    ```
-   $env:VALENCY_MCP_URL="https://<the-url-you-copied>"
-   $env:VALENCY_API_KEY="<your-key>"
+   $env:VALENCY_MCP_URL="https://mcp.valency.io/"
+   $env:VALENCY_API_KEY="<your-token>"
    ```
    If Valency gave you a command instead of a URL:
    `export VALENCY_MCP_COMMAND="<the command>"` (PowerShell: `$env:VALENCY_MCP_COMMAND="..."`).
@@ -85,9 +80,13 @@ MCP server address and, if Valency gives one, an API key.
    take a screenshot of `valency_check.py` and of one report section with Valency
    citations, and note in the summary which ROI decision a reference changed.
 
-Alternative: send me the MCP server URL in the chat (the URL is not secret). I will
-then open a secure form for the API key, so the key never appears in the chat, and
-run the check and the online evaluation from here.
+In this cloud session the token is saved as a network secret for
+`mcp.valency.io` on the **MNCF** environment (the proxy adds it to each request).
+On 15 Dec the server answered "Authorization header must use the Bearer scheme",
+so the saved secret is not being sent as `Bearer <token>`. Fix: cloud environment
+menu (session title bar) → **MNCF** → Edit → Network secrets → the Valency entry:
+header `Authorization`, prefix **Bearer**, value = the token only (without the word
+"Bearer"). Then tell me and I'll run the check and the online evaluation.
 
 ---
 
@@ -131,20 +130,34 @@ scored against the twin rather than our phantom.
 
 ---
 
-## 3. SEM twin (INL Virtual SEM Simulator, or EDMORE)
+## 3. SEM twin (EDMORE, Berlin site): adapter done, you run the app
 
-We found no public code or API documentation for it, so there is no adapter yet.
+`src.twin_adapter.EdmoreSEM` drives the EDMORE GeminiSEM 500 twin through its
+SmartSEM-style EM API (port 8300). For a `zoom_bsd` action it moves the stage to the
+box, sets the magnification, grabs an InLens SE frame and an ESB (material-contrast)
+frame, and resamples both onto the box. Tested against a fake EM API; not yet
+against the real app, because the app runs on your computer.
 
-1. Ask the organisers or the INL team (Aguiam, Santos) on Slack:
-   "Is there an API endpoint and documentation for the Virtual SEM Simulator? We
-   want to request a scan of a box (x, y, width in µm; BSE/SE/EDS) from code."
-2. Send me whatever they give you (a link, notebook or Python package). An adapter
-   is one class with `acquire(action_id, X_um, Y_um)`, like the AFM one.
-3. Or use the EDMORE SEM twin (HU Berlin): install it from
-   https://github.com/ben-mengz/EDMORE/releases/tag/v0.4.1 (Linux: the one-line
-   `run-linux.sh` command in its README), start the SEM twin, and send me the address
-   of its HTTP API plus one example call from its cookbook
-   (https://ben-mengz.github.io/EDMORE/cookbook-README.html). I'll write the adapter.
+The twin has no 4-quadrant BSD and no EDS, so it supplies `SE` and
+`BSD_composition` only. AFM stays on DTMicroscope (section 2), and EDS stays
+simulated. It also has none of the challenge samples (it has tin balls,
+gold-on-carbon, a calibration grid and paper), so it tests the loop's control
+path, not the brass/polymer/wire science.
+
+1. Install: macOS/Windows from
+   https://github.com/ben-mengz/EDMORE/releases/tag/v0.4.1 (unsigned: see its
+   Getting started page), Linux with the one-line `run-linux.sh` command in its README.
+2. Open the app and wait until the SEM card on **Overview** is green.
+3. Control panel → **Twins & ports** → **Your own Python scripts** → **Copy**. This
+   is the app's Python, which has `sem_twin.client`.
+4. From the MNCF folder, with that Python:
+   `"<app python>" -m src.twin_adapter --edmore 127.0.0.1:8300`
+   It prints the stage position and the measured stage-to-image axis signs, then
+   grabs one SE + ESB zoom. Send me the output.
+5. In a closed loop: `RoutedInstrument(PhantomInstrument(...), {"zoom_bsd":
+   EdmoreSEM.from_host(), "afm": DTMicroscopeAFM.from_pyro(...)})`.
+
+The INL Virtual SEM Simulator still has no public API; ask on Slack if you want it too.
 
 ---
 

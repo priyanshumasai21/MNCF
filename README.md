@@ -12,10 +12,11 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (120 tests). The real
-> challenge files are not in this repository. Every number below comes from seeded
-> synthetic phantoms with known ground truth (see [Results](#results-on-synthetic-ground-truth)).
-> Run `python evaluate.py --data data/` once the datasets are in `data/`.
+> Status: **all three steps are implemented and tested** (130 tests), and the
+> pipeline **runs on the official Quantum Design FusionScope package** (brass,
+> PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
+> The data itself is not redistributed here. Numbers with ground truth come from
+> seeded synthetic phantoms (see [Results](#results-on-synthetic-ground-truth)).
 
 ---
 
@@ -30,6 +31,7 @@ MNCF/
 ├── evaluate.py                 # headless end-to-end run + checks + ground-truth benchmark
 ├── src/
 │   ├── data_loader.py          # CorrelativeSample / Field / Channel / ScanRegion
+│   ├── fusionscope_package.py  # reader for the official FusionScope hackathon package
 │   ├── synthetic.py            # physically consistent phantoms (+ injected stage errors)
 │   ├── registration.py         # metadata init → phase corr/NMI → affine → TPS; confidence
 │   ├── bsd_geometry.py         # 4Q-BSD composition + Frankot-Chellappa/Poisson height vs AFM
@@ -38,7 +40,7 @@ MNCF/
 │   ├── pipeline.py             # load → align → resample → benchmark → plan (shared)
 │   ├── closed_loop.py          # plan → acquire → re-plan against hidden ground truth
 │   ├── learn_values.py         # fit action values from closed-loop runs (opt-in)
-│   ├── twin_adapter.py         # DTMicroscope AFM twin as the loop's AFM; routing
+│   ├── twin_adapter.py         # DTMicroscope AFM + EDMORE SEM twins for the loop; routing
 │   └── viz.py                  # palette + static figures
 ├── tests/                      # loader, registration, BSD, planner, co-pilot, evaluate
 ├── models/                     # learned_action_values.json
@@ -52,7 +54,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 120 tests, ~45 s
+pytest                                       # 130 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -115,13 +117,23 @@ from TIFF tags, RGB converted to intensity, a 4-page BSD stack split by page ord
 nesting inferred from size alone. Each is stored in `Channel.notes` or
 `CorrelativeSample.warnings` and shown by the inspector.
 
-### Before using the real datasets
+### The official FusionScope package (`src/fusionscope_package.py`)
 
-The loader's naming rules were validated on synthetic exports in several vendor
-styles. Run `python inspect_dataset.py data/ -v` on the real Quantum Design files,
-check the result against their JSON sidecars, and add any new spelling to the
-`_CTX` patterns or key lists in `data_loader.py`. The test table in
-`tests/test_data_loader.py::test_classify` makes that a one-line change.
+The generic loader misread the real package (overlap masks taken for heights,
+energy axes for spectra, no calibration), so package folders are read by an explicit
+file map instead; `load_all_samples` routes them automatically. It reads all three
+sidecar layouts (`frame_info`, `source_frame_info`, `region_origin_*_um`), uses the
+package's stated convention (`xStart/yStart` = first column/row), maps BSD NE/NW/SW/SE
+to Q1–Q4, converts EDS energy axes from eV to keV, bins the 4000 px wire SE frame 4×,
+and nests the 20 µm wire AFM in the 60 µm field. The 700 µm wire overview is kept
+as a separate experiment, as its metadata asks. The package's derived products
+(`*_feature_aligned_to_sem`, `*_on_sem_grid`, masks) are not used as inputs.
+
+```bash
+# unzip the three sample zips from the challenge Dropbox into data/real/
+python inspect_dataset.py data/real --stats -v
+python evaluate.py --data data/real --offline --out reports/real
+```
 
 ## Step 2: Registration (`src/registration.py`)
 
@@ -273,6 +285,39 @@ pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 * Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in.
 * The curated references must be checked before citing.
 
+## Results on the real Quantum Design data
+
+`python evaluate.py --data data/real --offline`: all three samples pass their 14
+output checks (1.5 min in total).
+
+**Registration.** The saved scan coordinates are not pixel-accurate: the package
+README says so, and the data confirms it.
+
+| Sample / channel | Found offset from saved coordinates | How | Check |
+|---|---|---|---|
+| Brass AFM → SE | **(+10.4, −6.2) µm**, tile residual 0.05 µm | wide search, 3/8 pairings agree | AFM vs saved BSD height: r = −0.34 at the saved coordinates, +0.22 at the package's one-landmark anchor (8.4, −5.5), **+0.86** at ours |
+| Polymer 15 kV SE → 7.5 kV SE/BSD frame | (+7.8, +4.0) µm | wide search, 4/8 agree | the 7.5 kV SE and BSD frames agree with each other |
+| Wire 60 µm EDS → SE | (+1.5, +0.6) µm, residual 0.16 µm | wide search | |
+| Polymer fine AFM → SE | (+3.1, −3.8) µm | phase correlation | **low confidence (0.17)**: treat as uncertain |
+
+The wide search (`registration.wide_search`) puts both images on a grid covering both
+footprints and runs masked normalised cross-correlation for four representation
+pairings and both contrast signs. It accepts a shift only if at least two estimates
+agree **and** the overlap correlation rises clearly over the saved placement (this
+guard rejects a false 4-vote match on the synthetic polymer's repeating domains).
+
+**BSD height vs AFM** (plane-levelled, cross-validated gain):
+
+| Field | r | RMSE / AFM rms |
+|---|---|---|
+| Brass (before → after the registration fix) | 0.18 → **0.69** | 44 → **25 nm** / 34 nm |
+| Polymer broad area | 0.51 | 39 nm / 45 nm |
+| Polymer fine area | 0.26 | 12.9 nm / 13.3 nm |
+
+Brass works; polymer is weak because the domains are nearly flat (13 nm rms) and
+the fine-area AFM placement is uncertain. Reports and figures are in `reports/real/`
+(git-ignored, regenerate with the command above).
+
 ## Closed loop: plan → acquire → re-plan (`src/closed_loop.py`)
 
 The planner recommends one measurement per ROI. `src/closed_loop.py` runs the loop:
@@ -344,7 +389,7 @@ The learned values help the budget-aware planner on all four (it ranks by gain p
 | Checklist | `docs/SUBMISSION.md` |
 
 ### Running the co-pilot with live Valency MCP literature
-1. Set the server from your Valency setup guide: `export VALENCY_MCP_URL=https://<valency-server>/mcp`, plus `VALENCY_API_KEY` if Valency gives you a key. A local server can be set with `VALENCY_MCP_COMMAND` instead.
+1. Valency MCP Bond's Direct API: `export VALENCY_MCP_URL=https://mcp.valency.io/` and `VALENCY_API_KEY=<token>`, the token from Valency Hub → Settings → Access tokens (sent as `Authorization: Bearer <token>`). The co-pilot calls `semantic_search_papers` and reads the argument name from the tool's schema. A local server can be set with `VALENCY_MCP_COMMAND` instead.
 2. Check the connection: `python tools/valency_check.py`. It lists the server's tools, runs one search and prints the references. Exit code 0 means the connection is live.
 3. Run online: `python evaluate.py` (without `--offline`). Each report's metrics JSON records whether Valency or the offline fallback supplied the references.
 
@@ -356,10 +401,12 @@ The learned values help the budget-aware planner on all four (it ranks by gain p
 - [x] **Closed loop:** `closed_loop.py` runs plan → acquire → re-plan against hidden ground truth
 - [x] **Digital twin:** `twin_adapter.py` serves the AFM action from the UTK SPM twin (DTMicroscope)
 - [ ] Run the adapter against a live twin server, and score a whole loop against the twin's surface (steps in `docs/MANUAL_STEPS.md`)
+- [x] **SEM twin:** `EdmoreSEM` drives the EDMORE GeminiSEM twin (SmartSEM-style API) for SE + ESB zooms; tested on a fake API, run it against the app with `python -m src.twin_adapter --edmore 127.0.0.1:8300`
 - [ ] INL Virtual SEM adapter: needs its API from the INL team
 - [x] **Learned action values:** `learn_values.py` fits them from closed-loop runs; better on 4 of 4 held-out phantoms for the budget-aware planner
 - [ ] Re-tune the stop-early planner's cost penalty for learned values, and learn on more than one phantom family
-- [ ] Run on the real Quantum Design exports, then tune loader patterns and planner costs (needs the challenge data; steps in `docs/MANUAL_STEPS.md`)
+- [x] **Real data:** package reader + wide-search registration; all three samples pass
+- [ ] Polymer fine-area AFM placement (confidence 0.17) and planner costs on real data
 
 ## Reproducibility
 

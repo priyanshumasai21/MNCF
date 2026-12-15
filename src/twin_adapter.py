@@ -29,8 +29,15 @@ Check a running twin with::
     python -m src.twin_adapter --pyro PYRO:microscope.server@localhost:9092 \\
         --data-path dset_spm1.h5 --data-source Compound_Dataset_1
 
-No public API was available for the INL Virtual SEM Simulator, so it has no adapter
-yet; any SEM twin with a "scan this box" call fits the same ``acquire`` signature.
+:class:`EdmoreSEM` connects the Berlin site's SEM twin (EDMORE app, simulated ZEISS
+GeminiSEM 500: https://github.com/ben-mengz/EDMORE) through its SmartSEM-style EM
+API (port 8300, client ``sem_twin.client.EmApiCtrl``). For ``zoom_bsd`` it moves the
+stage to the box, sets the magnification so the field covers it, grabs an SE frame
+(InLens) and a material-contrast frame (ESB), and resamples both onto the box. The
+twin has no 4-quadrant BSD and no EDS, so it returns ``SE`` and ``BSD_composition``
+(not ``BSD_Q1..4``); route ``afm`` / ``eds_*`` elsewhere. Check a running app with::
+
+    python -m src.twin_adapter --edmore 127.0.0.1:8300
 """
 from __future__ import annotations
 
@@ -40,7 +47,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-__all__ = ["FrameMap", "DTMicroscopeAFM", "RoutedInstrument"]
+__all__ = ["FrameMap", "DTMicroscopeAFM", "EdmoreSEM", "RoutedInstrument"]
 
 _TO_NM = {"m": 1e9, "um": 1e3, "µm": 1e3, "nm": 1.0, "pm": 1e-3}
 
@@ -61,10 +68,12 @@ class FrameMap:
     x0_m: float
     y0_m: float
     m_per_um: float = 1e-6
+    #: -1 when the twin's y axis points the other way (SEM stage y up, our y down)
+    y_sign: float = 1.0
 
     def to_twin(self, X_um, Y_um):
         return ((np.asarray(X_um) - self.x0_um) * self.m_per_um + self.x0_m,
-                (np.asarray(Y_um) - self.y0_um) * self.m_per_um + self.y0_m)
+                (np.asarray(Y_um) - self.y0_um) * self.m_per_um * self.y_sign + self.y0_m)
 
 
 @dataclass
@@ -164,13 +173,177 @@ class RoutedInstrument:
         return getattr(self.default, item)
 
 
+@dataclass
+class EdmoreSEM:
+    """SEM from the EDMORE GeminiSEM twin; implements ``acquire`` for ``zoom_bsd``.
+
+    Image geometry (from the twin's renderer, ``sem_twin/instrument.py``): the frame
+    is centred on the stage position, image rows run towards stage −y, and scan
+    rotation plus stage rotation turn the frame by φ = −(scanrot + r). The column
+    direction is assumed to be +x; :meth:`calibrate_axes` measures both signs with
+    two stage moves and stores them.
+    """
+    client: object
+    frame: FrameMap | None = None
+    se_detector: str = "InLens"
+    bse_detector: str = "ESB"
+    margin: float = 1.1          # field width / box width
+    settle_s: float = 60.0       # stage move timeout
+    workdir: str | None = None
+    name: str = "EDMORE SEM twin (GeminiSEM 500)"
+    col_sign: float = 1.0        # +1: columns run towards stage +x
+    row_sign: float = 1.0        # +1: rows run towards stage −y
+    frames: int = field(default=0, init=False)
+
+    @classmethod
+    def from_host(cls, host: str = "127.0.0.1", port: int = 8300, **kw) -> "EdmoreSEM":
+        from sem_twin.client import EmApiCtrl  # the app's Python, or vendor/sem-twin
+        c = EmApiCtrl(host, port)
+        c.InitialiseRemoting()
+        return cls(c, **kw)
+
+    # --- low-level -------------------------------------------------------------
+    def _get(self, name: str) -> float:
+        code, v = self.client.Get(name, 0)[:2]
+        if code != 0:
+            raise RuntimeError(f"Get({name}) returned code {code}")
+        return float(v)
+
+    def _set(self, name: str, value) -> None:
+        r = self.client.Set(name, value)
+        code = r[0] if isinstance(r, (tuple, list)) else r
+        if code != 0:
+            raise RuntimeError(f"Set({name}, {value}) returned code {code}")
+
+    def stage_m(self) -> tuple[float, ...]:
+        r = self.client.GetStagePosition()
+        if r[0] != 0:
+            raise RuntimeError(f"GetStagePosition returned code {r[0]}")
+        return tuple(float(v) for v in r[1:7])
+
+    def _rotation_rad(self) -> float:
+        rot = 0.0
+        try:
+            st = self.client.Get("DP_SCAN_ROT", 0)[1]
+            if str(st).lower() in ("1", "on", "1.0"):
+                rot = self._get("AP_SCANROTATION")
+        except Exception:
+            rot = 0.0
+        return -np.radians(rot + self.stage_m()[4])
+
+    def move_to(self, x_m: float, y_m: float) -> None:
+        import time
+        x, y, z, t, r, m = self.stage_m()
+        code = self.client.MoveStage(x_m, y_m, z, t, r, m)
+        code = code[0] if isinstance(code, (tuple, list)) else code
+        if code != 0:
+            raise RuntimeError(f"MoveStage refused (code {code})")
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < self.settle_s:
+            st = self.client.Get("DP_STAGE_IS", 0)[1]
+            if str(st).lower() in ("idle", "0", "0.0"):
+                return
+            time.sleep(0.05)
+        raise TimeoutError("stage did not settle")
+
+    def set_field_width(self, width_m: float) -> None:
+        w, mag = self._get("AP_WIDTH"), self._get("AP_MAG")
+        self._set("AP_MAG", mag * w / width_m)
+
+    def grab(self, detector: str) -> tuple[np.ndarray, float, float, float, float]:
+        """(image, pixel size m, centre x m, centre y m, φ rad) of one full frame."""
+        import os
+        import tempfile
+        from .data_loader import _read_tiff
+        self._set("DP_DETECTOR_TYPE", detector)
+        d = self.workdir or tempfile.mkdtemp(prefix="edmore_")
+        path = os.path.join(d, f"grab_{self.frames:04d}_{detector}.tif")
+        r = self.client.Grab(0, 0, 1024, 768, 0, path)
+        code = r[0] if isinstance(r, (tuple, list)) else r
+        if code != 0:
+            raise RuntimeError(f"Grab returned code {code}")
+        img = np.asarray(_read_tiff(__import__("pathlib").Path(path)), dtype=float)
+        if img.ndim == 3:
+            img = img[..., :3].mean(-1)
+        self.frames += 1
+        px = self._get("AP_WIDTH") / img.shape[1]
+        x, y = self.stage_m()[:2]
+        return img, px, x, y, self._rotation_rad()
+
+    # --- geometry ----------------------------------------------------------------
+    def centred_on(self, X_um, Y_um) -> "EdmoreSEM":
+        """Put the centre of ``X_um, Y_um`` at the present stage position; returns self."""
+        x, y = self.stage_m()[:2]
+        self.frame = FrameMap(float(np.mean([np.min(X_um), np.max(X_um)])),
+                              float(np.mean([np.min(Y_um), np.max(Y_um)])), x, y, y_sign=-1.0)
+        return self
+
+    def _sample(self, img, px, xc, yc, phi, X_um, Y_um) -> np.ndarray:
+        from scipy import ndimage
+        xm, ym = self.frame.to_twin(X_um, Y_um)
+        dx, dy = np.asarray(xm) - xc, np.asarray(ym) - yc
+        u = (dx * np.cos(phi) + dy * np.sin(phi)) / px * self.col_sign
+        v = (-dx * np.sin(phi) + dy * np.cos(phi)) / px * self.row_sign
+        h, w = img.shape
+        col = u + w / 2 - 0.5
+        row = h / 2 - v - 0.5
+        return ndimage.map_coordinates(img, [np.ravel(row), np.ravel(col)], order=1,
+                                       mode="constant", cval=np.nan).reshape(np.shape(X_um))
+
+    def calibrate_axes(self, width_m: float = 20e-6) -> dict:
+        """Measure the image direction of stage +x and +y with two moves; sets the signs."""
+        from scipy import ndimage
+        from skimage.registration import phase_cross_correlation
+
+        def prep(a):  # high-pass + Hann window: ramps and frame edges must not dominate
+            a = a - ndimage.gaussian_filter(a, max(a.shape) / 32)
+            return a * np.outer(np.hanning(a.shape[0]), np.hanning(a.shape[1]))
+        x0, y0 = self.stage_m()[:2]
+        self.set_field_width(width_m)
+        ref = prep(self.grab(self.se_detector)[0])
+        out = {}
+        for axis, (mx, my) in {"x": (width_m / 8, 0.0), "y": (0.0, width_m / 8)}.items():
+            self.move_to(x0 + mx, y0 + my)
+            img, px = self.grab(self.se_detector)[:2]
+            (srow, scol), *_ = phase_cross_correlation(ref, prep(img), upsample_factor=4)
+            out[axis] = {"row_px": float(srow), "col_px": float(scol),
+                         "expected_px": float(width_m / 8 / px)}
+            self.move_to(x0, y0)
+        # moving the stage by +x moves the specimen in the image by -x: ref ≈ img shifted
+        self.col_sign = 1.0 if out["x"]["col_px"] > 0 else -1.0
+        self.row_sign = 1.0 if out["y"]["row_px"] < 0 else -1.0
+        out["col_sign"], out["row_sign"] = self.col_sign, self.row_sign
+        return out
+
+    # --- measurement ---------------------------------------------------------------
+    def acquire(self, action_id: str, X_um, Y_um) -> dict[str, np.ndarray]:
+        if action_id not in ("zoom_bsd", "se"):
+            raise ValueError(f"{self.name} performs 'zoom_bsd', not {action_id!r}")
+        if self.frame is None:
+            self.centred_on(X_um, Y_um)
+        xm, ym = self.frame.to_twin(X_um, Y_um)
+        self.move_to(float(np.mean([np.min(xm), np.max(xm)])),
+                     float(np.mean([np.min(ym), np.max(ym)])))
+        span = max(np.ptp(xm), np.ptp(ym) * 4 / 3, 1e-7)  # 4:3 frame
+        self.set_field_width(self.margin * span)
+        out = {}
+        for layer, det in (("SE", self.se_detector), ("BSD_composition", self.bse_detector)):
+            img, px, xc, yc, phi = self.grab(det)
+            out[layer] = self._sample(img, px, xc, yc, phi, X_um, Y_um)
+        return out
+
+
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Check a DTMicroscope AFM twin connection")
+    ap = argparse.ArgumentParser(description="Check a digital-twin connection")
+    ap.add_argument("--edmore", default=None, metavar="HOST:PORT",
+                    help="check the EDMORE SEM twin (e.g. 127.0.0.1:8300) instead of the AFM")
     ap.add_argument("--pyro", default="PYRO:microscope.server@localhost:9092")
     ap.add_argument("--data-path", default=None, help="dataset file on the twin's machine")
     ap.add_argument("--data-source", default=None)
     ap.add_argument("--channel", default="HeightRetrace")
     a = ap.parse_args(argv)
+    if a.edmore:
+        return _check_edmore(a.edmore)
     try:
         t = DTMicroscopeAFM.from_pyro(a.pyro, data_path=a.data_path, data_source=a.data_source,
                                       channel=a.channel)
@@ -185,6 +358,28 @@ def main(argv=None) -> int:
         print(f"twin check failed: {type(e).__name__}: {e}")
         return 1
     print("OK: the closed loop can use this twin as its AFM.")
+    return 0
+
+
+def _check_edmore(addr: str) -> int:
+    host, _, port = addr.rpartition(":")
+    try:
+        t = EdmoreSEM.from_host(host or "127.0.0.1", int(port or 8300))
+        x, y = t.stage_m()[:2]
+        print(f"connected: {addr}; stage x {x * 1e3:.4f} mm, y {y * 1e3:.4f} mm; "
+              f"field {t._get('AP_WIDTH') * 1e6:.1f} µm")
+        cal = t.calibrate_axes()
+        print(f"axes: stage +x -> {cal['x']['col_px']:+.1f} col px, +y -> "
+              f"{cal['y']['row_px']:+.1f} row px (expected {cal['x']['expected_px']:.1f}); "
+              f"signs col {cal['col_sign']:+.0f}, row {cal['row_sign']:+.0f}")
+        X, Y = np.meshgrid(np.linspace(-5, 5, 64), np.linspace(-5, 5, 64))
+        r = t.acquire("zoom_bsd", X, Y)
+        for k, v in r.items():
+            print(f"{k}: {np.isfinite(v).mean():.0%} covered, mean {np.nanmean(v):.1f}")
+    except Exception as e:
+        print(f"twin check failed: {type(e).__name__}: {e}")
+        return 1
+    print("OK: the closed loop can use this twin for SE/BSE zooms.")
     return 0
 
 

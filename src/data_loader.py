@@ -648,8 +648,10 @@ SAMPLE_SPECS: dict[str, dict[str, Any]] = {
             FieldSpec(
                 "correlated", None,
                 expected=("SE", "AFM_height", "BSD_Q1", "BSD_Q2", "BSD_Q3", "BSD_Q4",
-                          "contact_*", "FIRE_*", "EDS_SI"),
-                optional=("AFM_phase", "BSD_composition", "BSD_height", "EDS_C", "EDS_O"),
+                          "FIRE_*", "EDS_SI"),
+                # the official package stores the contact-mode output as FIRE topography
+                optional=("contact_*", "AFM_phase", "BSD_composition", "BSD_height", "EDS_C",
+                          "EDS_O"),
                 description="SEM, AFM topography, contact-mode and FIRE maps, 4Q-BSD, EDS SI",
             ),
         ),
@@ -2340,5 +2342,15 @@ def discover_samples(data_root: str | Path) -> dict[str, Path]:
 
 
 def load_all_samples(data_root: str | Path) -> dict[str, CorrelativeSample]:
-    """Load every recognised sample directory below ``data_root``."""
-    return {st: load_sample(p, sample_type=st) for st, p in discover_samples(data_root).items()}
+    """Load every recognised sample directory below ``data_root``.
+
+    Folders of the official FusionScope hackathon package are read by
+    :mod:`src.fusionscope_package` (explicit file map); everything else by the
+    generic heuristic loader.
+    """
+    from .fusionscope_package import discover_package_samples, load_package_sample
+    out = {st: load_package_sample(p) for st, p in discover_package_samples(data_root).items()}
+    for st, p in discover_samples(data_root).items():
+        if st not in out:
+            out[st] = load_sample(p, sample_type=st)
+    return out

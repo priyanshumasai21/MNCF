@@ -322,10 +322,94 @@ def _affine_about(p: np.ndarray, cx: float, cy: float) -> np.ndarray:
     return np.array([[A[0, 0], A[0, 1], t[0]], [A[1, 0], A[1, 1], t[1]], [0, 0, 1.0]])
 
 
+def _true_bbox(region: ScanRegion, warp: Warp) -> tuple[float, float, float, float]:
+    """Bounding box in the true frame of a source region under a pull warp."""
+    Minv = np.linalg.inv(warp.M)
+    xs = [region.x_um, region.x_max_um]
+    ys = [region.y_um, region.y_max_um]
+    pts = np.array([[x, y, 1.0] for x in xs for y in ys]) @ Minv.T
+    return pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()
+
+
+def wide_search(fixed: Raster, moving: Raster, fixed_warp: Warp, init: Warp,
+                max_side: int = 256, tol_px: float = 3.0, min_votes: int = 2,
+                min_gain: float = 0.1
+                ) -> tuple[np.ndarray, int, float] | None:
+    """Translation of ``moving`` (µm, true frame) found by masked NCC on the union grid.
+
+    Phase correlation on the moving footprint cannot find a shift that is a large
+    fraction of the field, nor one that leaves little nominal overlap (the brass
+    AFM of the FusionScope package is 12 µm off a 24 µm field). Here both images
+    go onto a grid covering both footprints and masked normalised cross-correlation
+    (Padfield 2012) is run for every representation pairing and both signs, i.e.
+    eight independent estimates. A shift is returned only if at least
+    ``min_votes`` of them agree within ``tol_px`` grid pixels: (shift (dx, dy),
+    votes, spread in µm). None if there is no consensus, or if the best |r| over the
+    overlap does not rise by ``min_gain`` (and by half) over the saved placement.
+    """
+    from skimage.registration import phase_cross_correlation
+    a = _true_bbox(fixed.region, fixed_warp)
+    b = _true_bbox(moving.region, init)
+    x0, y0 = min(a[0], b[0]), min(a[1], b[1])
+    x1, y1 = max(a[2], b[2]), max(a[3], b[3])
+    px = max(max(fixed.pixel_um), max(moving.pixel_um), (x1 - x0) / max_side,
+             (y1 - y0) / max_side)
+    g = CommonGrid.from_region(ScanRegion(x0, y0, x1 - x0, y1 - y0), px)
+    F = resample(fixed, g, fixed_warp)
+    Mv = resample(moving, g, init)
+    shifts = []
+    for kf, km in PAIRINGS:
+        fr, mr = representation(F, kf), representation(Mv, km)
+        fm, mm = np.isfinite(fr), np.isfinite(mr)
+        if fm.mean() < 0.05 or mm.mean() < 0.05:
+            return None
+        for sign in (1.0, -1.0):
+            try:
+                sh = phase_cross_correlation(np.nan_to_num(fr), sign * np.nan_to_num(mr),
+                                             reference_mask=fm, moving_mask=mm,
+                                             overlap_ratio=0.25)[0]
+            except Exception:  # pragma: no cover - degenerate masks
+                continue
+            shifts.append(np.asarray(sh, float))
+    if len(shifts) < min_votes:
+        return None
+    S = np.array(shifts)
+    votes = [(np.linalg.norm(S - s, axis=1) <= tol_px) for s in S]
+    best = max(range(len(S)), key=lambda i: votes[i].sum())
+    n = int(votes[best].sum())
+    if n < min_votes:
+        return None
+    d = np.median(S[votes[best]], axis=0)  # (dy, dx) in grid pixels
+    spread = float(np.max(np.linalg.norm(S[votes[best]] - d, axis=1)) * px)
+    shift = np.array([d[1] * g.dx, d[0] * g.dy])
+    # Votes can agree on a wrong place when the texture repeats (domain patterns),
+    # so the shift must also beat the saved placement on the overlap itself.
+    s0 = _overlap_score(F, Mv)
+    s1 = _overlap_score(F, resample(moving, g, Warp(translation(-shift[0], -shift[1]) @ init.M)))
+    if not (s1 > s0 + min_gain and s1 > 1.5 * s0):
+        return None
+    return shift, n, spread
+
+
+def _overlap_score(F: np.ndarray, M: np.ndarray, min_px: int = 200) -> float:
+    """Best |Pearson r| over the representation pairings, on the joint overlap."""
+    best = 0.0
+    for kf, km in PAIRINGS:
+        a, b = representation(F, kf), representation(M, km)
+        m = np.isfinite(a) & np.isfinite(b)
+        if m.sum() < min_px:
+            return 0.0
+        av, bv = a[m] - a[m].mean(), b[m] - b[m].mean()
+        den = np.sqrt((av ** 2).sum() * (bv ** 2).sum())
+        if den > 0:
+            best = max(best, abs(float((av * bv).sum() / den)))
+    return best
+
+
 def register(fixed: Raster, moving: Raster, *, grid: CommonGrid | None = None,
              fixed_warp: Warp | None = None, init: Warp | None = None,
              model: str = "affine", tps: bool = False, tiles: int = 4,
-             max_side: int = 192) -> RegistrationResult:
+             max_side: int = 192, wide: bool = True) -> RegistrationResult:
     """Register ``moving`` to ``fixed``; returns the pull warp of ``moving``.
 
     ``grid`` defaults to the moving footprint at the coarser of the two pixel
@@ -334,9 +418,19 @@ def register(fixed: Raster, moving: Raster, *, grid: CommonGrid | None = None,
     """
     fixed_warp = fixed_warp or Warp()
     init = init or Warp(fixed_warp.M.copy())
+    wide = wide_search(fixed, moving, fixed_warp, init) if wide else None
+    if wide is not None and np.hypot(*wide[0]) > 2 * max(max(fixed.pixel_um),
+                                                         max(moving.pixel_um)):
+        init = Warp(translation(-wide[0][0], -wide[0][1]) @ init.M)
+    else:
+        wide = None
     if grid is None:
         px = max(max(fixed.pixel_um), max(moving.pixel_um))
-        grid = CommonGrid.from_region(moving.region, px)
+        if wide is None:
+            grid = CommonGrid.from_region(moving.region, px)
+        else:  # the moving footprint where the wide search put it
+            bx0, by0, bx1, by1 = _true_bbox(moving.region, init)
+            grid = CommonGrid.from_region(ScanRegion(bx0, by0, bx1 - bx0, by1 - by0), px)
     g = grid.downsampled(max_side)
     f_img = resample(fixed, g, fixed_warp)
     valid_f = np.isfinite(f_img)
@@ -406,7 +500,7 @@ def register(fixed: Raster, moving: Raster, *, grid: CommonGrid | None = None,
     gcx, gcy = g.x0 + g.dx * g.nx / 2, g.y0 + g.dy * g.ny / 2
     e1, e0 = warp.correction_at(gcx, gcy), Warp(init.M).correction_at(gcx, gcy)
     jump = math.hypot(e1[0] - e0[0], e1[1] - e0[1]) / max(g.dx * g.nx, g.dy * g.ny)
-    if psr < 8.0 and jump > 0.05:
+    if psr < 8.0 and jump > 0.05 and wide is None:
         res = _failed(fixed, moving, grid, init,
                       f"rejected: weak match (PSR {psr:.1f}) implied a {jump:.0%} jump")
         res.metrics.update({"psr": round(psr, 3), "rejected_method": method})
@@ -416,9 +510,15 @@ def register(fixed: Raster, moving: Raster, *, grid: CommonGrid | None = None,
     nmi_score = float(np.clip((nmi_best - 1.0) / 0.2, 0, 1))
     tile_score = tile_info["valid_fraction"] * tile_info["agree_fraction"]
     conf = 0.4 * psr_score + 0.3 * nmi_score + 0.3 * tile_score
+    if wide is not None:
+        method = f"wide_ncc[{wide[1]}/8 agree]+" + method
+        conf = max(conf, 0.25 + 0.05 * wide[1])  # independent pairings agree
     metrics = {"psr": round(psr, 3), "nmi_before": round(nmi_before, 4),
                "nmi_after": round(nmi_best, 4), "representation": "/".join(kind),
                "grid_pixel_um": round(grid.dx, 5), **tile_info}
+    if wide is not None:
+        metrics["wide_search"] = {"shift_um": [round(float(v), 4) for v in wide[0]],
+                                  "votes": wide[1], "spread_um": round(wide[2], 4)}
     return RegistrationResult(moving.name, fixed.name, warp, method, float(conf), grid,
                               residual, metrics)
 

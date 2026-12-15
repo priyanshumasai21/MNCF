@@ -23,6 +23,8 @@ import tempfile
 from pathlib import Path
 
 from src.data_loader import (SAMPLE_SPECS, CorrelativeSample, discover_samples, load_sample)
+from src.fusionscope_package import (discover_package_samples, is_package_sample,
+                                     load_package_sample)
 
 
 def _fmt_shape(c) -> str:
@@ -94,8 +96,12 @@ def print_sample(s: CorrelativeSample, stats: bool = False, verbose: bool = Fals
                    c.units or "??", _fmt_px(c), _fmt_box(c), extra]
             if stats:
                 d = c.describe(stats=True)["stats"]
-                row.append(f"[{d['min']:.4g}, {d['max']:.4g}] μ={d['mean']:.4g}"
-                           + (f" nan={d['nonfinite_fraction']:.1%}" if d["nonfinite_fraction"] else ""))
+                if d["min"] is None:
+                    row.append("all non-finite")
+                else:
+                    row.append(f"[{d['min']:.4g}, {d['max']:.4g}] μ={d['mean']:.4g}"
+                               + (f" nan={d['nonfinite_fraction']:.1%}"
+                                  if d["nonfinite_fraction"] else ""))
                 c.unload()
             rows.append(row)
         header = ["channel", "mod", "kind", "shape", "dtype", "units", "pixel", "bbox (µm)", "info"]
@@ -166,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.sample:
         targets = {a.sample: root}
     else:
-        targets = discover_samples(root)
+        targets = {**discover_samples(root), **discover_package_samples(root)}
         if not targets:
             print(f"No recognised sample folders under {root}. Loading it as one sample of "
                   "unknown type; pass --sample brass|ps_ldpe|nb3sn to enable checks.\n")
@@ -174,7 +180,10 @@ def main(argv: list[str] | None = None) -> int:
 
     summaries = {}
     for st, p in targets.items():
-        s = load_sample(p, sample_type=None if st == "unknown" else st)
+        if is_package_sample(p):
+            s = load_package_sample(p)
+        else:
+            s = load_sample(p, sample_type=None if st == "unknown" else st)
         print_sample(s, stats=a.stats, verbose=a.verbose)
         summaries[s.sample_id] = s.summary(stats=a.stats)
     if a.json:

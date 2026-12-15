@@ -18,9 +18,11 @@ Configuration (environment variables):
 
 ======================  =====================================================
 ``VALENCY_MCP_URL``     streamable-HTTP endpoint of the Valency MCP server
+                        (Valency MCP Bond: ``https://mcp.valency.io/``)
 ``VALENCY_MCP_COMMAND`` alternatively a stdio command, e.g. ``npx valency-mcp``
 ``VALENCY_MCP_TOOL``    tool name (default: first tool whose name has "search")
-``VALENCY_API_KEY``     optional bearer token for the HTTP endpoint
+``VALENCY_API_KEY``     bearer token for the HTTP endpoint (Valency Hub → Settings →
+                        Access tokens: https://hub.valency.io/settings/access-tokens)
 ``MNCF_LLM_MODEL``      Claude model (default ``claude-opus-5-5``)
 ``MNCF_OFFLINE=1``      force offline mode
 ======================  =====================================================
@@ -241,15 +243,15 @@ class ValencyMCPProvider:
 
     async def _query(self, s, query: str) -> list[Reference]:
         await s.initialize()
-        tool = self.tool
-        if not tool:
-            tools = (await s.list_tools()).tools
-            names = [t.name for t in tools]
-            tool = next((n for n in names if "search" in n.lower()), names[0] if names else None)
-            if tool is None:
+        if not self.tool or not getattr(self, "_arg", None):
+            tools = {t.name: t for t in (await s.list_tools()).tools}
+            if not tools:
                 raise RuntimeError("Valency MCP server exposes no tools")
-            self.tool = tool
-        res = await s.call_tool(tool, {"query": query})
+            tool = self.tool or next(
+                (n for n in PREFERRED_TOOLS if n in tools),
+                next((n for n in tools if "search" in n.lower()), next(iter(tools))))
+            self.tool, self._arg = tool, _query_arg(getattr(tools.get(tool), "inputSchema", None))
+        res = await s.call_tool(self.tool, {self._arg: query})
         texts = [c.text for c in getattr(res, "content", []) if getattr(c, "text", None)]
         return self._parse("\n".join(texts), query)
 
@@ -285,6 +287,21 @@ class ValencyMCPProvider:
             self._cache[query] = asyncio.run(
                 asyncio.wait_for(self._session_call(query), self.timeout_s))
         return self._cache[query][:k]
+
+
+#: Valency MCP Bond tools, best first (https://docs.valency.io/reference/endpoints/)
+PREFERRED_TOOLS = ("semantic_search_papers", "search_by_abstract", "search_by_title")
+
+
+def _query_arg(schema: dict | None) -> str:
+    """Name of the free-text argument in a tool's JSON input schema (default "query")."""
+    props = (schema or {}).get("properties") or {}
+    for name in ("query", "q", "text", "search", "prompt", "keywords"):
+        if name in props:
+            return name
+    req = [n for n in (schema or {}).get("required", [])
+           if (props.get(n) or {}).get("type") == "string"]
+    return req[0] if req else "query"
 
 
 class FallbackProvider:
