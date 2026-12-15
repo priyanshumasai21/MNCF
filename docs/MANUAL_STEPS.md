@@ -17,6 +17,24 @@ python -m pytest -q          # should end with "passed"
 
 ---
 
+## 0. What the hackathon Slack says (checked 15 Dec 2026)
+
+- **Valency** is meant to be added as a connector in Claude or ChatGPT ("free in both
+  stores"); setup guide at docs.valency.io. Help: #valency-mcp, Tom Kissane
+  (tom@valency.io). For calling it from our Python code we need the MCP URL and a
+  token: a draft DM to Tom asking for exactly that is in your Slack Drafts.
+- **Anthropic award ("best agent-driven instrument project")**: an organiser (Boris)
+  confirmed in #main that agents controlling a digital twin such as DTMicroscope
+  count, and that one submission can be considered for several awards.
+- **Submissions**: one project per team per challenge. A team working on several
+  challenges submits each separately.
+- **Challenge 1.22 data**: no download link has been posted in #challenge-1-22 yet. A
+  draft DM to Boris asking for it is in your Slack Drafts.
+- **SEM twin alternative**: the HU Berlin EDMORE app (posted in #main, help in
+  #edmore-playground-app) includes a calibrated SEM twin with a Zeiss SmartSEM-style
+  API, HTTP and MCP interfaces. It is a candidate for our SEM/BSD adapter while the
+  INL simulator has no public API.
+
 ## 1. Valency (literature for the co-pilot)
 
 Our code talks to Valency **directly as an MCP server**. You do **not** need to add
@@ -113,7 +131,7 @@ scored against the twin rather than our phantom.
 
 ---
 
-## 3. INL Virtual SEM Simulator
+## 3. SEM twin (INL Virtual SEM Simulator, or EDMORE)
 
 We found no public code or API documentation for it, so there is no adapter yet.
 
@@ -122,6 +140,11 @@ We found no public code or API documentation for it, so there is no adapter yet.
    want to request a scan of a box (x, y, width in µm; BSE/SE/EDS) from code."
 2. Send me whatever they give you (a link, notebook or Python package). An adapter
    is one class with `acquire(action_id, X_um, Y_um)`, like the AFM one.
+3. Or use the EDMORE SEM twin (HU Berlin): install it from
+   https://github.com/ben-mengz/EDMORE/releases/tag/v0.4.1 (Linux: the one-line
+   `run-linux.sh` command in its README), start the SEM twin, and send me the address
+   of its HTTP API plus one example call from its cookbook
+   (https://ben-mengz.github.io/EDMORE/cookbook-README.html). I'll write the adapter.
 
 ---
 
