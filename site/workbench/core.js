@@ -132,8 +132,12 @@ export function fft2(re, im, inv = false, n = N) {
 /* ---------- registration: windowed phase correlation ---------- */
 // Returns the shift (dx, dy) in pixels such that shiftImage(moving, dx, dy) lines up with ref.
 // Sign-blind: anti-correlated channels (e.g. Cu counts vs BSD brightness) register too.
-export function phaseCorrelate(ref, mov, n = N) {
-  const a = normalize(ref), b = normalize(mov);
+export function phaseCorrelate(ref, mov, n = N, opts = {}) {
+  // Defaults tuned on the phantom over seeds (EDS 0.54 -> 0.14 px, AFM 0.10 -> 0.03 px mean error):
+  // a 1 px pre-blur suppresses shot noise (EDS counts) and |R|^0.5 whitening sits between
+  // plain cross-correlation (blunt peak) and phase correlation (noise-dominated at high f).
+  const whiten = opts.whiten ?? 0.5, ups = opts.upsample ?? 20, pre = opts.blur ?? 1;
+  const a = normalize(pre ? blur(ref, pre, n) : ref), b = normalize(pre ? blur(mov, pre, n) : mov);
   const win = new Float64Array(n);
   for (let i = 0; i < n; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
   const ar = new Float64Array(n * n), ai = new Float64Array(n * n), br = new Float64Array(n * n), bi = new Float64Array(n * n);
@@ -142,32 +146,64 @@ export function phaseCorrelate(ref, mov, n = N) {
   const cr = new Float64Array(n * n), ci = new Float64Array(n * n);
   for (let k = 0; k < n * n; k++) {
     const re = ar[k] * br[k] + ai[k] * bi[k], im = ai[k] * br[k] - ar[k] * bi[k];
-    const m = Math.hypot(re, im) + 1e-9;
+    const m = Math.pow(Math.hypot(re, im) + 1e-12, whiten);
     cr[k] = re / m; ci[k] = im / m;
   }
+  const Rr = Float64Array.from(cr), Ri = Float64Array.from(ci); // keep the spectrum for refinement
   fft2(cr, ci, true, n);
   let best = -1, bk = 0, sign = 1;
   for (let k = 0; k < n * n; k++) { const v = Math.abs(cr[k]); if (v > best) { best = v; bk = k; sign = Math.sign(cr[k]) || 1; } }
   const py = Math.floor(bk / n), px = bk % n;
-  const at = (x, y) => sign * cr[((y + n) % n) * n + ((x + n) % n)];
-  const sub = (m, c, p) => { const d = m - 2 * c + p; return d === 0 ? 0 : 0.5 * (m - p) / d; };
-  let dx = px + sub(at(px - 1, py), at(px, py), at(px + 1, py));
-  let dy = py + sub(at(px, py - 1), at(px, py), at(px, py + 1));
-  if (dx > n / 2) dx -= n;
-  if (dy > n / 2) dy -= n;
-  // second peak outside a 5 px neighbourhood -> peak ratio
-  let second = 0;
+  // sub-pixel: matrix-multiply DFT upsampling around the integer peak
+  // (Guizar-Sicairos, Thurman & Fienup 2008); no pull towards whole pixels
+  let [dx, dy] = upsampledPeak(Rr, Ri, px > n / 2 ? px - n : px, py > n / 2 ? py - n : py, sign, ups, n);
+  // second peak and side-lobe statistics outside a 5 px neighbourhood
+  let second = 0, s1 = 0, s2 = 0, ns = 0;
   for (let k = 0; k < n * n; k++) {
     const y = Math.floor(k / n), x = k % n;
     const ddx = Math.min(Math.abs(x - px), n - Math.abs(x - px)), ddy = Math.min(Math.abs(y - py), n - Math.abs(y - py));
     if (ddx <= 5 && ddy <= 5) continue;
-    const v = Math.abs(cr[k]); if (v > second) second = v;
+    const v = sign * cr[k]; s1 += v; s2 += v * v; ns++;
+    if (Math.abs(cr[k]) > second) second = Math.abs(cr[k]);
   }
   const ratio = best / (second || 1e-9);
-  const confidence = Math.max(0, Math.min(1, (ratio - 1) / 3));
+  const mu = s1 / ns, sd = Math.sqrt(Math.max(1e-30, s2 / ns - mu * mu));
+  const psr = (best - mu) / sd; // peak-to-sidelobe ratio
+  // PSR separates true pairs (EDS, AFM: 19-55 on the phantom) from unrelated images (4-10)
+  // far better than the peak ratio; 8 -> 0, 20 -> 1
+  const confidence = Math.max(0, Math.min(1, (psr - 8) / 12));
   const aligned = shiftImage(mov, dx, dy, n);
   const r = Math.abs(pearson(ref, aligned, interiorMask(dx, dy, n)));
-  return { dx, dy, peak: best, ratio, confidence, inverted: sign < 0, r };
+  return { dx, dy, peak: best, ratio, psr, confidence, inverted: sign < 0, r };
+}
+// Evaluate real(sign * IDFT(R)) on a fine lattice around (cx, cy); two passes (1/8 px, then 1/(8·ups) px).
+function upsampledPeak(Rr, Ri, cx, cy, sign, ups, n) {
+  const f = new Float64Array(n);
+  for (let k = 0; k < n; k++) f[k] = (k < n / 2 ? k : k - n) / n;
+  for (const [step, half] of [[1 / 8, 1.5], [1 / (8 * ups), 1.5 / 8]]) {
+    const K = Math.round(half / step), L = 2 * K + 1;
+    // T[v][j] = sum_u R[v][u] exp(2πi f_u x_j)
+    const Tr = new Float64Array(n * L), Ti = new Float64Array(n * L);
+    const cxr = new Float64Array(n * L), cxi = new Float64Array(n * L);
+    for (let u = 0; u < n; u++) for (let j = 0; j < L; j++) { const t = 2 * Math.PI * f[u] * (cx + (j - K) * step); cxr[u * L + j] = Math.cos(t); cxi[u * L + j] = Math.sin(t); }
+    for (let v = 0; v < n; v++) for (let u = 0; u < n; u++) {
+      const rr = Rr[v * n + u], ri = Ri[v * n + u];
+      for (let j = 0; j < L; j++) { const er = cxr[u * L + j], ei = cxi[u * L + j]; Tr[v * L + j] += rr * er - ri * ei; Ti[v * L + j] += rr * ei + ri * er; }
+    }
+    const cyr = new Float64Array(L * n), cyi = new Float64Array(L * n);
+    for (let i = 0; i < L; i++) for (let v = 0; v < n; v++) { const t = 2 * Math.PI * f[v] * (cy + (i - K) * step); cyr[i * n + v] = Math.cos(t); cyi[i * n + v] = Math.sin(t); }
+    let bv = -Infinity, bi = 0, bj = 0;
+    for (let i = 0; i < L; i++) {
+      for (let j = 0; j < L; j++) {
+        let acc = 0;
+        for (let v = 0; v < n; v++) acc += Tr[v * L + j] * cyr[i * n + v] - Ti[v * L + j] * cyi[i * n + v];
+        acc *= sign;
+        if (acc > bv) { bv = acc; bi = i; bj = j; }
+      }
+    }
+    cx += (bj - K) * step; cy += (bi - K) * step;
+  }
+  return [cx, cy];
 }
 export function interiorMask(dx, dy, n = N) {
   const m = new Uint8Array(n * n), pad = 8;
@@ -241,18 +277,67 @@ function solve3(M, v) {
   }
   return [a[0][3] / a[0][0], a[1][3] / a[1][1], a[2][3] / a[2][2]];
 }
-// fit afm ~ s * bsd + c over the mask; returns scaled bsd height in AFM units and agreement
-export function fitHeight(bsdH, afm, mask, n = N) {
-  let k = 0, sa = 0, sb = 0, sab = 0, saa = 0;
-  for (let i = 0; i < n * n; i++) if (mask[i]) { const a = bsdH[i], b = afm[i]; sa += a; sb += b; sab += a * b; saa += a * a; k++; }
-  const s = (k * sab - sa * sb) / ((k * saa - sa * sa) || 1e-9), c = (sb - s * sa) / k;
+function solveN(A, v) { // Gaussian elimination with partial pivoting (small dense systems)
+  const m = v.length, a = A.map((r, i) => [...r, v[i]]);
+  for (let i = 0; i < m; i++) {
+    let p = i; for (let r = i + 1; r < m; r++) if (Math.abs(a[r][i]) > Math.abs(a[p][i])) p = r;
+    [a[i], a[p]] = [a[p], a[i]];
+    if (Math.abs(a[i][i]) < 1e-300) continue;
+    for (let r = 0; r < m; r++) if (r !== i) { const f = a[r][i] / a[i][i]; for (let k = i; k <= m; k++) a[r][k] -= f * a[i][k]; }
+  }
+  return a.map((r, i) => (Math.abs(r[i]) < 1e-300 ? 0 : r[m] / r[i]));
+}
+// least squares afm ≈ Σ coef_j · basis_j over pixels where sel(i) is true
+function lsq(basis, afm, sel, n) {
+  const m = basis.length, AtA = Array.from({ length: m }, () => new Array(m).fill(0)), Atb = new Array(m).fill(0);
+  const row = new Float64Array(m);
+  for (let i = 0; i < n * n; i++) {
+    if (!sel(i)) continue;
+    for (let j = 0; j < m; j++) row[j] = basis[j](i);
+    for (let j = 0; j < m; j++) { Atb[j] += row[j] * afm[i]; for (let k = j; k < m; k++) AtA[j][k] += row[j] * row[k]; }
+  }
+  for (let j = 0; j < m; j++) for (let k = 0; k < j; k++) AtA[j][k] = AtA[k][j];
+  // tiny ridge keeps the system solvable when a basis is constant (e.g. no composition contrast)
+  for (let j = 0; j < m; j++) AtA[j][j] += 1e-9 * (AtA[j][j] + 1);
+  return solveN(AtA, Atb);
+}
+// ln C: what a Z-dependent quadrant asymmetry (λ·∇ln C) integrates to
+export function leakBasis(comp, n = N) {
+  const c = blur(comp, 1, n), s = stats(c), o = new Float32Array(n * n);
+  const floor = Math.max(1e-6, 1e-3 * Math.abs(s.mean));
+  for (let i = 0; i < n * n; i++) o[i] = Math.log(Math.max(floor, c[i]) / (Math.abs(s.mean) || 1));
+  return o;
+}
+// Calibrate BSD height against AFM:  afm ≈ g·bsd [+ c·ln C] + plane.
+// The plane (sample tilt, integration drift) is fitted jointly. The composition-leak term is
+// kept only if it lowers the 2-fold cross-validated RMSE (left/right halves) by > 5 %, so the
+// reported r and RMSE are honest. Pass comp = null to fit gain + plane only.
+export function fitHeight(bsdH, afm, mask, n = N, comp = null) {
+  const lb = comp ? leakBasis(comp, n) : null;
+  const xs = i => (i % n) / n, ys = i => Math.floor(i / n) / n, one = () => 1, hb = i => bsdH[i];
+  const models = { plain: [hb, xs, ys, one] };
+  if (lb) models.leak = [hb, i => lb[i], xs, ys, one];
+  const predict = (basis, coef, i) => { let v = 0; for (let j = 0; j < basis.length; j++) v += coef[j] * basis[j](i); return v; };
+  const cvOf = basis => {
+    const left = i => mask[i] && (i % n) < n / 2, right = i => mask[i] && (i % n) >= n / 2;
+    const cl = lsq(basis, afm, left, n), cr = lsq(basis, afm, right, n);
+    const pred = new Float32Array(n * n);
+    let se = 0, k = 0;
+    for (let i = 0; i < n * n; i++) { if (!mask[i]) continue; pred[i] = predict(basis, (i % n) < n / 2 ? cr : cl, i); se += (pred[i] - afm[i]) ** 2; k++; }
+    return { rmse: Math.sqrt(se / Math.max(k, 1)), r: pearson(pred, afm, mask) };
+  };
+  const cv = { plain: cvOf(models.plain) };
+  if (lb) cv.leak = cvOf(models.leak);
+  const useLeak = !!lb && cv.leak.rmse < 0.95 * cv.plain.rmse;
+  const basis = useLeak ? models.leak : models.plain, coef = lsq(basis, afm, i => mask[i], n);
   const fit = new Float32Array(n * n);
-  let se = 0, r = 0;
-  for (let i = 0; i < n * n; i++) { fit[i] = s * bsdH[i] + c; if (mask[i]) se += (fit[i] - afm[i]) ** 2; }
-  const rmse = Math.sqrt(se / k);
-  r = pearson(fit, afm, mask);
+  let se = 0, k = 0;
+  for (let i = 0; i < n * n; i++) { fit[i] = predict(basis, coef, i); if (mask[i]) { se += (fit[i] - afm[i]) ** 2; k++; } }
   const relief = stats(Array.from(afm).filter((_, i) => mask[i]));
-  return { scale: s, offset: c, fit, rmse, r, relief: relief.max - relief.min, reliefStd: relief.std };
+  const chosen = useLeak ? cv.leak : cv.plain;
+  return { scale: coef[0], offset: coef[coef.length - 1], leak: useLeak ? coef[1] : 0, leakUsed: useLeak,
+    fit, rmse: Math.sqrt(se / Math.max(k, 1)), r: pearson(fit, afm, mask), rCV: chosen.r, rmseCV: chosen.rmse,
+    rPlainCV: cv.plain.r, rmsePlainCV: cv.plain.rmse, relief: relief.max - relief.min, reliefStd: relief.std };
 }
 // per-pixel class: 0 agree, 1 Z-biased (residual on a composition edge), 2 AFM needed, 255 no AFM
 export function classify(fit, afm, comp, mask, n = N) {
@@ -359,15 +444,18 @@ export function phantom(seed = 7, opts = {}) {
     for (const b of bumps) z += b.a * Math.exp(-((x - b.x) ** 2 + (y - b.y) ** 2) / (2 * b.s * b.s));
     h[y * n + x] = z;
   }
-  const { gx, gy } = gradient(h, n), k = 0.09;
+  const { gx, gy } = gradient(h, n), k = 0.09, zLeak = opts.zLeak || 0;
+  const lc = new Float32Array(n * n); for (let i = 0; i < n * n; i++) lc[i] = Math.log(1 + 0.22 * compS[i]);
+  const { gx: lx, gy: ly } = gradient(lc, n);
   const mk = () => new Float32Array(n * n);
   const A = mk(), B = mk(), C = mk(), D = mk(), SE = mk(), EDS = mk();
   for (let i = 0; i < n * n; i++) {
     const base = 1 + 0.22 * compS[i];
-    A[i] = base * (1 + k * gx[i]) + 0.02 * gauss(r);
-    B[i] = base * (1 + k * gy[i]) + 0.02 * gauss(r);
-    C[i] = base * (1 - k * gx[i]) + 0.02 * gauss(r);
-    D[i] = base * (1 - k * gy[i]) + 0.02 * gauss(r);
+    const ex = k * gx[i] + zLeak * lx[i], ey = k * gy[i] + zLeak * ly[i];
+    A[i] = base * (1 + ex) + 0.02 * gauss(r);
+    B[i] = base * (1 + ey) + 0.02 * gauss(r);
+    C[i] = base * (1 - ex) + 0.02 * gauss(r);
+    D[i] = base * (1 - ey) + 0.02 * gauss(r);
     SE[i] = 0.4 + 0.9 * Math.hypot(gx[i], gy[i]) + 0.5 * bound[i] + 0.08 * compS[i] + 0.04 * gauss(r);
   }
   const edsTrue = mk();
