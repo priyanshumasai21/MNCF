@@ -3,7 +3,8 @@
 Team MOBLANDS · Priyanshu Bhatia · Challenge 1.22, "Find It, Measure It"
 
 ## Files
-- `docs/video/MOBLANDS_demo_captioned.mp4`: 2:04, 1920×1080, no audio, captions burned in. It shows the deck slides and a real recording of the Streamlit dashboard running on the synthetic phantoms.
+- `docs/video/MOBLANDS_demo_captioned.mp4`: 2:11, 1920×1080, no audio, captions burned in. It shows the deck slides and a real recording of the Streamlit dashboard running on the synthetic phantoms.
+- `docs/video/MOBLANDS_demo_clean.mp4`: the same video with no captions.
 - `docs/video/captions.srt`: the same captions as a subtitle file, for an editor or for uploading with an uncaptioned copy.
 
 ## How to finish it
@@ -39,8 +40,10 @@ Team MOBLANDS · Priyanshu Bhatia · Challenge 1.22, "Find It, Measure It"
 | 1:40–1:46 | App: Report tab (Generate report) | "One click writes the report. Every number comes from the pipeline." |
 | 1:46–1:52 | App: Report tab (Generate report) | "Claude writes the explanation and cites only literature retrieved through Valency MCP." |
 | 1:52–1:58 | Deck: validation | "On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 143 tests pass." |
-| 1:58–2:01 | Deck: close | "Find the feature. Measure it once. Know why." |
-| 2:01–2:04 | Deck: close | "The code is on GitHub. Thank you!" |
+| 1:58–2:01 | Deck: roadmap | "Next: run the full loop on a live SPM twin and add the INL Virtual SEM." |
+| 2:01–2:05 | Deck: roadmap | "Then learn action values on more than one phantom family." |
+| 2:05–2:08 | Deck: close | "Find the feature. Measure it once. Know why." |
+| 2:08–2:11 | Deck: close | "The code is on GitHub. Thank you!" |
 
 ## Rebuilding the video
 The visuals were made by rendering the deck slides to images, recording the dashboard with Playwright (`streamlit run app.py`, synthetic demo data, brass sample), and joining them with ffmpeg. Rerun the same steps after any change to the app or the numbers.
