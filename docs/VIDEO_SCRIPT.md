@@ -38,7 +38,7 @@ Team MOBLANDS · Priyanshu Bhatia · Challenge 1.22, "Find It, Measure It"
 | 1:33–1:40 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "Each recommendation comes with a µm box, its evidence and an uncertainty breakdown." |
 | 1:40–1:46 | App: Report tab (Generate report) | "One click writes the report. Every number comes from the pipeline." |
 | 1:46–1:52 | App: Report tab (Generate report) | "Claude writes the explanation and cites only literature retrieved through Valency MCP." |
-| 1:52–1:58 | Deck: validation | "One command checks everything: 104 tests and 55 of 55 output checks, in seconds." |
+| 1:52–1:58 | Deck: validation | "One command checks everything: 112 tests and 55 of 55 output checks, in seconds." |
 | 1:58–2:01 | Deck: close | "Find the feature. Measure it once. Know why." |
 | 2:01–2:04 | Deck: close | "The code is on GitHub. Thank you!" |
 
