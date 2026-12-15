@@ -146,7 +146,9 @@ metadata was off by this much".
 1. **Metadata initialisation** from `ScanRegion`. Parent-relative offsets are composed
    and fields without a position are located by template matching (`locate_in_parent`).
 2. **Coarse translation** by phase correlation. It is partially whitened, finds a
-   sub-pixel peak and reports a peak-to-sidelobe ratio (PSR). Four representations are
+   sub-pixel peak by upsampled-DFT refinement (Guizar-Sicairos et al. 2008; no
+   pull towards whole pixels, unlike a 3-point parabola) and reports a
+   peak-to-sidelobe ratio (PSR). Four representations are
    tried (intensity/gradient pairs), because SE and AFM height relate through slope
    rather than intensity.
 3. **Affine refinement** maximises normalised mutual information (Powell, bounded). It is
@@ -167,7 +169,13 @@ contrast and brass SE does not.
   AFM slopes, so a mislabelled detector is detected and reported.
 * Gain is calibrated in the *height* domain, `z_AFM ≈ g·z_unit`, with 2-fold left/right
   cross-validation. A slope-domain fit is biased low by quadrant noise.
-* Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver.
+* **Composition-leak correction.** A Z change adds `λ·∇ln C` to the normalised quadrant
+  asymmetry, which integrates to `λ·ln C`. So the calibration also fits
+  `z_AFM ≈ g·z_unit + c·ln C + plane`, with the plane fitted jointly. The term is kept
+  only if it lowers the 2-fold cross-validated RMSE by more than 5 %. The corrected
+  height is `z_bsd_corrected_nm`, and its metrics are `z_leak_corrected(_cv)`.
+* Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver
+  (Simchony, Chellappa & Shao 1990; compared in Quéau, Durou & Aujol 2018).
 * Metrics against AFM: plane-levelled RMSE, MAE, bias, RMSE/AFM rms, Pearson r, SSIM.
   The saved vendor BSD height reconstruction is benchmarked the same way.
 * **Geometry vs composition:** `z_BSD − z_AFM` is regressed jointly on a plane and the
@@ -279,12 +287,61 @@ From `python evaluate.py --offline` (seed 0). Stage metadata was made wrong on p
 Brass Z-bias: composition explains 41–48 % of the BSD-vs-AFM residual, and 8–20 % of
 pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 
+### Model upgrades, before vs after (`tools/benchmark_models.py`, seeds 0–2)
+
+| Metric (mean over seeds) | Before | After |
+|---|---|---|
+| Brass AFM registration error | 0.022 µm | 0.017 µm |
+| Brass EDS registration error | 0.061 µm | 0.053 µm |
+| Nb3Sn nested AFM registration error | 0.036 µm | 0.025 µm |
+| PS/LDPE SPM registration error | 0.027 µm | 0.026 µm |
+| Brass BSD height vs AFM, cross-validated r | 0.974 | **0.995** |
+| Brass BSD height vs AFM, cross-validated RMSE / AFM rms | 0.22 | **0.097** |
+| PS/LDPE BSD height (no leak present, so no correction is applied) | r 0.981 | r 0.981 |
+
+Browser workbench (`site/workbench/core.js`), phantom seeds 1–6, pixel errors:
+
+| | Before | After |
+|---|---|---|
+| AFM offset error, mean / max | 0.096 / 0.133 px | 0.024–0.032 / 0.049 px |
+| EDS offset error, mean / max | 0.54 / 1.37 px | 0.15 / 0.22 px |
+| SE on the 512 px brass TIFF set | weak peak, wrong 7.7 px shift | PSR 157, 0.05 px |
+| Confidence on unrelated image pairs | 0.02–0.06 | 0.01–0.03 |
+
+What changed in the workbench:
+
+* A 1 px pre-blur plus |R|^0.5 partial whitening, tuned over seeds, and upsampled-DFT
+  sub-pixel refinement.
+* Confidence now comes from the PSR. On the phantom it is 19–55 for true pairs and 4–10
+  for unrelated ones; the old peak ratio separated these poorly.
+* SE is registered to the BSD slope magnitude |∇h|, not the BSD sum, because SE
+  contrast is slope.
+* A shift with no reliable peak is not applied.
+* The AFM height fit is `g·BSD + c·ln C + plane`, with the same 2-fold cross-validated
+  keep/drop rule. Cross-validated r and RMSE are reported next to the in-sample values.
+
+Methods considered and not adopted (yet):
+
+* Principal-image decomposition of the detector stack (Neggers et al. 2021,
+  *Ultramicroscopy* 227:113200). The reported 10–35 nm RMS is above our 3–13 nm
+  relief.
+* Gradient-orientation correlation (Tzimiropoulos et al. 2010, *IEEE TPAMI*
+  32:1899). This is a candidate for EDS on very low-count maps.
+* Anscombe-domain EDS denoising (Mäkitalo & Foi 2011, *IEEE TIP* 20:99). The 1 px
+  pre-blur already recovers most of the gain at ~40 counts/px.
+
+BSD alone cannot quantify α/β brass phases: Δη/η ≈ 0.4 % (Reuter's η(Z) fit), which is
+below detector gain and channelling contrast. Use it as an edge prior and leave the
+phase assignment to EDS.
+
 **Limitations:**
 
 * The phantoms are idealised (Gaussian noise, no charging, no channelling).
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
   ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
 * Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in.
+* The composition-leak correction needs AFM overlap to calibrate. Without AFM, BSD height
+  stays relative and uncorrected.
 * The curated references must be checked before citing.
 
 ## Results on the real Quantum Design data
