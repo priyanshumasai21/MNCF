@@ -37,7 +37,7 @@ Team MOBLANDS · Priyanshu Bhatia · Challenge 1.22, "Find It, Measure It"
 | 1:26–1:33 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "For brass-02 it skips AFM too: the BSD height already covers that region, so a 20-minute scan would add little." |
 | 1:33–1:40 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "Each recommendation comes with a µm box, its evidence and an uncertainty breakdown." |
 | 1:40–1:46 | App: Report tab (Generate report) | "One click writes the report. Every number comes from the pipeline." |
-| 1:46–1:52 | App: Report tab (Generate report) | "Claude writes the explanation and cites only papers found live through Valency MCP." |
+| 1:46–1:52 | App: Report tab (Generate report) | "Claude writes the explanation and cites only literature retrieved through Valency MCP." |
 | 1:52–1:58 | Deck: validation | "On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 136 tests pass." |
 | 1:58–2:01 | Deck: close | "Find the feature. Measure it once. Know why." |
 | 2:01–2:04 | Deck: close | "The code is on GitHub. Thank you!" |
