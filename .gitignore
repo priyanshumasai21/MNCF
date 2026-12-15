@@ -13,3 +13,6 @@ data/*
 # generated outputs (keep the folder)
 reports/*
 !reports/.gitkeep
+
+# the site copies the demo video only for the published page
+site/demo.mp4

@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find It, Measure It</title>
+<meta name="claude:search" content="Project website for an AI co-pilot for correlative SEM, BSD, EDS and AFM microscopy, built for the ML for Microscopy Hackathon 3. It shows the pipeline, results on synthetic phantoms and on real instrument data, the planner's measured instrument times, the tools and commands, and links to the code, summary, slides and demo video. A navy-and-orange project landing page with figures, bar charts and copyable commands.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+ --bg:light-dark(#F6F5F1,#0E1830);--panel:light-dark(#FFFFFF,#16223F);--ink:light-dark(#13233F,#EEF1F6);
+ --body:light-dark(#3F4A5C,#C3CCDA);--muted:light-dark(#6B7585,#8FA0BC);--line:light-dark(#D7DCE4,#2A3B60);
+ --navy:#13233F;--navy2:#1E3358;--accent:#F47230;--accent-ink:light-dark(#B9481A,#FF9A62);--good:light-dark(#0B6B1E,#6FD08C)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:'Space Grotesk',Inter,sans-serif;line-height:1.08;margin:0;letter-spacing:-.01em}
+h2{font-size:clamp(28px,3.4vw,44px);margin-bottom:14px}
+h3{font-size:20px;margin-bottom:6px}
+p{margin:0 0 12px;color:var(--body);max-width:70ch}
+a{color:var(--accent-ink)}
+img{max-width:100%;height:auto;display:block;border-radius:10px}
+code,pre,.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+code{font-size:.92em;overflow-wrap:anywhere}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(40px,6vw,88px);padding-inline:max(5vw,16px)}
+.dark{background:var(--navy);color:#EEF1F6}.dark p{color:#C3CCDA}.dark h2,.dark h3{color:#fff}
+.alt{background:var(--panel)}
+.lead{font-size:clamp(17px,1.6vw,20px);color:var(--body)}
+.dark .lead{color:#D5DCE8}
+.grid{display:grid;gap:24px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px}
+.dark .card{background:var(--navy2);border-color:#2E4A78}
+.kicker{font-weight:600;color:var(--accent-ink);margin-bottom:8px;font-size:15px}
+.dark .kicker{color:var(--accent)}
+.cap{font-size:14px;color:var(--muted);margin-top:8px}
+.dark .cap{color:#8FA0BC}
+
+/* nav */
+nav{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--navy) 94%,transparent);backdrop-filter:blur(8px);padding-inline:max(5vw,16px)}
+nav .wrap{display:flex;align-items:center;gap:20px;min-height:60px}
+nav .brand{font-family:'Space Grotesk',sans-serif;font-weight:700;color:#fff;text-decoration:none;font-size:18px;flex:none}
+nav .brand span{color:var(--accent)}
+nav .links{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;margin-left:auto}
+nav .links a{color:#C9D3E3;text-decoration:none;padding:10px 10px;border-radius:8px;font-size:15px;flex:none}
+nav .links a:hover,nav .links a:focus-visible{color:#fff;background:#24406b}
+nav .gh{flex:none;background:var(--accent);color:var(--navy);text-decoration:none;font-weight:600;padding:9px 14px;border-radius:8px;font-size:15px}
+
+/* hero */
+.hero{background:var(--navy);color:#fff;padding-block:clamp(36px,5vw,72px)}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);align-items:center}
+@media (max-width:860px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
+.hero .tag{color:var(--accent);font-weight:600;margin-bottom:14px;font-size:15px}
+.hero h1{font-size:clamp(40px,5.6vw,72px);color:#fff;margin-bottom:18px}
+.hero p{color:#D5DCE8;font-size:clamp(17px,1.5vw,19px)}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:10px 16px;border-radius:10px;font-weight:600;text-decoration:none;font-size:15.5px;border:1px solid #3A5689;color:#fff;background:#1E3358}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--navy)}
+.btn:hover,.btn:focus-visible{filter:brightness(1.08);outline:2px solid #fff;outline-offset:2px}
+.btn svg{width:18px;height:18px;flex:none}
+.shot{background:#fff;padding:10px;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.35)}
+.shot img{border-radius:6px}
+.hero .cap{color:#8FA0BC}
+
+/* stats */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:0;border-top:1px solid var(--line)}
+.stat{padding:22px 18px 6px 0;border-bottom:1px solid var(--line)}
+.stat b{display:block;font-family:'Space Grotesk',sans-serif;font-size:clamp(30px,3.4vw,42px);white-space:nowrap;line-height:1;color:var(--ink)}
+.stat b em{font-style:normal;color:var(--accent-ink)}
+.stat span{display:block;color:var(--body);font-size:15px;margin-top:8px;max-width:28ch}
+
+/* steps */
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:14px;counter-reset:s}
+.step{background:var(--navy2);border:1px solid #2E4A78;border-radius:14px;padding:20px}
+.step .n{font-family:'Space Grotesk',sans-serif;color:var(--accent);font-weight:700;font-size:15px}
+.step h3{color:#fff;margin:6px 0 8px}
+.step p{font-size:15px;margin:0}
+
+/* bars */
+.bars{display:grid;gap:12px}
+.bar{display:grid;grid-template-columns:minmax(110px,180px) minmax(0,1fr) auto;gap:12px;align-items:center}
+.bar .lab{font-size:15px;color:var(--body)}
+.bar .track{display:block;height:26px;background:light-dark(#ECEFF4,#22314F);border-radius:6px;overflow:hidden;position:relative}
+.bar .fill{display:block;height:100%;background:light-dark(#9AA8BD,#4A5F86);border-radius:6px}
+.bar .fill.hi{background:var(--accent)}
+.bar .fill.best{background:var(--navy)}
+:root[data-theme=dark] .bar .fill.best{background:#7FA6E0}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .bar .fill.best{background:#7FA6E0}}
+.bar .val{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;min-width:4.5ch;text-align:right}
+@media (max-width:520px){.bar{grid-template-columns:minmax(0,1fr) auto}.bar .lab{grid-column:1/-1}}
+
+/* cost pairs */
+.cost{display:grid;grid-template-columns:minmax(120px,170px) minmax(0,1fr);gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.cost .two{display:grid;gap:4px}
+.cost .row{display:grid;grid-template-columns:minmax(0,1fr) 7ch;gap:8px;align-items:center;font-size:14px;color:var(--muted)}
+.cost .row i{display:block;height:12px;border-radius:4px;background:light-dark(#BCC6D4,#4A5F86)}
+.cost .row.m i{background:var(--accent)}
+.cost .row b{color:var(--ink);font-weight:600;text-align:right}
+
+/* tables */
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-family:'Space Grotesk',sans-serif;font-size:14px;color:var(--muted);border-bottom:2px solid var(--ink);padding:10px 12px}
+td{padding:12px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--ink)}
+td.k{font-weight:600}
+td .up{color:var(--good);font-weight:600}
+@media(max-width:600px){table{font-size:13.5px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--muted)}.stack td:empty{display:none}}
+
+/* code + tools */
+.cmd{background:var(--navy);color:#DDE6F3;border-radius:12px;padding:14px 16px;display:flex;gap:12px;align-items:flex-start}
+.cmd pre{margin:0;flex:1;overflow-x:auto;font-size:14px;line-height:1.55;white-space:pre}
+.cmd button{flex:none;min-height:36px;padding:6px 12px;border-radius:8px;border:1px solid #3A5689;background:#1E3358;color:#fff;font:600 13.5px Inter,sans-serif;cursor:pointer}
+.cmd button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+.tool{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:14px 16px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.tool code{background:light-dark(#EEF1F6,#22314F);padding:4px 8px;border-radius:6px;font-size:13px;color:var(--ink)}
+.tool b{font-weight:600}
+.tool span{font-size:14.5px;color:var(--body)}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.filters button{min-height:40px;padding:6px 14px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:500 15px Inter,sans-serif;cursor:pointer}
+.filters button[aria-pressed=true]{background:var(--navy);color:#fff;border-color:var(--navy)}
+.filters button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+:root[data-theme=dark] .filters button[aria-pressed=true]{background:var(--accent);color:var(--navy);border-color:var(--accent)}
+
+/* links */
+.linkgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
+.lk{display:block;padding:16px 18px;border-radius:12px;background:var(--navy2);border:1px solid #2E4A78;text-decoration:none;color:#fff;min-height:44px}
+.lk:hover,.lk:focus-visible{border-color:var(--accent);outline:none}
+.lk b{display:block;font-family:'Space Grotesk',sans-serif;font-size:17px}
+.lk span{color:#AFBBD0;font-size:14.5px}
+.lk small{display:block;color:var(--accent);font-size:13px;margin-top:6px;overflow-wrap:anywhere}
+
+video{width:100%;border-radius:12px;background:#000;display:block}
+.note{font-size:14px;color:var(--muted)}
+.pill{display:inline-block;font-size:13px;font-weight:600;padding:2px 10px;border-radius:999px;background:light-dark(#FDE6D8,#4A2A1A);color:var(--accent-ink);margin-left:6px;vertical-align:middle}
+footer{background:#0A1426;color:#AFBBD0;padding:32px max(5vw,16px);font-size:14.5px}
+footer a{color:#fff}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-between}
+</style>
+</head>
+<body>
+
+<nav aria-label="Sections"><div class="wrap">
+ <a class="brand" href="#top">Find It<span>,</span> Measure It</a>
+ <div class="links">
+  <a href="#how">How it works</a><a href="#real">Real data</a><a href="#planner">Planner</a>
+  <a href="#validation">Validation</a><a href="#demo">Demo</a><a href="#tools">Tools</a><a href="#links">Links</a>
+ </div>
+ <a class="gh" href="https://github.com/priyanshumasai21/MNCF">GitHub</a>
+</div></nav>
+
+<header class="hero band" id="top"><div class="wrap">
+ <div>
+  <div class="tag">ML for Microscopy Hackathon 3 · Challenge 1.22 · Quantum Design FusionScope</div>
+  <h1>Find the feature. Measure it once. Know why.</h1>
+  <p>An AI co-pilot for correlative SEM, four-quadrant BSD, EDS and AFM. It puts every instrument on one micrometre grid, decides whether bright BSD contrast is composition or surface shape, and recommends the next measurement that removes the most uncertainty per minute of instrument time.</p>
+  <div class="btns">
+   <a class="btn primary" href="https://github.com/priyanshumasai21/MNCF"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.6 22.4c.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17.3 4 18.3 4.3 18.3 4.3c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.5 11.5 0 0 0 12 .5Z"/></svg>Code on GitHub</a>
+   <a class="btn" href="https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit">Two-page summary</a>
+   <a class="btn" href="#demo">Watch the demo</a>
+   <a class="btn" href="https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa">Slides</a>
+  </div>
+  <p class="cap" style="margin-top:18px">Team MOBLANDS · Priyanshu Bhatia · December 15–17, 2026</p>
+ </div>
+ <figure style="margin:0">
+  <div class="shot"><img src="img/planner-map.webp" width="960" height="840" alt="SEM and Cu EDS map of a brass phantom with six orange boxes: the planner's ranked regions of interest, each with a recommended point EDS spectrum"></div>
+  <figcaption class="cap">Planner output on a synthetic brass phantom: six ranked regions, each with its next measurement (here a point EDS spectrum).</figcaption>
+ </figure>
+</div></header>
+
+<section class="band" aria-label="Key results"><div class="wrap">
+ <div class="stats" id="stats"></div>
+ <p class="note" style="margin-top:14px">Registration and BSD accuracy are measured on synthetic phantoms with known ground truth; the 12 µm offset and r 0.69 are on the real Quantum Design data.</p>
+</div></section>
+
+<section class="band alt" id="problem"><div class="wrap grid g2" style="align-items:center">
+ <div>
+  <div class="kicker">The problem</div>
+  <h2>A bright spot in BSD has two possible causes</h2>
+  <p class="lead">Heavier atoms scatter more electrons, and a surface tilted toward one detector looks bright too. Telling them apart takes slow measurements: an EDS map, an AFM scan or a FIRE mechanical map, minutes to over an hour each. Operators choose by intuition; a wrong guess wastes instrument time.</p>
+  <p>Our answer: measure the ambiguity in every region, then spend instrument time only where it pays off, and say why.</p>
+ </div>
+ <div class="grid g2" style="gap:14px">
+  <div class="card"><div class="kicker">Composition</div><h3>Heavier atoms</h3><p style="margin:0">A Zn-rich phase or an Nb₃Sn filament looks bright because its mean atomic number Z is higher.</p></div>
+  <div class="card"><div class="kicker">Shape</div><h3>Tilted surfaces</h3><p style="margin:0">A ridge looks bright in one quadrant and dark in the opposite one, with no change in chemistry.</p></div>
+  <div class="card" style="grid-column:1/-1"><div class="kicker">Samples</div><p style="margin:0">Cu-Zn brass (Cu and Zn differ by one in Z), a PS/LDPE polymer blend (EDS and BSD barely separate the phases), and an Nb₃Sn superconducting wire imaged at 700, 60 and 20 µm.</p></div>
+ </div>
+</div></section>
+
+<section class="band dark" id="how"><div class="wrap">
+ <div class="kicker">How it works</div>
+ <h2>Five steps from raw files to a measurement plan</h2>
+ <p class="lead" style="margin-bottom:26px">Each step writes its own uncertainty, and the planner uses all of them. One command, <code>python evaluate.py</code>, runs everything and checks it.</p>
+ <div class="steps" id="steps"></div>
+</div></section>
+
+<section class="band" id="real"><div class="wrap">
+ <div class="kicker">Results on the real Quantum Design data</div>
+ <h2>The saved stage coordinates were 12 µm off, and the pipeline found it</h2>
+ <p class="lead">All three FusionScope samples pass their 14 output checks. On brass, the AFM sits (+10.4, −6.2) µm from its saved position; at our placement, AFM and the saved BSD height reconstruction finally agree.</p>
+ <div class="grid g2" style="margin-top:26px;align-items:start">
+  <div class="card">
+   <h3>AFM vs saved BSD height on brass (Pearson r)</h3>
+   <p class="note">Higher is better. Same images; only the placement changes.</p>
+   <div class="bars" id="placement"></div>
+  </div>
+  <div class="card">
+   <h3>Confidence in each AFM placement</h3>
+   <p class="note">A second registration against BSD height confirms or contests the first; same-scan FIRE maps break ties.</p>
+   <div class="bars" id="conf"></div>
+  </div>
+ </div>
+ <div class="scroll" style="margin-top:24px">
+  <table class="stack">
+   <thead><tr><th>Sample / channel</th><th>Offset found</th><th>How</th><th>Check</th></tr></thead>
+   <tbody id="regtable"></tbody>
+  </table>
+ </div>
+ <p class="note" style="margin-top:12px">BSD height vs AFM after the fix: brass r 0.69 (RMSE 25 nm on 34 nm relief); polymer r 0.51 (broad area) and 0.26 (fine area, only 13 nm relief). The challenge data is an internal review package, so its images are not reproduced here.</p>
+</div></section>
+
+<section class="band alt" id="planner"><div class="wrap grid g2" style="align-items:start">
+ <div>
+  <div class="kicker">The planner</div>
+  <h2>Real instrument times change 10 of 24 decisions</h2>
+  <p class="lead">For every region the planner weighs each action's expected information gain against its time: <code>argmax gain − 0.012 × minutes</code>. The minutes now come from the instrument's own metadata: AFM lines ÷ line rate, EDS real time.</p>
+  <p>A full 90×90 EDS map took 67.5 minutes, not the 15 we had assumed, and a point spectrum 25 seconds. With the real times, 7 brass regions switch from an EDS map to a point spectrum, and 3 polymer regions from FIRE to AFM. SEM zoom time is not recorded in the package, so it stays an estimate.</p>
+  <p class="note">Grey: hand-set estimate. Orange: measured from metadata (brass; FIRE from the polymer).</p>
+ </div>
+ <div class="card" id="costs" aria-label="Estimated vs measured minutes per action"></div>
+</div></section>
+
+<section class="band" id="validation"><div class="wrap">
+ <div class="kicker">Validation on synthetic phantoms with known ground truth</div>
+ <h2>Four BSD quadrants rebuild AFM height to 0.87 nm</h2>
+ <div class="grid g2" style="margin-top:20px;align-items:start">
+  <figure style="margin:0" class="card">
+   <img src="img/bsd-vs-afm.webp" width="1800" height="480" loading="lazy" alt="Four panels: AFM height, BSD-derived height, their residual, and a per-pixel class map of agree, Z-biased and AFM needed">
+   <figcaption class="cap">AFM height, BSD height (Frankot–Chellappa), residual and the per-pixel class map: agrees, Z-biased (needs EDS) or AFM needed. Brass RMSE 0.87 nm on 3.95 nm relief, r = 0.976; PS/LDPE r = 0.982.</figcaption>
+  </figure>
+  <div class="card">
+   <h3>Injected stage errors recovered</h3>
+   <p class="note">Absolute error between injected and recovered offset, µm.</p>
+   <div class="bars" id="regerr"></div>
+  </div>
+ </div>
+ <div class="grid g2" style="margin-top:24px;align-items:start">
+  <div class="card">
+   <h3>Closed loop: plan → measure → re-plan</h3>
+   <p class="note">Overall error against hidden ground truth after 90 minutes (start = 1, lower is better), mean of six brass phantoms.</p>
+   <div class="bars" id="loop"></div>
+   <p class="note" style="margin-top:12px">The budget-aware planner beats point EDS on every ROI on all six phantoms, by small margins (0.005–0.026). Learned action values improve it further on held-out phantoms (0.785 → 0.745); for the stop-early planner they do not transfer, so it keeps hand-set values.</p>
+  </div>
+  <figure style="margin:0" class="card">
+   <img src="img/closed-loop.webp" width="1600" height="667" loading="lazy" alt="Line charts of error against instrument time for each policy, and the planner's own uncertainty falling over time">
+   <figcaption class="cap">Error vs instrument time per policy (left) and the planner's own ROI uncertainty (right).</figcaption>
+  </figure>
+ </div>
+</div></section>
+
+<section class="band dark" id="copilot"><div class="wrap grid g2" style="align-items:center">
+ <div>
+  <div class="kicker">AI co-pilot</div>
+  <h2>Claude explains the plan and may only cite what Valency found</h2>
+  <p class="lead">Every number in a report comes from the pipeline as JSON. Claude writes the interpretation; the literature for each region is retrieved live through the Valency MCP Direct API, and only those papers may be cited.</p>
+  <p>Example: for BSD-vs-AFM regions, Valency returns Neggers et al., <em>Principal image decomposition for multi-detector backscatter electron topography reconstruction</em> (Ultramicroscopy 2021). Without credentials or network, the same report is written deterministically.</p>
+ </div>
+ <div class="grid g2" style="gap:14px">
+  <div class="card"><div class="kicker">Facts</div><h3>Computed, never generated</h3><p style="margin:0">Registration, BSD metrics, ranked ROIs and caveats.</p></div>
+  <div class="card"><div class="kicker">Literature</div><h3>Valency MCP, live</h3><p style="margin:0">PubMed and arXiv papers per ROI, with links.</p></div>
+  <div class="card"><div class="kicker">Reasoning</div><h3>Claude</h3><p style="margin:0">Numbered citations; unknown citations are flagged.</p></div>
+  <div class="card"><div class="kicker">Report</div><h3>Reproducible</h3><p style="margin:0">Markdown + JSON with input SHA-256 and versions.</p></div>
+ </div>
+</div></section>
+
+<section class="band" id="demo"><div class="wrap grid g2" style="align-items:start">
+ <div>
+  <div class="kicker">Demo</div>
+  <h2>Two minutes, start to finish</h2>
+  <p class="lead">The dashboard (<code>streamlit run app.py</code>) shows every layer on one grid, the BSD-vs-AFM benchmark in 2D and 3D, the planner with evidence for each region, and one-click reports.</p>
+  <video controls preload="metadata" aria-label="Captioned demo video"><source src="demo.mp4" type="video/mp4"><source src="../docs/video/MOBLANDS_demo_captioned.mp4" type="video/mp4"></video>
+  <p class="cap">Captioned demo. If it does not play here, it is in the repository at <code>docs/video/</code>.</p>
+ </div>
+ <figure style="margin:0" class="card">
+  <img src="img/dashboard.webp" width="1500" height="1100" loading="lazy" alt="Streamlit dashboard: AI Measurement Planner tab with a clickable ROI map, next-measurement panel, channel evidence bars and ROI table">
+  <figcaption class="cap">The AI Measurement Planner tab: click a region to see its next measurement, evidence and uncertainty breakdown.</figcaption>
+ </figure>
+</div></section>
+
+<section class="band alt" id="tools"><div class="wrap">
+ <div class="kicker">Tools</div>
+ <h2>Everything runs from the command line</h2>
+ <div class="grid g2" style="margin:20px 0 30px" id="cmds"></div>
+ <h3 style="margin-bottom:12px">Modules</h3>
+ <div class="filters" role="group" aria-label="Filter modules" id="filters"></div>
+ <div class="tools" id="mods"></div>
+</div></section>
+
+<section class="band" id="limits"><div class="wrap">
+ <div class="kicker">Honest limits</div>
+ <h2>What we have not shown yet</h2>
+ <div class="scroll"><table class="stack">
+  <thead><tr><th>Limit</th><th>Why it matters</th><th>Next step</th></tr></thead>
+  <tbody id="limtable"></tbody>
+ </table></div>
+</div></section>
+
+<section class="band dark" id="links"><div class="wrap">
+ <div class="kicker">Links</div>
+ <h2>Everything in one place</h2>
+ <div class="linkgrid" id="linkgrid" style="margin-top:20px"></div>
+</div></section>
+
+<footer><div class="wrap">
+ <span>Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, Challenge 1.22</span>
+ <span><a href="https://github.com/priyanshumasai21/MNCF">github.com/priyanshumasai21/MNCF</a> · <a href="#top">Back to top</a></span>
+</div></footer>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const stats = [
+  ['<em>12</em> µm', 'AFM misplacement found in the real brass data'],
+  ['0.18→<em>0.69</em>', 'BSD-vs-AFM correlation on real brass after the fix'],
+  ['0.03 µm', 'typical stage error left after registration (phantoms)'],
+  ['0.87 nm', 'BSD-derived height error vs AFM on 3.95 nm relief'],
+  ['<em>10</em> of 24', 'plans changed by real instrument times'],
+  ['137', 'unit tests; 14 output checks per real sample']
+];
+$('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
+
+const steps = [
+  ['Load', 'One data model', 'Images, spectra, HDF5 and the FusionScope package, in physical units, with the field hierarchy.'],
+  ['Register', 'One µm grid', 'Phase correlation, a wide masked-NCC search, affine + thin-plate refinement, a confidence per channel.'],
+  ['Separate', 'Z vs shape', 'BSD photometric stereo against AFM; each pixel classed agree, Z-biased or AFM needed.'],
+  ['Plan', 'Next measurement', 'Uncertainty per ROI, expected gain minus measured instrument time.'],
+  ['Explain', 'Grounded report', 'Claude + live Valency literature; deterministic offline fallback.']
+];
+$('steps').innerHTML = steps.map(([k, h, p], i) => `<div class="step"><div class="n">${i + 1} · ${k}</div><h3>${h}</h3><p>${p}</p></div>`).join('');
+
+const bars = (id, rows, max, fmt = v => v) => {
+  $(id).innerHTML = rows.map(([lab, v, cls]) =>
+    `<div class="bar"><span class="lab">${lab}</span><span class="track"><span class="fill ${cls || ''}" style="width:${Math.max(0, v) / max * 100}%"></span></span><span class="val">${fmt(v)}</span></div>`).join('');
+};
+bars('placement', [['Saved coordinates', -0.34], ['Package landmark anchor', 0.22], ['Our registration', 0.86, 'hi']], 1,
+  v => (v < 0 ? '−' : '+') + Math.abs(v).toFixed(2));
+bars('conf', [['Brass AFM', 0.91, 'hi'], ['Polymer fine, before', 0.17], ['Polymer fine, cross-checked', 0.54, 'hi'], ['Polymer broad, contested', 0.25], ['Polymer broad, FIRE vote 2–0', 0.40, 'hi']], 1, v => v.toFixed(2));
+bars('regerr', [['Brass AFM', 0.026, 'hi'], ['Brass EDS (0.625 µm px)', 0.089], ['PS/LDPE AFM', 0.033, 'hi'], ['Nb₃Sn nested AFM', 0.035, 'hi']], 0.1, v => v.toFixed(3));
+bars('loop', [['Budget-aware planner', 0.793, 'hi'], ['Point EDS on every ROI', 0.807], ['Random actions', 0.911], ['AFM on every ROI', 0.971]], 1, v => v.toFixed(3));
+
+const reg = [
+  ['Brass AFM → SE', '(+10.4, −6.2) µm', 'wide search, 3 of 8 pairings agree', 'BSD height repeat agrees within 0.13 µm; confidence 0.91'],
+  ['Polymer 15 kV SE → 7.5 kV frame', '(+7.8, +4.0) µm', 'wide search, 4 of 8 agree', '7.5 kV SE and BSD frames agree'],
+  ['Polymer fine AFM → SE', '(+3.1, −3.8) µm', 'phase correlation, cross-checked', 'BSD height agrees within 0.28 µm; 0.17 → 0.54'],
+  ['Polymer broad AFM → SE', '(+2.4, −0.8) µm', 'cross-check + tie-break', 'height references differ by 0.73 µm; FIRE stiffness and adhesion side with it 2–0'],
+  ['Wire 60 µm EDS → SE', '(+1.5, +0.6) µm', 'wide search', 'residual 0.16 µm']
+];
+$('regtable').innerHTML = reg.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' class="k"'}>${esc(c)}</td>`).join('')}</tr>`).join('');
+
+const costs = [['Point EDS', 2, 0.42], ['EDS map 90×90', 15, 67.5], ['AFM frame', 20, 16.7], ['FIRE map', 25, 33.3], ['Zoomed BSD', 1, null]];
+$('costs').innerHTML = '<h3>Minutes per action</h3>' + costs.map(([n, e, m]) =>
+  `<div class="cost"><span>${n}</span><span class="two">
+   <span class="row"><i style="width:${e / 67.5 * 100}%"></i><b>${e} min</b></span>
+   <span class="row m">${m == null ? '<span style="font-size:13px">not recorded</span>' : `<i style="width:${m / 67.5 * 100}%"></i>`}<b>${m == null ? '—' : m + ' min'}</b></span>
+  </span></div>`).join('');
+
+const cmds = [
+  ['Run and check everything (synthetic phantoms)', 'pip install -r requirements.txt\npython evaluate.py --synthetic --offline'],
+  ['Real data, with live Valency literature', 'export VALENCY_MCP_URL=https://mcp.valency.io/\nexport VALENCY_API_KEY=<token>\npython evaluate.py --data data/real'],
+  ['Dashboard', 'streamlit run app.py'],
+  ['Closed loop and learned values', 'python -m src.closed_loop --seeds 0 1 2 3 4 5\npython -m src.learn_values'],
+  ['Check the Valency connection', 'python tools/valency_check.py'],
+  ['Digital twins (on your machine)', 'python -m src.twin_adapter --edmore 127.0.0.1:8300\npython -m src.twin_adapter --pyro PYRO:microscope.server@localhost:9092']
+];
+$('cmds').innerHTML = cmds.map(([t, c], i) => `<div><h3 style="font-size:16px;margin-bottom:8px">${esc(t)}</h3><div class="cmd"><pre id="c${i}">${esc(c)}</pre><button type="button" data-copy="c${i}">Copy</button></div></div>`).join('');
+$('cmds').addEventListener('click', e => {
+  const b = e.target.closest('button[data-copy]'); if (!b) return;
+  const txt = $(b.dataset.copy).textContent;
+  const done = ok => { b.textContent = ok ? 'Copied' : 'Select'; setTimeout(() => b.textContent = 'Copy', 1500); };
+  try { navigator.clipboard.writeText(txt).then(() => done(true), () => done(false)); } catch (_) { done(false); }
+});
+
+const mods = [
+  ['data', 'src/data_loader.py', 'Loader', 'One data model for TIFF, PNG, NPY, CSV, Gwyddion, EMSA, RPL and HDF5'],
+  ['data', 'src/fusionscope_package.py', 'FusionScope reader', 'Brass, polymer and wire package layouts with scan coordinates'],
+  ['data', 'src/acquisition_costs.py', 'Instrument times', 'AFM line rate × lines, EDS real time, from metadata'],
+  ['core', 'src/registration.py', 'Registration', 'Phase correlation, wide search, affine NMI, thin-plate spline, cross-check'],
+  ['core', 'src/bsd_geometry.py', 'BSD photometric stereo', 'Quadrant slopes, Frankot–Chellappa and Poisson, Z-bias fit'],
+  ['core', 'src/feature_planner.py', 'Planner', 'Seven feature maps, uncertainty budget, gain minus cost'],
+  ['core', 'src/closed_loop.py', 'Closed loop', 'Plan, acquire, re-plan against hidden ground truth'],
+  ['core', 'src/learn_values.py', 'Learned values', 'Fits action values from closed-loop runs'],
+  ['ai', 'src/agent_copilot.py', 'Co-pilot', 'Claude reasoning with Valency MCP literature, offline fallback'],
+  ['ai', 'tools/valency_check.py', 'Valency check', 'list_sources, tools and one search in one step'],
+  ['run', 'evaluate.py', 'Evaluation', 'Headless run with output checks, hashes and versions'],
+  ['run', 'app.py', 'Dashboard', 'Streamlit: layers, benchmark, planner, report'],
+  ['run', 'src/twin_adapter.py', 'Twin adapters', 'DTMicroscope SPM (Pyro5) and EDMORE GeminiSEM (EM API)'],
+  ['run', 'src/synthetic.py', 'Phantoms', 'Brass, PS/LDPE and Nb₃Sn with known ground truth']
+];
+const groups = [['all', 'All'], ['data', 'Data'], ['core', 'Analysis'], ['ai', 'AI'], ['run', 'Run']];
+const showMods = g => {
+  $('mods').innerHTML = mods.filter(m => g === 'all' || m[0] === g).map(([, f, n, d]) => `<div class="tool"><code>${esc(f)}</code><b>${esc(n)}</b><span>${esc(d)}</span></div>`).join('');
+  for (const b of $('filters').children) b.setAttribute('aria-pressed', String(b.dataset.g === g));
+};
+$('filters').innerHTML = groups.map(([g, l]) => `<button type="button" id="f-${g}" data-g="${g}">${l}</button>`).join('');
+$('filters').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showMods(b.dataset.g); });
+showMods('all');
+
+const lim = [
+  ['Weak polymer relief', 'The real PS/LDPE relief is only 13 nm, so BSD height reaches r = 0.26–0.51', 'Longer BSD dwell or a lower kV for the fine area'],
+  ['One placement by vote', 'Polymer broad-area AFM: height references disagree by 0.73 µm; FIRE maps settle it 2–0 (confidence 0.4)', 'Landmark check with the instrument team'],
+  ['SEM times unrecorded', 'The package times AFM and EDS but not SEM zooms, so those stay estimates', 'Log dwell times at acquisition'],
+  ['Twins on stand-ins', 'SPM and EDMORE SEM twin adapters are tested on stand-ins only', 'Run the full loop on the live twins'],
+  ['One phantom family for learning', 'Action values are learned on brass phantoms only', 'Extend the simulated instrument to polymer and wire']
+];
+$('limtable').innerHTML = lim.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' class="k"'}>${esc(c)}</td>`).join('')}</tr>`).join('');
+
+const links = [
+  ['Code', 'GitHub repository, README and tests', 'https://github.com/priyanshumasai21/MNCF'],
+  ['Summary', 'Two-page project write-up (Google Docs)', 'https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit'],
+  ['Slides', 'The 15-slide presentation', 'https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa'],
+  ['Demo video', 'Captioned demo in the repository', 'https://github.com/priyanshumasai21/MNCF/blob/claude/sweet-keller-uwv4zj/docs/video/MOBLANDS_demo_captioned.mp4'],
+  ['Hackathon', 'ML for Microscopy Hackathon 3', 'https://kaliningroup.github.io/mic_hackathon_3/'],
+  ['Challenges', 'Challenge list and data (Challenge 1.22)', 'https://github.com/KalininGroup/mic_hackathon_3'],
+  ['Valency', 'Direct API docs for the literature co-pilot', 'https://docs.valency.io/guides/api/'],
+  ['DTMicroscope', 'SPM digital twin used by the AFM adapter', 'https://github.com/pycroscopy/DTMicroscope'],
+  ['EDMORE', 'GeminiSEM digital twin used by the SEM adapter', 'https://github.com/ben-mengz/EDMORE'],
+  ['Quantum Design FusionScope', 'The correlative SEM-AFM instrument', 'https://qd-europe.com/fusionscope']
+];
+$('linkgrid').innerHTML = links.map(([b, s, u]) => `<a class="lk" href="${esc(u)}"><b>${esc(b)}</b><span>${esc(s)}</span><small>${esc(u.replace(/^https:\/\//, ''))}</small></a>`).join('');
+}
+</script>
+</body>
+</html>
