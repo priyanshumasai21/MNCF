@@ -4,8 +4,8 @@ ML for Microscopy Hackathon 3, December 15–17, 2026. Challenge 1.22, "Find It,
 
 ## Required deliverables
 - [ ] Video, about 2 minutes: captioned visuals are ready in `docs/video/MOBLANDS_demo_captioned.mp4`, with the script in `docs/VIDEO_SCRIPT.md`. Still to do: record the voice-over, or submit with captions only.
-- [x] Summary, 1–2 pages (Google Docs preferred): a 2-page Google Doc in the team Drive. The updated, shortened text is in `docs/SUMMARY.md`; paste it into the Google Doc.
-- [x] Code: https://github.com/priyanshumasai21/MNCF (make sure the judges can access it)
+- [x] Summary, 1–2 pages (Google Docs preferred): "MOBLANDS – Find It, Measure It – Summary (final, 15 Dec)" in Drive, 2 pages, with real-data and live-Valency results (text also in `docs/SUMMARY.md`). Set its sharing to "anyone with the link can view" before submitting.
+- [x] Code: https://github.com/priyanshumasai21/MNCF (public; checked 15 Dec)
 
 ## Support
 Organizers are on Zoom and Slack daily from 7:30 PM to 3:30 AM IST. The Slack link is still to be shared.
@@ -14,9 +14,8 @@ Organizers are on Zoom and Slack daily from 7:30 PM to 3:30 AM IST. The Slack li
 - Valency is sponsoring a prize for the best use of Valency MCP. It is judged on how well Valency helped the project, not on how many searches were run.
 - Free for academics. Sign up on Valency's site and follow its setup guide (linked from the resources page). Free Claude plans can run it.
 - Help is in the hackathon Slack channel (Tom Kissane, Valency).
-- Our position: `src/agent_copilot.py` already has `ValencyMCPProvider` (set `VALENCY_MCP_URL` or `VALENCY_MCP_COMMAND`, plus `VALENCY_API_KEY`), but it has only been tested against mocks.
-- Ready: `python tools/valency_check.py` tests the connection in one step (checked against a local stand-in MCP server).
-- To do: connect a real account, run the co-pilot live, and show real citations in the video and summary.
+- Done (15 Dec): live through the Direct API (`https://mcp.valency.io/`, bearer token). `tools/valency_check.py` gets 9 sources from `list_sources`; the real-data reports cite PubMed papers per ROI; the summary names one.
+- Still to do: reply to Tom Kissane in Slack with how Valency was used (he asked for an example).
 
 ## Digital twins (from the hackathon's Digital Twin Systems page)
 | Twin | Fit for Challenge 1.22 |
