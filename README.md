@@ -12,7 +12,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (112 tests). The real
+> Status: **all three steps are implemented and tested** (120 tests). The real
 > challenge files are not in this repository. Every number below comes from seeded
 > synthetic phantoms with known ground truth (see [Results](#results-on-synthetic-ground-truth)).
 > Run `python evaluate.py --data data/` once the datasets are in `data/`.
@@ -36,8 +36,12 @@ MNCF/
 │   ├── feature_planner.py      # ROI detection, uncertainty, information gain vs cost
 │   ├── agent_copilot.py        # Claude + Valency MCP grounding, reports, offline mode
 │   ├── pipeline.py             # load → align → resample → benchmark → plan (shared)
+│   ├── closed_loop.py          # plan → acquire → re-plan against hidden ground truth
+│   ├── learn_values.py         # fit action values from closed-loop runs (opt-in)
+│   ├── twin_adapter.py         # DTMicroscope AFM twin as the loop's AFM; routing
 │   └── viz.py                  # palette + static figures
 ├── tests/                      # loader, registration, BSD, planner, co-pilot, evaluate
+├── models/                     # learned_action_values.json
 ├── data/                       # datasets go here (git-ignored) — see data/README.md
 └── reports/                    # <sample>_report.md, <sample>_metrics.json, figures
 ```
@@ -48,7 +52,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 112 tests, ~45 s
+pytest                                       # 120 tests, ~45 s
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -266,7 +270,7 @@ pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 * The phantoms are idealised (Gaussian noise, no charging, no channelling).
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
   ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
-* Information-gain weights and costs are still hand-set priors, corrected by data-driven terms (BSD height error, EDS relevance) but not learned.
+* Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in.
 * The curated references must be checked before citing.
 
 ## Closed loop: plan → acquire → re-plan (`src/closed_loop.py`)
@@ -307,7 +311,28 @@ python -m src.closed_loop             # reports/closed_loop_brass.{json,png}
 python -m src.closed_loop --seeds 0 1 2 3 4 5   # six phantoms, reports/closed_loop_brass_seeds.json (~3 min)
 ```
 
-**Digital twins.** An instrument only needs `acquire(action_id, X_um, Y_um) -> {layer: values}`. The hackathon's INL Virtual SEM Simulator or UTK SPM twin can be added as an adapter that scans the bounding box through the twin's API and resamples onto the given coordinates. No twin is connected yet because we didn't have their API docs.
+**Learned action values (`src/learn_values.py`).** The planner's expected gains come from hand-set priors. `python -m src.learn_values` runs the closed loop on training phantoms (seeds 0–3: random, fixed and planner policies, 445 steps), records each action's expected gain and the realised drop in error against the hidden truth, and fits one multiplier per action (least squares, shrunk towards 1 for few records). The fit is in `models/learned_action_values.json`:
+
+| Action | Steps | Learned multiplier | Meaning |
+|---|---|---|---|
+| AFM | 81 | 3.91 | the priors undervalue AFM about 4× per unit of expected gain |
+| EDS map | 113 | 0.97 | about right |
+| Point EDS | 145 | 0.83 | slightly overvalued |
+| Zoom BSD | 106 | 0.25 (floor) | no measurable effect on the error |
+
+Tested on four phantoms not used in the fit (seeds 4–7), overall error (lower is better):
+
+| Policy | s4 | s5 | s6 | s7 | Mean |
+|---|---|---|---|---|---|
+| **Budget-aware planner, learned values** | **0.734** | **0.774** | **0.724** | **0.748** | **0.745** |
+| Budget-aware planner, hand-set values | 0.789 | 0.777 | 0.789 | 0.784 | 0.785 |
+| Point EDS on every ROI | 0.798 | 0.797 | 0.789 | 0.806 | 0.798 |
+| Stop-early planner, hand-set values | 0.778 | 0.796 | 0.805 | 0.805 | 0.796 |
+| Stop-early planner, learned values | 0.898 | 0.920 | 0.897 | 0.902 | 0.904 |
+
+The learned values help the budget-aware planner on all four (it ranks by gain per minute, so it still does the 2-minute point spectra first, then adds AFM where it pays). They hurt the stop-early planner: its fixed cost penalty per minute was tuned to the hand-set gains, so with AFM worth ~4× more it books 20-minute AFM scans first. The learned values are therefore **opt-in** (`learn_values.load_action_scales(...)`); the defaults, reports and tests use the hand-set priors. Expected and realised gains correlate only weakly step by step (r = 0.30), and all of this is on one synthetic brass phantom family.
+
+**Digital twins (`src/twin_adapter.py`).** An instrument only needs `acquire(action_id, X_um, Y_um) -> {layer: values}`. `DTMicroscopeAFM` serves the planner's AFM action from the University of Tennessee SPM twin ([DTMicroscope](https://github.com/pycroscopy/DTMicroscope)), through its Pyro5 server or its Python class, with optional tip/PID artefacts. It maps our stage µm onto the twin's field, scans the height channel and resamples it; points outside the twin's field are left unwritten. `RoutedInstrument` sends AFM to the twin and everything else to the phantom. It is tested against stand-ins with the twin's interface; the live check is `python -m src.twin_adapter --pyro PYRO:microscope.server@localhost:9092 ...` (steps in `docs/MANUAL_STEPS.md`). Not done yet: rendering the survey from the twin's surface so the whole loop is scored against the twin. The INL Virtual SEM Simulator has no public API we could find, so it has no adapter.
 
 ## Hackathon submission
 
@@ -329,9 +354,12 @@ python -m src.closed_loop --seeds 0 1 2 3 4 5   # six phantoms, reports/closed_l
 - [x] **Step 2:** `registration.py`, `bsd_geometry.py`, tests on phantoms with known ground truth
 - [x] **Step 3:** `feature_planner.py`, `agent_copilot.py`, `pipeline.py`, `evaluate.py`, `app.py`
 - [x] **Closed loop:** `closed_loop.py` runs plan → acquire → re-plan against hidden ground truth
-- [ ] Connect a hackathon digital twin (INL SEM, UTK SPM) as an instrument adapter
-- [ ] Learn action values from closed-loop runs, not hand-set priors
-- [ ] Run on the real Quantum Design exports, then tune loader patterns and planner costs
+- [x] **Digital twin:** `twin_adapter.py` serves the AFM action from the UTK SPM twin (DTMicroscope)
+- [ ] Run the adapter against a live twin server, and score a whole loop against the twin's surface (steps in `docs/MANUAL_STEPS.md`)
+- [ ] INL Virtual SEM adapter: needs its API from the INL team
+- [x] **Learned action values:** `learn_values.py` fits them from closed-loop runs; better on 4 of 4 held-out phantoms for the budget-aware planner
+- [ ] Re-tune the stop-early planner's cost penalty for learned values, and learn on more than one phantom family
+- [ ] Run on the real Quantum Design exports, then tune loader patterns and planner costs (needs the challenge data; steps in `docs/MANUAL_STEPS.md`)
 
 ## Reproducibility
 

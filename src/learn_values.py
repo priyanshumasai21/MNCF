@@ -20,8 +20,13 @@ gains (and so the ``MIN_GAIN`` and cost-penalty thresholds) does not.
 The test is whether the budget-aware planner with learned scales does better than
 with hand-set priors on phantoms that were *not* used to fit them.
 
-Run ``python -m src.learn_values`` (train on seeds 0-3, test on 4-5) to write
-``reports/learned_action_values.json``.
+Run ``python -m src.learn_values`` (train on seeds 0-3, test on 4-7) to write
+``reports/learned_action_values.json``; ``--fit <that file>`` re-tests a saved fit
+without refitting.
+
+Result (README): the learned values help the *budget-aware* planner, which ranks by
+gain per minute, and hurt the stop-early planner, whose fixed cost penalty per
+minute was tuned to the hand-set gain sizes. They are therefore opt-in.
 """
 from __future__ import annotations
 
@@ -148,16 +153,21 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", default="data/synthetic")
     ap.add_argument("--train", type=int, nargs="+", default=[0, 1, 2, 3])
-    ap.add_argument("--test", type=int, nargs="+", default=[4, 5])
+    ap.add_argument("--test", type=int, nargs="+", default=[4, 5, 6, 7])
+    ap.add_argument("--fit", default=None, help="re-test this saved fit (skip training)")
     ap.add_argument("--budget", type=float, default=90.0)
     ap.add_argument("--rois", type=int, default=8)
     ap.add_argument("--random-runs", type=int, default=8)
     ap.add_argument("--out", default="reports/learned_action_values.json")
     a = ap.parse_args()
     data = Path(a.data)
-    recs = collect_records(data, a.train, budget=a.budget, n_rois=a.rois,
-                           random_runs=a.random_runs)
-    fit = fit_action_scales(recs)
+    if a.fit:
+        saved = json.loads(Path(a.fit).read_text())
+        fit, a.train = saved["fit"], saved["train_seeds"]
+    else:
+        recs = collect_records(data, a.train, budget=a.budget, n_rois=a.rois,
+                               random_runs=a.random_runs)
+        fit = fit_action_scales(recs)
     scales = {k: v["scale"] for k, v in fit["actions"].items()}
     print(f"fit on phantoms {a.train}: {fit['n_records']} records, "
           f"r(expected, realised) = {fit['pearson_r_expected_vs_realised']}")

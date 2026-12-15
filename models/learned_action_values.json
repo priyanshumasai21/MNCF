@@ -1,0 +1,388 @@
+{
+ "train_seeds": [
+  0,
+  1,
+  2,
+  3
+ ],
+ "test_seeds": [
+  4,
+  5,
+  6,
+  7
+ ],
+ "budget_min": 90.0,
+ "train_policies": [
+  "random",
+  "afm_all",
+  "eds_map_all",
+  "point_eds_all",
+  "planner_budget"
+ ],
+ "random_runs": 8,
+ "fit": {
+  "k_all": 0.04201,
+  "pearson_r_expected_vs_realised": 0.299,
+  "n_records": 445,
+  "actions": {
+   "afm": {
+    "n": 81,
+    "k": 0.17192,
+    "raw_scale": 4.092,
+    "scale": 3.912,
+    "mean_expected_gain": 0.2228,
+    "mean_realised_drop": 0.03269
+   },
+   "eds_map": {
+    "n": 113,
+    "k": 0.04055,
+    "raw_scale": 0.965,
+    "scale": 0.967,
+    "mean_expected_gain": 0.6372,
+    "mean_realised_drop": 0.02689
+   },
+   "point_eds": {
+    "n": 145,
+    "k": 0.03474,
+    "raw_scale": 0.827,
+    "scale": 0.833,
+    "mean_expected_gain": 0.6302,
+    "mean_realised_drop": 0.02259
+   },
+   "zoom_bsd": {
+    "n": 106,
+    "k": -0.00032,
+    "raw_scale": -0.008,
+    "scale": 0.25,
+    "mean_expected_gain": 0.1357,
+    "mean_realised_drop": -4e-05
+   }
+  }
+ },
+ "test": {
+  "4": {
+   "planner:hand_set": {
+    "overall": 0.778,
+    "minutes_used": 76.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "eds_map",
+     "eds_map",
+     "eds_map",
+     "eds_map"
+    ]
+   },
+   "planner_budget:hand_set": {
+    "overall": 0.7888,
+    "minutes_used": 84.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "eds_map",
+     "eds_map",
+     "eds_map",
+     "eds_map"
+    ]
+   },
+   "planner:learned": {
+    "overall": 0.8976,
+    "minutes_used": 80.0,
+    "actions": [
+     "afm",
+     "afm",
+     "afm",
+     "afm"
+    ]
+   },
+   "planner_budget:learned": {
+    "overall": 0.7337,
+    "minutes_used": 87.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "afm",
+     "afm",
+     "eds_map",
+     "eds_map",
+     "zoom_bsd"
+    ]
+   },
+   "point_eds_all": {
+    "overall": 0.7985
+   }
+  },
+  "5": {
+   "planner:hand_set": {
+    "overall": 0.796,
+    "minutes_used": 19.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd"
+    ]
+   },
+   "planner_budget:hand_set": {
+    "overall": 0.7773,
+    "minutes_used": 84.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "eds_map",
+     "eds_map",
+     "eds_map",
+     "eds_map"
+    ]
+   },
+   "planner:learned": {
+    "overall": 0.9205,
+    "minutes_used": 76.0,
+    "actions": [
+     "afm",
+     "afm",
+     "point_eds",
+     "afm",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds"
+    ]
+   },
+   "planner_budget:learned": {
+    "overall": 0.7741,
+    "minutes_used": 86.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "afm",
+     "afm",
+     "eds_map",
+     "eds_map"
+    ]
+   },
+   "point_eds_all": {
+    "overall": 0.7968
+   }
+  },
+  "6": {
+   "planner:hand_set": {
+    "overall": 0.8047,
+    "minutes_used": 32.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "eds_map",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "zoom_bsd"
+    ]
+   },
+   "planner_budget:hand_set": {
+    "overall": 0.7889,
+    "minutes_used": 84.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "eds_map",
+     "eds_map",
+     "eds_map",
+     "eds_map"
+    ]
+   },
+   "planner:learned": {
+    "overall": 0.8968,
+    "minutes_used": 80.0,
+    "actions": [
+     "afm",
+     "afm",
+     "afm",
+     "afm"
+    ]
+   },
+   "planner_budget:learned": {
+    "overall": 0.724,
+    "minutes_used": 77.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "afm",
+     "afm",
+     "afm",
+     "zoom_bsd"
+    ]
+   },
+   "point_eds_all": {
+    "overall": 0.789
+   }
+  },
+  "7": {
+   "planner:hand_set": {
+    "overall": 0.8048,
+    "minutes_used": 17.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "zoom_bsd"
+    ]
+   },
+   "planner_budget:hand_set": {
+    "overall": 0.7842,
+    "minutes_used": 84.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "zoom_bsd",
+     "eds_map",
+     "eds_map",
+     "eds_map",
+     "eds_map"
+    ]
+   },
+   "planner:learned": {
+    "overall": 0.9021,
+    "minutes_used": 76.0,
+    "actions": [
+     "afm",
+     "afm",
+     "afm",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds"
+    ]
+   },
+   "planner_budget:learned": {
+    "overall": 0.7475,
+    "minutes_used": 86.0,
+    "actions": [
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "point_eds",
+     "afm",
+     "afm",
+     "eds_map",
+     "eds_map"
+    ]
+   },
+   "point_eds_all": {
+    "overall": 0.8061
+   }
+  }
+ },
+ "test_mean": {
+  "planner:hand_set": 0.7959,
+  "planner_budget:hand_set": 0.7848,
+  "planner:learned": 0.9042,
+  "planner_budget:learned": 0.7448,
+  "point_eds_all": 0.7976
+ }
+}
