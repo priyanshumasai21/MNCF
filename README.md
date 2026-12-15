@@ -12,7 +12,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (136 tests), and the
+> Status: **all three steps are implemented and tested** (137 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -54,7 +54,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 136 tests
+pytest                                       # 137 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -299,7 +299,7 @@ README says so, and the data confirms it.
 | Polymer 15 kV SE → 7.5 kV SE/BSD frame | (+7.8, +4.0) µm | wide search, 4/8 agree | the 7.5 kV SE and BSD frames agree with each other |
 | Wire 60 µm EDS → SE | (+1.5, +0.6) µm, residual 0.16 µm | wide search | |
 | Polymer fine AFM → SE | (+3.1, −3.8) µm | phase correlation, cross-checked | repeat against BSD height agrees within 0.28 µm: confidence 0.17 → **0.54** |
-| Polymer broad AFM → SE | (see report) | phase correlation, cross-checked | repeat against BSD height disagrees by 0.73 µm: marked **contested**, confidence capped at 0.25 |
+| Polymer broad AFM → SE | (+2.36, −0.80) µm | phase correlation, cross-checked, tie-break | BSD height disagrees by 0.73 µm; both same-scan FIRE maps (stiffness, adhesion) matched to SE side with our placement (2–0): **resolved by majority**, confidence 0.40 |
 | Brass AFM (cross-check) | BSD height gives (10.50, −6.26) µm | | agrees within 0.13 µm: confidence **0.91** |
 
 The wide search (`registration.wide_search`) puts both images on a grid covering both
@@ -309,8 +309,10 @@ agree **and** the overlap correlation rises clearly over the saved placement (th
 guard rejects a false 4-vote match on the synthetic polymer's repeating domains).
 Every AFM placement is then registered a second time against the BSD height
 (`registration._cross_check`). If the two agree within 0.5 µm or 2 px, the
-confidences combine. If they disagree, confidence is capped at 0.25 and the match is
-marked contested.
+confidences combine. If they disagree, channels recorded in the same AFM scan but with
+non-topographic contrast (FIRE stiffness/adhesion, AFM phase) are matched to the SEM as
+tie-break votes: a majority for the main placement gives confidence 0.4, otherwise it
+stays contested at 0.25.
 
 **BSD height vs AFM** (plane-levelled, cross-validated gain):
 
@@ -436,7 +438,7 @@ The learned values help the budget-aware planner on all four (it ranks by gain p
 - [ ] Re-tune the stop-early planner's cost penalty for learned values, and learn on more than one phantom family
 - [x] **Real data:** package reader + wide-search registration; all three samples pass
 - [x] **Real-data follow-ups:** AFM cross-check against BSD height (polymer fine 0.17 → 0.54; broad flagged contested); planner charges acquisition times measured from the metadata; live Valency literature in the reports
-- [ ] Polymer broad-area AFM: the two references disagree by 0.73 µm. Needs a landmark-based or manual check
+- [x] Polymer broad-area AFM: the height references disagree by 0.73 µm. Same-scan FIRE maps break the tie 2–0 for the placement used
 
 ## Reproducibility
 

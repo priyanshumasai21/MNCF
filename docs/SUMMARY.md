@@ -19,15 +19,15 @@ A bright BSD spot means heavier atoms (composition) or a surface tilted toward o
 - **BSD height vs AFM:** brass RMSE 0.87 nm on 3.95 nm relief (r = 0.976); PS/LDPE 2.45 nm on 13.0 nm (r = 0.982).
 - **Planner:** on brass every top ROI gets a 2-minute point EDS, because zinc at the feature is the main unknown and EDS tracks the BSD contrast (|r| = 0.84); AFM is skipped where BSD height already covers the region. On PS/LDPE (|r| = 0.02) it picks zoomed BSD instead.
 - **Closed loop:** plan → measure → re-plan against a simulated instrument, scored against hidden ground truth (error, start = 1). On six brass phantoms over 90 minutes, the budget-aware planner scores 0.793, against 0.807 for point EDS on every ROI, 0.911 for random actions and 0.971 for AFM on every ROI. It wins on all six, by small margins (0.005–0.026).
-- **Reproducibility:** `python evaluate.py --offline` passes 55 of 55 checks in 2–6 s per sample and records input hashes and package versions; 136 unit tests pass. A Streamlit dashboard (`streamlit run app.py`) shows every step.
+- **Reproducibility:** `python evaluate.py --offline` passes 55 of 55 checks in 2–6 s per sample and records input hashes and package versions; 137 unit tests pass. A Streamlit dashboard (`streamlit run app.py`) shows every step.
 
 ## Results on the real Quantum Design data
 All three samples pass their 14 output checks (`python evaluate.py --data data/real`).
-- **Registration:** the saved stage coordinates are not pixel-accurate. Brass AFM sits (+10.4, −6.2) µm from its saved position; at our placement AFM correlates with the saved BSD height at r = 0.86, against −0.34 at the saved coordinates and 0.22 at the package's landmark anchor. A second registration against BSD height agrees within 0.13 µm (confidence 0.91). Polymer fine-area AFM: the two references agree within 0.28 µm (confidence 0.17 → 0.54); broad-area AFM: they differ by 0.73 µm and the match is flagged contested.
+- **Registration:** the saved stage coordinates are not pixel-accurate. Brass AFM sits (+10.4, −6.2) µm from its saved position; at our placement AFM correlates with the saved BSD height at r = 0.86, against −0.34 at the saved coordinates and 0.22 at the package's landmark anchor. A second registration against BSD height agrees within 0.13 µm (confidence 0.91). Polymer fine-area AFM: the two references agree within 0.28 µm (confidence 0.17 → 0.54); broad-area AFM: they differ by 0.73 µm, and the two FIRE maps from the same scan settle it 2–0 for our placement.
 - **BSD height vs AFM:** brass r = 0.69, RMSE 25 nm on 34 nm relief; PS/LDPE r = 0.51 (broad) and 0.26 (fine, 13 nm relief).
 - **Real timings change the plan:** a full 90×90 EDS map took 67.5 min, a point spectrum 25 s and an AFM frame 8–33 min. With these times, 10 of 24 recommendations change: on brass, 7 ROIs switch from an EDS map to a point spectrum, and on PS/LDPE, 3 switch from FIRE to AFM.
 
 ## Limitations and next steps
 - Phantoms lack charging, channelling and detector non-uniformity; on real polymer data BSD height is weak because the relief is only 13 nm.
-- Broad-area polymer AFM placement is contested and needs a landmark or manual check; SEM zoom times are not recorded, so they stay estimates.
+- SEM zoom times are not recorded in the package, so they stay estimates; the broad-area polymer AFM is placed by majority vote (confidence 0.4), not by agreement.
 - Adapters for the UTK SPM and EDMORE SEM digital twins are written and tested on stand-ins; running the full loop on live twins is next.

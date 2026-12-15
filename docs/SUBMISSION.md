@@ -2,20 +2,33 @@
 
 ML for Microscopy Hackathon 3, December 15–17, 2026. Challenge 1.22, "Find It, Measure It".
 
+## Submit (deadline: 17 December 2026, 11:59 PM EST)
+Form: https://kaliningroup.github.io/mic_hackathon_3/submissions/ (one form per team per challenge)
+
+Ready to paste:
+| Field | Answer |
+|---|---|
+| Challenge | 1.22 "Find It, Measure It: AI-Guided Correlative Microscopy" (Quantum Design USA) |
+| Team | MOBLANDS: Priyanshu Bhatia |
+| Code (a specific commit, public) | https://github.com/priyanshumasai21/MNCF/tree/<latest commit hash>. Get the hash with `git log -1 --format=%H` or from the repository's commit list |
+| Summary (1–2 pages) | https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit: first set **Share → Anyone with the link → Viewer** |
+| Video (~2 min) | upload the final video with voice-over (YouTube unlisted or Drive "anyone with the link"), or link the file in the repository: https://github.com/priyanshumasai21/MNCF/blob/claude/sweet-keller-uwv4zj/docs/video/MOBLANDS_demo_captioned.mp4 |
+
 ## Required deliverables
-- [ ] Video, about 2 minutes: captioned visuals are ready in `docs/video/MOBLANDS_demo_captioned.mp4`, with the script in `docs/VIDEO_SCRIPT.md`. Still to do: record the voice-over, or submit with captions only.
-- [x] Summary, 1–2 pages (Google Docs preferred): "MOBLANDS – Find It, Measure It – Summary (final, 15 Dec)" in Drive, 2 pages, with real-data and live-Valency results (text also in `docs/SUMMARY.md`). Set its sharing to "anyone with the link can view" before submitting.
-- [x] Code: https://github.com/priyanshumasai21/MNCF (public; checked 15 Dec)
+- [ ] Video, about 2 minutes: the captioned visuals in `docs/video/MOBLANDS_demo_captioned.mp4` are up to date (real-data scene at 1:52). Still to do: record the voice-over from `docs/VIDEO_SCRIPT.md`; it matches the captions word for word.
+- [x] Summary, 1–2 pages: "MOBLANDS – Find It, Measure It – Summary (final, 15 Dec)" in Drive, 2 pages, with real-data and live-Valency results (text also in `docs/SUMMARY.md`). Still to do: turn on link sharing.
+- [x] Code: https://github.com/priyanshumasai21/MNCF (public, with a README; checked 15 Dec)
+- [x] Deck: https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa, updated with the real-data, measured-cost and live-Valency results
 
 ## Support
-Organizers are on Zoom and Slack daily from 7:30 PM to 3:30 AM IST. The Slack link is still to be shared.
+Organizers are on Zoom and Slack (#main) daily from 7:30 PM to 3:30 AM IST.
 
 ## Valency MCP prize
 - Valency is sponsoring a prize for the best use of Valency MCP. It is judged on how well Valency helped the project, not on how many searches were run.
 - Free for academics. Sign up on Valency's site and follow its setup guide (linked from the resources page). Free Claude plans can run it.
 - Help is in the hackathon Slack channel (Tom Kissane, Valency).
 - Done (15 Dec): live through the Direct API (`https://mcp.valency.io/`, bearer token). `tools/valency_check.py` gets 9 sources from `list_sources`; the real-data reports cite PubMed papers per ROI; the summary names one.
-- Still to do: reply to Tom Kissane in Slack with how Valency was used (he asked for an example).
+- Reply to Tom Kissane is drafted in Slack (your DM with him, under Drafts & Sent): review it and send it.
 
 ## Digital twins (from the hackathon's Digital Twin Systems page)
 | Twin | Fit for Challenge 1.22 |

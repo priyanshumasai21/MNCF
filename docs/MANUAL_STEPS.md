@@ -191,8 +191,13 @@ The challenge's real exports are not in this repository.
 
 ## 5. Submission (needs you)
 
-- [ ] Record the voice-over for the ~2-minute video (script: `docs/VIDEO_SCRIPT.md`,
-      captions: `docs/video/captions.srt`).
-- [ ] Paste `docs/SUMMARY.md` into the Google Doc summary; check it is 2 pages.
-- [ ] Make sure the GitHub repository is visible to the judges.
-- [ ] Submit the video, summary link and code link on the hackathon form.
+Everything else is ready; `docs/SUBMISSION.md` has the form answers to paste.
+- [ ] Record the voice-over for the ~2-minute video (script `docs/VIDEO_SCRIPT.md`, which
+      matches the burned-in captions).
+- [ ] Turn on link sharing for the summary doc "MOBLANDS – Find It, Measure It – Summary
+      (final, 15 Dec)": Share → Anyone with the link → Viewer.
+- [ ] Send the drafted reply to Tom Kissane (Slack, Drafts & Sent).
+- [ ] Revoke the Valency token that was pasted in chat; save a new one in the MNCF
+      environment's network secrets (header `Authorization`, prefix `Bearer`).
+- [ ] Submit at https://kaliningroup.github.io/mic_hackathon_3/submissions/ before
+      17 Dec 2026, 11:59 PM EST, with a link to a specific commit.

@@ -851,15 +851,69 @@ def _cross_check(res: RegistrationResult, f: Field, moving: Raster, A_F: Warp, m
     diff = float(math.hypot(e1[0] - e2[0], e1[1] - e2[1]))
     agrees = r2.method != "metadata_only" and diff <= max(tol_um, 2 * max(ref.pixel_um))
     before = res.confidence
+    tol = max(tol_um, 2 * max(ref.pixel_um))
+    tie = None
     if agrees:
         res.confidence = 1.0 - (1.0 - before) * (1.0 - r2.confidence)
     else:
         res.confidence = min(before, 0.25)
+        tie = _tie_break(res, f, A_F, model, e1, e2, (cx, cy), tol, exclude=ref_name)
+        if tie and tie["votes_main"] >= 1 and tie["votes_reference"] == 0:
+            res.confidence = max(res.confidence, 0.4)  # resolved by majority, still below agreement
     res.metrics["cross_check"] = {
         "reference": ref_name, "method": r2.method,
         "correction_um": [round(float(v), 4) for v in e2],
         "difference_um": round(diff, 4), "agrees": bool(agrees),
-        "confidence_before": round(before, 4), "reference_confidence": round(r2.confidence, 4)}
+        "confidence_before": round(before, 4), "reference_confidence": round(r2.confidence, 4),
+        **({"tie_break": tie} if tie else {})}
+
+
+# Channels recorded in the same scan as AFM height: their placement is the AFM's, but
+# their contrast (stiffness, adhesion, phase) is not topography, so matching them to
+# the SEM is a further vote when the two height references disagree.
+_SAME_SCAN = ("FIRE_stiffness", "FIRE_adhesion", "AFM_phase")
+
+
+def _same_frame(a, b, tol: float = 0.02) -> bool:
+    """Same scan frame, to within ``tol`` of its size (sidecars round differently)."""
+    size = max(a.width_um, a.height_um, 1e-9)
+    return all(abs(p - q) <= tol * size for p, q in ((a.x_um, b.x_um), (a.y_um, b.y_um),
+                                                   (a.width_um, b.width_um),
+                                                   (a.height_um, b.height_um)))
+
+
+def _tie_break(res: RegistrationResult, f: Field, A_F: Warp, model: str, e_main, e_ref,
+               at: tuple[float, float], tol: float, exclude: str) -> dict | None:
+    afm = f.channels.get("AFM_height")
+    fixed_ch = next((f.channels[n] for n in ("SE", "BSD_composition")
+                     if n in f.channels and n != exclude and f.channels[n].region), None)
+    if afm is None or afm.region is None or fixed_ch is None:
+        return None
+    fixed = Raster.from_channel(fixed_ch)
+    votes = []
+    for n in _SAME_SCAN:
+        c = f.channels.get(n)
+        if c is None or c.region is None or not _same_frame(c.region, afm.region):
+            continue
+        try:
+            r = register(fixed, Raster.from_channel(c), fixed_warp=A_F,
+                         init=Warp(A_F.M.copy()), model=model)
+        except Exception:  # pragma: no cover - a failed vote is no vote
+            continue
+        if r.method == "metadata_only":
+            continue
+        e = r.warp.correction_at(*at)
+        d_main = math.hypot(e[0] - e_main[0], e[1] - e_main[1])
+        d_ref = math.hypot(e[0] - e_ref[0], e[1] - e_ref[1])
+        votes.append({"channel": n, "fixed": fixed_ch.name,
+                      "correction_um": [round(float(v), 4) for v in e],
+                      "sides_with": ("main" if d_main <= tol and d_main < d_ref else
+                                     "reference" if d_ref <= tol else "neither")})
+    if not votes:
+        return None
+    return {"votes": votes,
+            "votes_main": sum(v["sides_with"] == "main" for v in votes),
+            "votes_reference": sum(v["sides_with"] == "reference" for v in votes)}
 
 
 def _counterpart(parent: Field, ref_ch: Channel, groups: dict[str, list[Channel]]

@@ -157,3 +157,23 @@ def test_cross_check_with_independent_height_reference(ref_shift, agrees):
         assert res.confidence >= before
     else:
         assert res.confidence <= 0.25 and cc["difference_um"] > 2.0
+
+
+def test_same_scan_channels_break_a_contested_cross_check():
+    from src.data_loader import Channel, Modality
+    from src.registration import _cross_check
+    f = _field_with_height_ref(3.0)                      # the height reference is off by 3 µm
+    afm = f.channels["AFM_height"]
+    big = _texture(400, 2)
+    stiff = np.tanh(big[100:300, 120:320] * 4.0)         # same scan, non-topographic contrast
+    f.channels["FIRE_stiffness"] = Channel(name="FIRE_stiffness", modality=Modality.FIRE,
+                                           kind="image", source=Path("x"), region=afm.region,
+                                           shape=stiff.shape, _data=stiff)
+    mv = Raster.from_channel(afm)
+    res = register(Raster.from_channel(f.channels["SE"]), mv)
+    _cross_check(res, f, mv, Warp(), "affine")
+    cc = res.metrics["cross_check"]
+    assert cc["agrees"] is False
+    tb = cc["tie_break"]
+    assert tb["votes_main"] == 1 and tb["votes_reference"] == 0
+    assert res.confidence == pytest.approx(0.4)
