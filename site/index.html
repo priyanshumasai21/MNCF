@@ -240,11 +240,11 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
 
 <section class="band" id="validation"><div class="wrap">
  <div class="kicker">Validation on synthetic phantoms with known ground truth</div>
- <h2>Four BSD quadrants rebuild AFM height to 0.87 nm</h2>
+ <h2>Four BSD quadrants rebuild AFM height to 0.46 nm</h2>
  <div class="grid g2" style="margin-top:20px;align-items:start">
   <figure style="margin:0" class="card">
    <img src="img/bsd-vs-afm.webp" width="1800" height="480" loading="lazy" alt="Four panels: AFM height, BSD-derived height, their residual, and a per-pixel class map of agree, Z-biased and AFM needed">
-   <figcaption class="cap">AFM height, BSD height (Frankot–Chellappa), residual and the per-pixel class map: agrees, Z-biased (needs EDS) or AFM needed. Brass RMSE 0.87 nm on 3.95 nm relief, r = 0.976; PS/LDPE r = 0.982.</figcaption>
+   <figcaption class="cap">AFM height, BSD height (Frankot–Chellappa), residual and the per-pixel class map: agrees, Z-biased (needs EDS) or AFM needed. Brass RMSE 0.87 nm on 3.95 nm relief, r = 0.976, as shown. Fitting the composition leak (heavier atoms read as slope, a ln C term) jointly with gain and tilt brings it to 0.46 nm, r = 0.993, scored on a held-out half. PS/LDPE r = 0.982 needs no correction.</figcaption>
   </figure>
   <div class="card">
    <h3>Injected stage errors recovered</h3>
@@ -333,16 +333,16 @@ const stats = [
   ['<em>12</em> µm', 'AFM misplacement found in the real brass data'],
   ['0.18→<em>0.69</em>', 'BSD-vs-AFM correlation on real brass after the fix'],
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
-  ['0.87 nm', 'BSD-derived height error vs AFM on 3.95 nm relief'],
+  ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['137', 'unit tests; 14 output checks per real sample']
+  ['143', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
 const steps = [
   ['Load', 'One data model', 'Images, spectra, HDF5 and the FusionScope package, in physical units, with the field hierarchy.'],
-  ['Register', 'One µm grid', 'Phase correlation, a wide masked-NCC search, affine + thin-plate refinement, a confidence per channel.'],
-  ['Separate', 'Z vs shape', 'BSD photometric stereo against AFM; each pixel classed agree, Z-biased or AFM needed.'],
+  ['Register', 'One µm grid', 'Phase correlation with upsampled-DFT sub-pixel peaks, a wide masked-NCC search, affine + thin-plate refinement, a confidence per channel.'],
+  ['Separate', 'Z vs shape', 'BSD photometric stereo calibrated on AFM with a composition-leak term; each pixel classed agree, Z-biased or AFM needed.'],
   ['Plan', 'Next measurement', 'Uncertainty per ROI, expected gain minus measured instrument time.'],
   ['Explain', 'Grounded report', 'Claude + live Valency literature; deterministic offline fallback.']
 ];
@@ -355,7 +355,7 @@ const bars = (id, rows, max, fmt = v => v) => {
 bars('placement', [['Saved coordinates', -0.34], ['Package landmark anchor', 0.22], ['Our registration', 0.86, 'hi']], 1,
   v => (v < 0 ? '−' : '+') + Math.abs(v).toFixed(2));
 bars('conf', [['Brass AFM', 0.91, 'hi'], ['Polymer fine, before', 0.17], ['Polymer fine, cross-checked', 0.54, 'hi'], ['Polymer broad, contested', 0.25], ['Polymer broad, FIRE vote 2–0', 0.40, 'hi']], 1, v => v.toFixed(2));
-bars('regerr', [['Brass AFM', 0.026, 'hi'], ['Brass EDS (0.625 µm px)', 0.089], ['PS/LDPE AFM', 0.033, 'hi'], ['Nb₃Sn nested AFM', 0.035, 'hi']], 0.1, v => v.toFixed(3));
+bars('regerr', [['Brass AFM', 0.026, 'hi'], ['Brass EDS (0.625 µm px)', 0.057, 'hi'], ['PS/LDPE AFM', 0.030, 'hi'], ['Nb₃Sn nested AFM', 0.024, 'hi']], 0.1, v => v.toFixed(3));
 bars('loop', [['Budget-aware planner', 0.793, 'hi'], ['Point EDS on every ROI', 0.807], ['Random actions', 0.911], ['AFM on every ROI', 0.971]], 1, v => v.toFixed(3));
 
 const reg = [
