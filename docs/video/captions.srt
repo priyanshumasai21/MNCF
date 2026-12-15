@@ -72,7 +72,7 @@ because the disagreement there is chemical, not topographic.
 
 19
 00:01:26,000 --> 00:01:33,000
-For brass-02 there is no AFM, so the 20-minute scan is worth it.
+For brass-02 it skips AFM too: the BSD height already covers that region, so a 20-minute scan would add little.
 
 20
 00:01:33,000 --> 00:01:40,000
@@ -88,7 +88,7 @@ Claude writes the explanation and cites only literature retrieved through Valenc
 
 23
 00:01:52,000 --> 00:01:58,000
-One command checks everything: 104 tests and 55 of 55 output checks, in seconds.
+One command checks everything: 112 tests and 55 of 55 output checks, in seconds.
 
 24
 00:01:58,000 --> 00:02:01,000

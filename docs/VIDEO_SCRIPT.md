@@ -34,7 +34,7 @@ Team MOBLANDS · Priyanshu Bhatia · Challenge 1.22, "Find It, Measure It"
 | 1:12–1:16 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "The planner scores every region by uncertainty removed per minute." |
 | 1:16–1:21 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "For brass-01 it asks for a 2-minute point EDS, not a 20-minute AFM scan," |
 | 1:21–1:26 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "because the disagreement there is chemical, not topographic." |
-| 1:26–1:33 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "For brass-02 there is no AFM, so the 20-minute scan is worth it." |
+| 1:26–1:33 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "For brass-02 it skips AFM too: the BSD height already covers that region, so a 20-minute scan would add little." |
 | 1:33–1:40 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "Each recommendation comes with a µm box, its evidence and an uncertainty breakdown." |
 | 1:40–1:46 | App: Report tab (Generate report) | "One click writes the report. Every number comes from the pipeline." |
 | 1:46–1:52 | App: Report tab (Generate report) | "Claude writes the explanation and cites only literature retrieved through Valency MCP." |
