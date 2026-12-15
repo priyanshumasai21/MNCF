@@ -245,8 +245,28 @@ PAIRINGS = (("intensity", "intensity"), ("gradient", "gradient"),
             ("intensity", "gradient"), ("gradient", "intensity"))
 
 
-def phase_correlate(ref: np.ndarray, mov: np.ndarray, whiten: float = 1.0
-                    ) -> tuple[np.ndarray, float]:
+def _upsampled_peak(R: np.ndarray, py: float, px: float, ups: int = 20,
+                    span: float = 1.5) -> tuple[float, float]:
+    """Peak of ``real(ifft2(R))`` near (py, px), refined on a 1/ups-pixel lattice.
+
+    Two passes: ±span px at 1/ups, then ±1.5/ups at 1/ups² (cost O(n·N), no big FFT).
+    """
+    ny, nx = R.shape
+    fy, fx = np.fft.fftfreq(ny), np.fft.fftfreq(nx)
+    cy, cx = py, px
+    for step, half in ((1.0 / ups, span), (1.0 / ups ** 2, 1.5 / ups)):
+        k = int(round(half / step))
+        off = np.arange(-k, k + 1) * step
+        Ey = np.exp(2j * np.pi * np.outer(cy + off, fy))
+        Ex = np.exp(2j * np.pi * np.outer(fx, cx + off))
+        v = np.real(Ey @ R @ Ex)
+        jy, jx = np.unravel_index(int(np.argmax(v)), v.shape)
+        cy, cx = cy + off[jy], cx + off[jx]
+    return float(cy), float(cx)
+
+
+def phase_correlate(ref: np.ndarray, mov: np.ndarray, whiten: float = 1.0,
+                    upsample: int = 20) -> tuple[np.ndarray, float]:
     """Sub-pixel shift ``d`` (dy, dx) such that ``mov(x) ≈ ±ref(x - d)``, and the PSR.
 
     Polarity-agnostic (contrast inversion between modalities is common).
@@ -259,19 +279,17 @@ def phase_correlate(ref: np.ndarray, mov: np.ndarray, whiten: float = 1.0
     R = G * np.conj(F)
     R /= (np.abs(R) + 1e-12) ** whiten
     r = np.real(np.fft.ifft2(R))
+    sign = 1.0
     if abs(r.min()) > r.max():
-        r = -r
+        r, sign = -r, -1.0
     iy, ix = np.unravel_index(int(np.argmax(r)), r.shape)
     ny, nx = r.shape
-
-    def parabolic(m1, c0, p1):
-        den = m1 - 2 * c0 + p1
-        return 0.0 if abs(den) < 1e-12 else 0.5 * (m1 - p1) / den
-
-    sy = parabolic(r[(iy - 1) % ny, ix], r[iy, ix], r[(iy + 1) % ny, ix])
-    sx = parabolic(r[iy, (ix - 1) % nx], r[iy, ix], r[iy, (ix + 1) % nx])
-    dy = iy + sy if iy <= ny // 2 else iy + sy - ny
-    dx = ix + sx if ix <= nx // 2 else ix + sx - nx
+    py = iy if iy <= ny // 2 else iy - ny
+    px = ix if ix <= nx // 2 else ix - nx
+    # Sub-pixel: matrix-multiply DFT upsampling of the cross-power spectrum around the
+    # integer peak (Guizar-Sicairos, Thurman & Fienup 2008, Opt. Lett. 33:156). Unlike a
+    # parabola through 3 samples it has no systematic pull towards the integer pixel.
+    dy, dx = _upsampled_peak(sign * R, float(py), float(px), ups=upsample)
     side = np.ones_like(r, bool)
     yy, xx = np.ogrid[:ny, :nx]
     dist_y = np.minimum(np.abs(yy - iy), ny - np.abs(yy - iy))

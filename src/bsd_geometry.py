@@ -38,7 +38,8 @@ from .registration import AlignedStack
 
 __all__ = ["BSDDecomposition", "decompose", "frankot_chellappa", "poisson_integrate",
            "plane_level", "height_metrics", "calibrate_gain", "best_orientation",
-           "geometry_composition_residual", "BSDBenchmark", "run_bsd_benchmark",
+           "geometry_composition_residual", "BSDBenchmark", "leak_basis",
+           "calibrate_gain_leak", "run_bsd_benchmark",
            "CLASS_LABELS"]
 
 CLASS_LABELS = {0: "agree", 1: "Z-biased (composition leaks into BSD height)",
@@ -208,6 +209,39 @@ def calibrate_gain(z_unit: np.ndarray, z_afm: np.ndarray, mask: np.ndarray) -> f
     return float(np.dot(a, b) / (np.dot(a, a) + 1e-30))
 
 
+def _design(mask: np.ndarray, *cols: np.ndarray) -> np.ndarray:
+    ny, nx = mask.shape
+    Y, X = np.mgrid[:ny, :nx].astype(float)
+    return np.stack([c[mask] for c in cols] + [X[mask] / nx, Y[mask] / ny,
+                                               np.ones(mask.sum())], -1)
+
+
+def leak_basis(comp: np.ndarray, smooth_px: float = 1.0) -> np.ndarray:
+    """ln C: the height a composition leak integrates to.
+
+    If the normalised asymmetry carries ``k·∇z + λ·∇ln C`` (backscatter yield and its
+    angular distribution both change with Z), integrating it gives ``k·z + λ·ln C``,
+    so the leak is removed by a term linear in ln C, not in C.
+    """
+    c = _fill(comp)
+    c = np.where(c > 1e-6, c, 1e-6)
+    lc = np.log(c)
+    return ndimage.gaussian_filter(lc, smooth_px) if smooth_px else lc
+
+
+def calibrate_gain_leak(z_unit: np.ndarray, z_afm: np.ndarray, basis: np.ndarray,
+                        mask: np.ndarray) -> tuple[float, float]:
+    """Joint fit ``z_AFM ≈ g·z_unit + c·ln C + plane``; returns (g, c).
+
+    The plane is fitted jointly (not levelled first) because a composition step that
+    spans the field would otherwise be partly absorbed by the levelling.
+    """
+    m = mask & np.isfinite(z_unit) & np.isfinite(z_afm) & np.isfinite(basis)
+    A = _design(m, z_unit, basis)
+    coef, *_ = np.linalg.lstsq(A, z_afm[m], rcond=None)
+    return float(coef[0]), float(coef[1])
+
+
 # =============================================================================
 # Residual analysis
 # =============================================================================
@@ -267,6 +301,7 @@ class BSDBenchmark:
     composition: np.ndarray | None = None
     z_bsd_nm: np.ndarray | None = None
     z_bsd_poisson_nm: np.ndarray | None = None
+    z_bsd_corrected_nm: np.ndarray | None = None  # gain + Z-leak corrected (if it helps)
     z_afm_nm: np.ndarray | None = None
     residual: dict = field(default_factory=dict)
     metrics: dict = field(default_factory=dict)
@@ -340,6 +375,7 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
             float(np.corrcoef(dec.composition[m], v[m])[0, 1]), 4)
 
     orientation, gain_mode = (False, 1, 1), "default"
+    leak = None  # (g, c) of the joint gain + Z-leak fit, when it survives CV
     if afm is None:
         bm.status = "no AFM overlap: BSD height not benchmarked"
         g = gain if gain is not None else 1.0
@@ -374,6 +410,16 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
             cv = height_metrics(np.where(half, g_r * z1, g_l * z1), z_afm, mask)
             bm.metrics["cross_validated"] = cv
             bm.metrics["gain_fold_spread"] = round(abs(g_l - g_r) / (abs(g) + 1e-30), 4)
+            # Z-leak correction: the same 2-fold CV decides whether it is kept
+            lb = leak_basis(dec.composition)
+            (gl, cl), (gr, cr) = (calibrate_gain_leak(z1, z_afm, lb, mask & half),
+                                  calibrate_gain_leak(z1, z_afm, lb, mask & ~half))
+            cv_leak = height_metrics(np.where(half, gr * z1 + cr * lb, gl * z1 + cl * lb),
+                                     z_afm, mask)
+            bm.metrics["z_leak_corrected_cv"] = cv_leak
+            if (cv_leak["rmse_nm"] is not None and cv["rmse_nm"] is not None
+                    and cv_leak["rmse_nm"] < 0.95 * cv["rmse_nm"]):
+                leak = calibrate_gain_leak(z1, z_afm, lb, mask)
         else:
             g, gain_mode = gain, "user-supplied"
     ax, ay = _orient(dec.a_x, dec.a_y, orientation)
@@ -382,8 +428,20 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
     bm.z_bsd_poisson_nm = np.where(valid_q, poisson_integrate(g * ax, g * ay, dx_nm, dy_nm),
                                    np.nan)
     bm.metrics.update({"gain": g, "gain_mode": gain_mode, "integrator": integrator})
+    if leak is not None:
+        z1 = integ(ax, ay, dx_nm, dy_nm)
+        lb = leak_basis(dec.composition)
+        bm.z_bsd_corrected_nm = np.where(valid_q, leak[0] * z1 + leak[1] * lb, np.nan)
+        bm.metrics["z_leak"] = {"gain": leak[0], "leak_nm_per_lnC": leak[1],
+                                "note": "kept: cuts cross-validated RMSE by > 5 %"}
+        bm.notes.append(f"composition leak corrected: z = g·z_BSD + {leak[1]:.3g} nm·ln C "
+                        "(Z-dependent quadrant asymmetry), kept because it improves the "
+                        "cross-validated RMSE")
     if bm.z_afm_nm is not None:
         mask = np.isfinite(bm.z_afm_nm) & valid_q
+        if bm.z_bsd_corrected_nm is not None:
+            bm.metrics["z_leak_corrected"] = height_metrics(bm.z_bsd_corrected_nm,
+                                                            bm.z_afm_nm, mask)
         bm.metrics["frankot_chellappa"] = height_metrics(bm.z_bsd_nm, bm.z_afm_nm, mask)
         bm.metrics["poisson"] = height_metrics(bm.z_bsd_poisson_nm, bm.z_afm_nm, mask)
         if "BSD_height" in stack.layers:

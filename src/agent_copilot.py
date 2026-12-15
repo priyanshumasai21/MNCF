@@ -544,7 +544,11 @@ class Copilot:
             lines.append(
                 f"- `{fid}`: BSD photometric-stereo height vs AFM: RMSE "
                 f"{fc['rmse_nm']:.2f} nm (AFM rms {fc['afm_rms_nm']:.2f} nm), r = "
-                f"{fc['pearson_r']:.3f}, SSIM = {fc['ssim']:.3f}. Composition explains "
+                f"{fc['pearson_r']:.3f}, SSIM = {fc['ssim']:.3f}. "
+                + (f"After the composition-leak correction (cross-validated): RMSE "
+                   f"{m['z_leak_corrected_cv']['rmse_nm']:.2f} nm, r = "
+                   f"{m['z_leak_corrected_cv']['pearson_r']:.3f}. " if "z_leak" in m else "")
+                + f"Composition explains "
                 f"{res.get('residual_variance_explained_by_composition', 0):.0%} of the "
                 f"height residual. {_frac(res, 1):.0%} of pixels are Z-biased and "
                 f"{_frac(res, 2):.0%} need AFM.")
@@ -666,8 +670,9 @@ class Copilot:
             L += [f"### `{fid}`", "",
                   "| integrator | RMSE (nm) | RMSE / AFM rms | Pearson r | SSIM |",
                   "|---|---|---|---|---|"]
-            for k in ("frankot_chellappa", "poisson", "saved_bsd_height_reconstruction"):
-                if k in mt:
+            for k in ("frankot_chellappa", "poisson", "z_leak_corrected", "z_leak_corrected_cv",
+                      "saved_bsd_height_reconstruction"):
+                if k in mt and mt[k].get("rmse_nm") is not None:
                     h = mt[k]
                     L.append(f"| {k} | {h['rmse_nm']:.3f} | {h['rmse_rel']:.3f} | "
                              f"{h['pearson_r']:.3f} | {h['ssim']:.3f} |")
