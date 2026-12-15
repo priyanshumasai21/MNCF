@@ -25,6 +25,7 @@ Ready to paste:
 | Code repository link | https://github.com/priyanshumasai21/MNCF (or the commit link above) |
 | Video pitch link | YouTube, public or unlisted, once the voice-over is added |
 | Documentation link | https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit (already "anyone with the link can view") |
+| Website (if the form has a field for it, or add to the description) | https://priyanshumasai21.github.io/MNCF/ · workbench: https://priyanshumasai21.github.io/MNCF/workbench/ |
 | Team size | 1 |
 | M1 | Priyanshu Bhatia · your email · affiliation (e.g. IISc Bangalore, MNCF/CeNSE) · role · site ("Online" or your local site) |
 | Confirmations | tick both. The Quantum Design data package is the organizers' own and is not redistributed in the repository |
@@ -64,5 +65,7 @@ Done: `src/closed_loop.py` runs plan → acquire → re-plan against a simulated
 
 ## Already prepared
 - Slide deck: https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa
+- Public website: https://priyanshumasai21.github.io/MNCF/ and the upload-your-data workbench: https://priyanshumasai21.github.io/MNCF/workbench/ (published by `.github/workflows/pages.yml` once Pages is switched on)
+- Test inputs for the workbench: `site/workbench/samples/*.zip`, `tools/make_test_inputs.py`, prompts in `docs/TEST_INPUT_PROMPTS.md`
 - Reproducible results: `python evaluate.py --offline`
 - Live demo: `streamlit run app.py`

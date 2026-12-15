@@ -426,6 +426,7 @@ $('limtable').innerHTML = lim.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' c
 
 const links = [
   ['Workbench', 'Upload your own data, get registration, BSD height and a measurement plan back', 'https://claude.ai/artifact/Mt9A1KbhcLyFAbCYkT8wnS'],
+  ['Public website', 'This site and the workbench on GitHub Pages, open to anyone', 'https://priyanshumasai21.github.io/MNCF/'],
   ['Code', 'GitHub repository, README and tests', 'https://github.com/priyanshumasai21/MNCF'],
   ['Summary', 'Two-page project write-up (Google Docs)', 'https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit'],
   ['Slides', 'The 15-slide presentation', 'https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa'],
@@ -438,6 +439,11 @@ const links = [
   ['Quantum Design FusionScope', 'The correlative SEM-AFM instrument', 'https://qd-europe.com/fusionscope']
 ];
 $('linkgrid').innerHTML = links.map(([b, s, u]) => `<a class="lk" href="${esc(u)}"><b>${esc(b)}</b><span>${esc(s)}</span><small>${esc(u.replace(/^https:\/\//, ''))}</small></a>`).join('');
+}
+// On GitHub Pages the workbench sits next to this page: link to that copy instead of the claude.ai one.
+if (location.hostname.endsWith('github.io')) {
+  document.querySelectorAll('a[href^="https://claude.ai/artifact/Mt9A1KbhcLyFAbCYkT8wnS"]').forEach(a => { a.href = 'workbench/'; a.removeAttribute('target'); });
+  document.querySelectorAll('a[href="https://priyanshumasai21.github.io/MNCF/"]').forEach(a => a.closest('.lnk, a')?.remove());
 }
 </script>
 </body>

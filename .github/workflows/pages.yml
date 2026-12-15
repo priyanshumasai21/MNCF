@@ -1,0 +1,46 @@
+# Publishes site/ (project website + browser workbench) to GitHub Pages:
+#   https://priyanshumasai21.github.io/MNCF/            project website
+#   https://priyanshumasai21.github.io/MNCF/workbench/  upload-and-analyse workbench
+# One-time setup by a repository admin: Settings -> Pages -> Build and deployment
+# -> Source: "GitHub Actions". Then push, or run this workflow from the Actions tab.
+name: Publish website
+
+on:
+  push:
+    branches: [claude/sweet-keller-uwv4zj]
+    paths: ["site/**", "docs/video/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble the site
+        run: |
+          mkdir -p _site
+          cp -r site/. _site/
+          cp docs/video/MOBLANDS_demo_captioned.mp4 _site/demo.mp4
+          touch _site/.nojekyll
+          du -sh _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

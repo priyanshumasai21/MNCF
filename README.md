@@ -3,6 +3,8 @@
 Submission for **Challenge 1.22** (Quantum Design USA), *Machine Learning for Microscopy
 Hackathon 3*, Dec 15–17 2026.
 
+**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md)
+
 The aim is an evidence-based correlative workflow for SE, 4-quadrant BSD, EDS and
 AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 

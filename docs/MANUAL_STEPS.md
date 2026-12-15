@@ -192,6 +192,13 @@ The challenge's real exports are not in this repository.
 ## 5. Submission (needs you)
 
 Everything else is ready; `docs/SUBMISSION.md` has the form answers to paste.
+- [ ] Switch on the public website (one click, needs repository admin): GitHub → MNCF →
+      Settings → Pages → Build and deployment → Source: **GitHub Actions**. Then Actions →
+      "Publish website" → Run workflow (or push any change under `site/`). The site appears at
+      https://priyanshumasai21.github.io/MNCF/ and the workbench at https://priyanshumasai21.github.io/MNCF/workbench/.
+- [ ] Put the website on the repository page: GitHub → MNCF → the gear next to **About** →
+      Website: https://priyanshumasai21.github.io/MNCF/ → Save (this session may not change
+      repository settings).
 - [ ] Record the voice-over for the ~2-minute video (script `docs/VIDEO_SCRIPT.md`, which
       matches the burned-in captions).
 - [ ] Turn on link sharing for the summary doc "MOBLANDS – Find It, Measure It – Summary
