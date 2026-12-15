@@ -196,7 +196,7 @@ footer a{color:#C9D3E3}
  </div>
  <div class="card" style="margin-top:18px">
   <h3>More test inputs, each with known answers</h3>
-  <p>Download a set, unzip it, and drop all its image files above. Each zip has a <code>truth.json</code> with the offsets the workbench should find, and a README saying what to expect. All synthetic.</p>
+  <p>Download a set, unzip it, and drop all its image files above. Each set has a <code>truth.json</code> with the offsets the workbench should find, and most have a README saying what to expect. All synthetic.</p>
   <div class="tscroll"><table class="tbl"><thead><tr><th>Set</th><th>What it tests</th><th>Files</th></tr></thead><tbody id="testSets"></tbody></table></div>
   <p class="cap">Make more, or turn your own picture into a channel set, with <code>python tools/make_test_inputs.py</code>; prompts for making test pictures are in <code>docs/TEST_INPUT_PROMPTS.md</code>.</p>
  </div>
@@ -487,6 +487,8 @@ const TEST_SETS = [
   ['zn_map_large_shift', 'Zn map (no inversion note) and a 6 µm AFM offset', 'TIFF'],
   ['mixed_formats_sizes', 'PNG, 16-bit and float TIFF, CSV; non-square SE; 300 px AFM', 'mixed'],
   ['no_quadrants', 'SE + one BSD + EDS + AFM, no quadrants, all .npy', '.npy'],
+  ['brass_512_correlative', 'Full-size brass: 512 px, 16-bit and float TIFF, 36 grains, 40 % Zn; AFM (+2.18, −1.31) µm, EDS (−0.75, +0.56) µm', 'TIFF'],
+  ['brass_512_correlative_truth', 'Answer key for the set above: grain labels, Zn mask and true height (for scoring; do not load)', 'TIFF'],
 ];
 // Served next to this page on GitHub Pages (and locally); the claude.ai copy cannot serve zips, so it links to GitHub.
 const localSets = /github\.io$|^localhost$|^127\.0\.0\.1$/.test(location.hostname);
