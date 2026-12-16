@@ -38,7 +38,7 @@ The rest matches the shifted set, as it should for the same sample:
 **Plan:**
 
 - Composition is the main source of uncertainty in 13 of the 16 regions, which range from 0.30 (R5) down to 0.16.
-- The schedule is 16 measurements in 39.3 of the 60 min: 14 point EDS spectra and AFM frames on R1 and R4. It is the same schedule as the shifted set's.
+- The schedule is 16 measurements in 39.3 of the 60 min: 14 point EDS spectra and AFM frames on R1 and R4. These are the same 16 measurements as the shifted set's, in a different order: here the point spectra come first and the R1 AFM frame 11th, where the shifted set books it first.
 
 The `ground_truth` field in `report.json` is empty because only the image files were loaded, not `truth.json`. The truth column above comes from the set's `truth.json`.
 
