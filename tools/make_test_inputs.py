@@ -81,7 +81,7 @@ SCENARIOS = [
     Scenario("zn_map_large_shift", "EDS is a Zn map (bright on the heavy phase) and the AFM is 6 µm off.",
              "EDS registers without the 'contrast inverted' note; AFM offset about (+5.2, -3.1) µm.",
              seed=21, eds_element="Zn", afm_shift_um=(5.2, -3.1), eds_shift_um=(1.0, 0.7)),
-    Scenario("mixed_formats_sizes", "Mixed formats and sizes: 8-bit PNG, 16-bit PNG and TIFF, float32 TIFF, CSV; non-square SE; 300 px AFM.",
+    Scenario("mixed_formats_sizes", "Mixed formats and sizes: 8-bit PNG, 16-bit TIFF, float32 TIFF, CSV; non-square SE; 300 px AFM.",
              "All files load; the non-square note appears; offsets still recovered.",
              seed=5, size=400, afm_size=300, se_shape=(400, 520),
              formats={"SE": "png8", "BSD_A": "tif16", "BSD_B": "tif16", "BSD_C": "tif16", "BSD_D": "tif16",
