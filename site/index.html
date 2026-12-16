@@ -419,8 +419,8 @@ const lim = [
   ['Weak polymer relief', 'The real PS/LDPE relief is only 13 nm, so BSD height reaches r = 0.26–0.51', 'Longer BSD dwell or a lower kV for the fine area'],
   ['One placement by vote', 'Polymer broad-area AFM: height references disagree by 0.73 µm; FIRE maps settle it 2–0 (confidence 0.4)', 'Landmark check with the instrument team'],
   ['SEM times unrecorded', 'The package times AFM and EDS but not SEM zooms, so those stay estimates', 'Log dwell times at acquisition'],
-  ['Twins on stand-ins', 'SPM and EDMORE SEM twin adapters are tested on stand-ins only', 'Run the full loop on the live twins'],
-  ['One phantom family for learning', 'Action values are learned on brass phantoms only', 'Extend the simulated instrument to polymer and wire']
+  ['SEM twin not live', 'The whole loop now runs on the live SPM twin; the EDMORE SEM adapter is tested on a fake API only', 'Run it against the EDMORE app'],
+  ['Polymer planning gap', 'Action values are now learned on brass, polymer and wire; on the polymer the learned planner scores 0.843, still worse than point EDS on every ROI (0.808; lower is better)', 'Teach the planner when a long point spectrum beats the survey']
 ];
 $('limtable').innerHTML = lim.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' class="k"'}>${esc(c)}</td>`).join('')}</tr>`).join('');
 
