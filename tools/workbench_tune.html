@@ -59,9 +59,9 @@ function run(set, P) {
   for (const role of ['AFM', 'EDS']) { const c = by(role)[0]; if (!c) continue;
     const src = role === 'AFM' ? C.planeLevel(c.grid) : c.grid, o = { blur: P[role + 'Blur'] ?? 1, whiten: P[role + 'Whiten'] ?? 0.5, refineHighpass: P[role + 'Hp'] ?? 6 };
     let pc;
-    if (role === 'AFM' && !height) { pc = C.phaseCorrelate(se || comp, src, N, o);
-      if (P.afmSlopeSE && se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.phaseCorrelate(se, m, N, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
-    else pc = C.phaseCorrelate(role === 'AFM' ? height : comp, src, N, o);
+    if (role === 'AFM' && !height) { pc = C.registerChannel(se || comp, src, o);
+      if (P.afmSlopeSE && se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.registerChannel(se, m, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
+    else pc = C.registerChannel(role === 'AFM' ? height : comp, src, o);
     if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
     reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src, pc.dx, pc.dy); }
   const trueHeight = truth.height || by('TRUE_HEIGHT')[0]?.grid || null, trueComp = truth.comp || by('TRUE_COMP')[0]?.grid || null;
