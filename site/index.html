@@ -225,6 +225,21 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
   </table>
  </div>
  <p class="note" style="margin-top:12px">BSD height vs AFM after the fix: brass r 0.69 (RMSE 25 nm on 34 nm relief); polymer r 0.51 (broad area) and 0.26 (fine area, only 13 nm relief). The challenge data is an internal review package, so its images are not reproduced here.</p>
+ <div class="card" style="margin-top:24px">
+  <h3>Height model tuned on held-out halves</h3>
+  <p class="note">Ridge, boosted trees, a small CNN and an ensemble learned the physics model's residual; each was scored on the half of the AFM area it never saw (4 folds), clean and under noise, AFM shift and binning. Only ridge held up: trees overfit and the CNN changed between training runs. Ridge on top of the default height model, held-out Pearson r / RMSE with AFM:</p>
+  <div class="scroll">
+   <table class="stack">
+    <thead><tr><th>Field</th><th>Default model</th><th>+ ridge</th><th>Used</th></tr></thead>
+    <tbody>
+     <tr><td>Polymer broad</td><td>0.688 / 29.17 nm</td><td><b>0.696 / 29.11 nm</b></td><td>+ ridge</td></tr>
+     <tr><td>Polymer fine</td><td>0.315 / 12.34 nm</td><td>0.314 / 12.07 nm</td><td>default</td></tr>
+     <tr><td>Brass</td><td>0.718 / 22.38 nm</td><td>0.707 / 22.23 nm</td><td>default</td></tr>
+    </tbody>
+   </table>
+  </div>
+  <p class="note" style="margin-top:10px">Ridge is kept only where both r and RMSE improve. Against the earlier gain + ln C model it was higher on polymer broad in all 7 stress tests (noise ×4: 0.580 → 0.614; AFM shifted 1 µm: 0.434 → 0.510).</p>
+ </div>
 </div></section>
 
 <section class="band alt" id="planner"><div class="wrap grid g2" style="align-items:start">
@@ -335,14 +350,14 @@ const stats = [
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
   ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['148', 'unit tests; 14 output checks per real sample']
+  ['184', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
 const steps = [
   ['Load', 'One data model', 'Images, spectra, HDF5 and the FusionScope package, in physical units, with the field hierarchy.'],
   ['Register', 'One µm grid', 'Phase correlation with upsampled-DFT sub-pixel peaks, a wide masked-NCC search, affine + thin-plate refinement, a confidence per channel.'],
-  ['Separate', 'Z vs shape', 'BSD photometric stereo calibrated on AFM with a composition-leak term; each pixel classed agree, Z-biased or AFM needed.'],
+  ['Separate', 'Z vs shape', 'BSD photometric stereo calibrated on AFM with a composition-leak term, plus a cross-validated ridge correction on broad polymer fields; each pixel classed agree, Z-biased or AFM needed.'],
   ['Plan', 'Next measurement', 'Uncertainty per ROI, expected gain minus measured instrument time.'],
   ['Explain', 'Grounded report', 'Claude + live Valency literature; deterministic offline fallback.']
 ];
