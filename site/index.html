@@ -240,6 +240,20 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
   </div>
   <p class="note" style="margin-top:10px">Ridge is kept only where both r and RMSE improve. Against the earlier gain + ln C model it was higher on polymer broad in all 7 stress tests (noise ×4: 0.580 → 0.614; AFM shifted 1 µm: 0.434 → 0.510).</p>
  </div>
+ <div class="card" style="margin-top:24px">
+  <h3>Workbench tuned for data it has not seen</h3>
+  <p class="note">Settings were chosen on 30 generated phantoms only, then checked on the 8 published test sets and on 16 "surprise" phantoms with conditions outside the tuning range (4× noise, 15 % contrast, unequal detector gains, AFM bow, speckled SE). Mean accuracy score against the truth:</p>
+  <div class="scroll">
+   <table class="stack">
+    <thead><tr><th>Held-out data</th><th>Before</th><th>After</th></tr></thead>
+    <tbody>
+     <tr><td>8 published sets</td><td>0.961 (worst 0.871)</td><td><b>0.983 (worst 0.967)</b></td></tr>
+     <tr><td>16 surprise phantoms</td><td>0.925 (69 of 78 checks)</td><td><b>0.948 (74 of 78 checks)</b></td></tr>
+    </tbody>
+   </table>
+  </div>
+  <p class="note" style="margin-top:10px">No-quadrant AFM placement 0.22 → 0.035 µm (AFM slope matched to SE), noisy-set EDS 0.15 → 0.022 µm (2 px pre-blur), polymer BSD height r 0.91 → 0.96 (slope smoothing). The phase check now reports precision, recall and F1.</p>
+ </div>
 </div></section>
 
 <section class="band alt" id="planner"><div class="wrap grid g2" style="align-items:start">
