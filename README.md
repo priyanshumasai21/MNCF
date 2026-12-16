@@ -3,7 +3,7 @@
 Submission for **Challenge 1.22** (Quantum Design USA), *Machine Learning for Microscopy
 Hackathon 3*, Dec 15–17 2026.
 
-**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md)
+**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md) · **Example output:** [the workbench run on the 512 px brass set](docs/examples/workbench_brass_512/) (report, region plan, figures and the full results bundle)
 
 The aim is an evidence-based correlative workflow for SE, 4-quadrant BSD, EDS and
 AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
@@ -309,6 +309,10 @@ Browser workbench (`site/workbench/core.js`), phantom seeds 1–6, pixel errors:
 | EDS offset error, mean / max | 0.54 / 1.37 px | 0.15 / 0.22 px |
 | SE on the 512 px brass TIFF set | weak peak, wrong 7.7 px shift | PSR 157, 0.05 px |
 | Confidence on unrelated image pairs | 0.02–0.06 | 0.01–0.03 |
+
+A full workbench run on the 512 px brass set, with every output file, is in
+[docs/examples/workbench_brass_512](docs/examples/workbench_brass_512/): AFM found at
+(2.181, −1.307) µm against a true (2.18, −1.31), EDS at (−0.740, 0.548) against (−0.75, 0.56).
 
 What changed in the workbench:
 
