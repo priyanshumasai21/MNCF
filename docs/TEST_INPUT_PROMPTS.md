@@ -85,7 +85,7 @@ Paste one of these into Claude Code (or another coding assistant) in this reposi
 | `noisy` | AFM still within ~0.05 µm; EDS about 0.15 µm off while its confidence stays near 1 (even noise does not lower the peak-to-sidelobe ratio), so check the EDS wipe view by eye |
 | `zn_map_large_shift` | AFM ≈ (+5.2, −3.1) µm; the Zn map registers with no "contrast inverted" note (a Cu map gets one) |
 | `mixed_formats_sizes` | every file loads (PNG, 16-bit and float TIFF, CSV); the non-square note appears; results as `brass_shifted` |
-| `no_quadrants` | no BSD height; AFM registered to SE with ~0.4 µm error and a "check by eye" note |
+| `no_quadrants` | no BSD height; AFM registered to SE with ~0.2 µm error, match r near 0 and a "check by eye" note (the confidence still reads high); no planner warning, because the AFM supplies the height |
 | `brass_512_correlative` | full-size set (512 px, 0.117 µm/px): AFM (+2.18, −1.31) µm and EDS (−0.75, +0.56) µm; the answer key is in `brass_512_correlative_truth.zip` |
 
 These are the results from a headless-browser run of the current workbench. Re-run them after changing it:
