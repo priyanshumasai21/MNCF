@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (148 tests), and the
+> Status: **all three steps are implemented and tested** (184 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 148 tests
+pytest                                       # 184 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -175,6 +175,15 @@ contrast and brass SE does not.
   `z_AFM ≈ g·z_unit + c·ln C + plane`, with the plane fitted jointly. The term is kept
   only if it lowers the 2-fold cross-validated RMSE by more than 5 %. The corrected
   height is `z_bsd_corrected_nm`, and its metrics are `z_leak_corrected(_cv)`.
+* **Learned residual (ridge), broad polymer fields only.** A ridge model of the residual
+  `z_AFM − z_default` (the default held-out method, `physics_lnC`) on multiscale features
+  (asymmetries, ln C, |∇ln C|, base height). Its penalty and a shrink factor in [0, 1] are
+  chosen on a validation strip, and it is kept only if it beats the default map in mean
+  held-out RMSE and r over 4 balanced halves of the AFM footprint (`footprint_folds`). Output:
+  `z_bsd_ridge_nm`, metrics `ridge`. The pipeline enables it for `ps_ldpe/broad_area`
+  (`RIDGE_CORRECTION_FIELDS`). Ridge, boosted trees, a small CNN and an ensemble were
+  tuned on the real package; only ridge held up (see
+  [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md)).
 * Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver
   (Simchony, Chellappa & Shao 1990; compared in Quéau, Durou & Aujol 2018).
 * Metrics against AFM: plane-levelled RMSE, MAE, bias, RMSE/AFM rms, Pearson r, SSIM.
@@ -423,6 +432,24 @@ map to a point spectrum, because a 67.5-min map cannot pay for itself against a
 25-s point measurement. On polymer, 3 ROIs move from FIRE to AFM. The wire
 package records no timings, so it keeps the catalogue values. Each report lists the
 times it used and where they came from.
+
+**Height model tuning on held-out halves.** Ridge, gradient-boosted trees, a small
+CNN and a ridge+CNN ensemble were trained on the residual of the physics model and
+scored on the other half of the AFM footprint (4 folds), clean and under noise ×2/×4,
+AFM shifts of 0.25/0.5/1 µm and 2×/4× binning. Only ridge held up: trees overfit
+(training r 0.78, held-out 0.67 on polymer broad) and the CNN changed between training
+runs. On top of the current default height method (`physics_lnC`), 4-fold held-out:
+
+| Field | Default r / RMSE (nm) | + ridge r / RMSE (nm) | Used |
+|---|---|---|---|
+| Polymer broad | 0.688 / 29.17 | **0.696 / 29.11** | default + ridge |
+| Polymer fine | 0.315 / 12.34 | 0.314 / 12.07 | default |
+| Brass | 0.718 / 22.38 | 0.707 / 22.23 | default |
+
+Ridge is kept only where both r and RMSE improve. On the weakest fine-field fold even a
+model fitted on that half itself reaches only r 0.04: the limit there is the data, not
+the model. Full tables, including the stress tests (run against the earlier gain + ln C
+model): [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
 
 **Live literature.** With the Valency Direct API (below), the reports cite
 PubMed/arXiv papers found by `semantic_search_papers`. Example: Neggers et al.,

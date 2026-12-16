@@ -269,6 +269,13 @@ def main(argv=None) -> int:
             if v and "z_leak" in bm.metrics:
                 print(f"        BSD vs AFM [{fid}] after Z-leak correction (cross-validated): "
                       f"RMSE {v['rmse_nm']:.2f} nm, r {v['pearson_r']:.3f}")
+            rg = bm.metrics.get("ridge")
+            if rg:
+                c = rg["cv_4fold"]
+                print(f"        BSD vs AFM [{fid}] ridge residual "
+                      f"{'kept' if rg['kept'] else 'not kept'} (4-fold held-out): r "
+                      f"{c['base_r']:.3f} -> {c['ridge_r']:.3f}, RMSE {c['base_rmse_nm']:.2f} -> "
+                      f"{c['ridge_rmse_nm']:.2f} nm")
     summary["passed"] = all_ok and bool(samples)
     (out / "benchmark_summary.json").write_text(json.dumps(jsonable(summary), indent=2))
     print(f"[{'PASS' if summary['passed'] else 'FAIL'}] summary -> {out / 'benchmark_summary.json'}")
