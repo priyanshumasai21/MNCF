@@ -244,3 +244,85 @@ def test_heldout_benchmark_all_methods_on_phantom():
     # the composition term removes the leak the plain gain fit cannot
     assert res["linear"]["rmse_nm"] < res["fc"]["rmse_nm"]
     assert full is not None and np.isfinite(full).all()
+
+
+# -----------------------------------------------------------------------------
+# learned ridge residual correction
+# -----------------------------------------------------------------------------
+
+def _smooth_fields(n_feat=6, n=96, seed=3):
+    from scipy import ndimage
+    rng = np.random.default_rng(seed)
+    F = np.stack([ndimage.gaussian_filter(rng.standard_normal((n, n)), 3) for _ in range(n_feat)])
+    return (F - F.mean((1, 2), keepdims=True)) / F.std((1, 2), keepdims=True), rng
+
+
+def _halves(n):
+    fit = np.zeros((n, n), bool)
+    fit[:, : 3 * n // 4] = True
+    return fit, ~fit
+
+
+def test_fit_ridge_residual_learns_a_planted_term():
+    from src.bsd_geometry import _apply_ridge, fit_ridge_residual
+
+    F, rng = _smooth_fields()
+    planted = 4.0 * F[2] - 2.0 * F[4]
+    base = np.zeros(F.shape[1:])
+    z = base + planted + 0.1 * rng.standard_normal(base.shape)
+    fit, val = _halves(base.shape[0])
+    mdl = fit_ridge_residual(F, z - base, base, z, fit, val)
+    corr = _apply_ridge(F, mdl)
+    assert mdl["shrink"] >= 0.8
+    assert np.corrcoef(corr[val], planted[val])[0, 1] > 0.95
+
+
+def test_fit_ridge_residual_never_hurts_validation():
+    """The shrink factor includes 0, so the correction can only lower validation RMSE."""
+    from scipy import ndimage
+
+    from src.bsd_geometry import _apply_ridge, _level_rmse, fit_ridge_residual
+
+    F, rng = _smooth_fields(seed=4)
+    base = ndimage.gaussian_filter(rng.standard_normal(F.shape[1:]), 4) * 10
+    z = base + ndimage.gaussian_filter(rng.standard_normal(F.shape[1:]), 2) * 5  # unexplained
+    fit, val = _halves(base.shape[0])
+    mdl = fit_ridge_residual(F, z - base, base, z, fit, val)
+    after = _level_rmse(base + _apply_ridge(F, mdl), z, val)
+    assert after <= _level_rmse(base, z, val) + 1e-9
+
+
+def test_ridge_correction_is_cross_validated_and_off_by_default(results):
+    st = results["ps_ldpe"].stacks["field_30um"]
+    assert "ridge" not in run_bsd_benchmark(st).metrics
+    bm = run_bsd_benchmark(st, ridge_correction=True)
+    r = bm.metrics["ridge"]
+    cv = r["cv_4fold"]
+    assert r["base_method"] == "physics_lnC"
+    assert len(r["folds"]) == 4 and all(0 <= f["shrink"] <= 1 for f in r["folds"])
+    if r["kept"]:
+        assert cv["ridge_rmse_nm"] < cv["base_rmse_nm"] and cv["ridge_r"] >= cv["base_r"]
+        assert bm.z_bsd_ridge_nm is not None
+        assert bm.metrics["ridge_corrected"]["pearson_r"] > 0.9
+    else:
+        assert bm.z_bsd_ridge_nm is None
+
+
+def test_ridge_correction_enabled_only_for_broad_polymer():
+    from src.pipeline import use_ridge_correction
+
+    assert use_ridge_correction("ps_ldpe", "broad_area")
+    assert not use_ridge_correction("ps_ldpe", "fine_area")
+    assert not use_ridge_correction("brass", "correlated")
+
+
+def test_footprint_folds_split_the_afm_footprint_not_the_image():
+    from src.bsd_geometry import footprint_folds
+
+    mask = np.zeros((100, 100), bool)
+    mask[10:50, 60:100] = True  # AFM in one corner of the SEM field
+    folds = footprint_folds(mask)
+    assert len(folds) == 4
+    for _, train, test, _ in folds:
+        assert not (train & test).any() and ((train | test) == mask).all()
+        assert 0.4 < train.sum() / mask.sum() < 0.6
