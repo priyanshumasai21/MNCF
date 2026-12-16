@@ -468,6 +468,11 @@ if (location.hostname.endsWith('github.io')) {
   document.querySelectorAll('a[href^="https://claude.ai/artifact/Mt9A1KbhcLyFAbCYkT8wnS"]').forEach(a => { a.href = 'workbench/'; a.removeAttribute('target'); const sm = a.querySelector('small'); if (sm) sm.textContent = 'priyanshumasai21.github.io/MNCF/workbench/'; });
   document.querySelectorAll('a[href="https://priyanshumasai21.github.io/MNCF/"]').forEach(a => a.closest('.lnk, a')?.remove());
 }
+// Narrow screens stack table rows; label each cell with its column header (CSS reads data-l).
+document.querySelectorAll('table.stack').forEach(t => {
+  const heads = [...t.querySelectorAll('thead th')].map(th => th.textContent.trim());
+  t.querySelectorAll('tbody tr').forEach(tr => [...tr.cells].forEach((td, i) => { if (heads[i] && !td.hasAttribute('data-l')) td.setAttribute('data-l', heads[i]); }));
+});
 </script>
 </body>
 </html>
