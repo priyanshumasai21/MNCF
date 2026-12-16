@@ -1,10 +1,10 @@
 order,region,measurement,minutes,cumulative_min
-1,R2,AFM frame,16.7,16.7
-2,R7,Point EDS spectrum,0.42,17.12
-3,R14,Point EDS spectrum,0.42,17.54
-4,R5,AFM frame,16.7,34.24
-5,R11,AFM frame,16.7,50.94
-6,R15,Point EDS spectrum,0.42,51.36
+1,R7,Point EDS spectrum,0.42,0.42
+2,R5,AFM frame,16.7,17.12
+3,R2,AFM frame,16.7,33.82
+4,R14,Point EDS spectrum,0.42,34.24
+5,R15,Point EDS spectrum,0.42,34.66
+6,R11,AFM frame,16.7,51.36
 7,R16,Point EDS spectrum,0.42,51.78
 8,R1,Point EDS spectrum,0.42,52.2
 9,R6,Point EDS spectrum,0.42,52.62
