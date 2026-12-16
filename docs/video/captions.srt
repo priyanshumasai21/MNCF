@@ -88,15 +88,15 @@ Claude writes the explanation and cites only literature retrieved through Valenc
 
 23
 00:01:52,000 --> 00:01:58,000
-On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 143 tests pass.
+On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 148 tests pass.
 
 24
 00:01:58,000 --> 00:02:01,500
-Next: run the full loop on a live SPM twin and add the INL Virtual SEM.
+Next: an INL Virtual SEM adapter, and closing the gap on the polymer.
 
 25
 00:02:01,500 --> 00:02:05,000
-Then learn action values on more than one phantom family.
+Then run the closed loop on the real FusionScope.
 
 26
 00:02:05,000 --> 00:02:08,000
