@@ -20,7 +20,7 @@ This run used the workbench as tuned on 17 December 2026 (smoother EDS and AFM r
 
 ## Results against the known answer
 
-Every file loaded, and every channel was resampled to 256 × 256. When the files are dropped in one by one, the page shows the note "1 channel(s) are not square; they are stretched onto a square grid". When the set is opened as a zip, as here, the status line shows "opened mixed_formats_sizes.zip" instead.
+Every file loaded, and every channel was resampled to 256 × 256. The status line shows "opened mixed_formats_sizes.zip · ground truth from truth.json", and under the Run analysis button the page shows the note "1 channel(s) are not square; they are stretched onto a square grid" (the 520 × 400 SE image). The note appears whether the set is opened as a zip, as here, or the files are dropped in one by one.
 
 | | Found | Truth (`truth.json`) | Confidence |
 |---|---|---|---|
@@ -31,7 +31,7 @@ Every file loaded, and every channel was resampled to 256 × 256. When the files
 The set's README makes three predictions, and all three held:
 
 - every file loads
-- the non-square note appears (when the files are dropped individually)
+- the non-square note appears
 - the offsets are still recovered
 
 **BSD-derived height vs AFM:**
