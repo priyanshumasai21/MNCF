@@ -483,7 +483,7 @@ const TEST_SETS = [
   ['brass_shifted', 'Brass, every channel, AFM and EDS off by 2.5 and 0.9 µm', 'TIFF'],
   ['brass_aligned', 'Control: no offsets, everything should read (0, 0)', 'TIFF'],
   ['polymer_low_contrast', 'Phases almost the same brightness, 6 nm relief: weak EDS peak', 'TIFF'],
-  ['noisy', 'Five times the noise: watch the confidences drop', 'TIFF'],
+  ['noisy', 'Five times the noise: EDS drifts ~0.15 µm while its confidence stays high, so check it by eye', 'TIFF'],
   ['zn_map_large_shift', 'Zn map (no inversion note) and a 6 µm AFM offset', 'TIFF'],
   ['mixed_formats_sizes', 'PNG, 16-bit and float TIFF, CSV; non-square SE; 300 px AFM', 'mixed'],
   ['no_quadrants', 'SE + one BSD + EDS + AFM, no quadrants, all .npy', '.npy'],
