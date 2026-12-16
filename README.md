@@ -3,7 +3,7 @@
 Submission for **Challenge 1.22** (Quantum Design USA), *Machine Learning for Microscopy
 Hackathon 3*, Dec 15–17 2026.
 
-**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md) · **Example output:** [the workbench run on the 512 px brass set](docs/examples/workbench_brass_512/) (report, region plan, figures and the full results bundle)
+**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md) · **Example outputs:** workbench runs on [the 512 px brass set](docs/examples/workbench_brass_512/) and [the low-contrast polymer set](docs/examples/workbench_polymer_low_contrast/) (report, region plan, figures and the full results bundle for each)
 
 The aim is an evidence-based correlative workflow for SE, 4-quadrant BSD, EDS and
 AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
@@ -313,6 +313,10 @@ Browser workbench (`site/workbench/core.js`), phantom seeds 1–6, pixel errors:
 A full workbench run on the 512 px brass set, with every output file, is in
 [docs/examples/workbench_brass_512](docs/examples/workbench_brass_512/): AFM found at
 (2.181, −1.307) µm against a true (2.18, −1.31), EDS at (−0.740, 0.548) against (−0.75, 0.56).
+The same run on the low-contrast polymer set is in
+[docs/examples/workbench_polymer_low_contrast](docs/examples/workbench_polymer_low_contrast/): AFM found at
+(1.403, 0.899) µm against a true (1.4, 0.9), EDS at (0.422, −0.374) against (0.4, −0.3); BSD height
+agrees with AFM at r 0.89 (0.99 on brass) because the relief is small.
 
 What changed in the workbench:
 
