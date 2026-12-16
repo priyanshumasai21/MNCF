@@ -135,6 +135,17 @@ label.f{display:grid;gap:4px;font-size:14px;color:var(--muted);font-weight:500}
 .answer{white-space:pre-wrap;background:var(--panel2);border-radius:12px;padding:16px;font-size:15px;color:var(--ink);min-height:60px}
 .answer:empty{display:none}
 
+/* accuracy vs ground truth */
+.acc{margin-top:22px;border:2px solid var(--line);border-radius:16px;padding:20px;background:var(--panel)}
+.acc.has{border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
+.acc .head{display:flex;flex-wrap:wrap;gap:12px;align-items:stretch;margin:10px 0 16px}
+.acc .big{flex:1 1 180px;border-radius:12px;padding:14px 16px;background:var(--panel2)}
+.acc .big b{display:block;font-family:'Space Grotesk',sans-serif;font-size:34px;line-height:1.05}
+.acc .big span{font-size:13.5px;color:var(--muted)}
+.acc .big.good b{color:var(--good)}.acc .big.warn b{color:var(--warn)}.acc .big.bad b{color:var(--bad)}
+.acc details{margin-top:12px}.acc summary{cursor:pointer;font-weight:600}
+.acc details li{color:var(--body);font-size:14.5px;margin:4px 0}
+
 /* links */
 .links-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
 .lnk{display:block;text-decoration:none;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
@@ -179,9 +190,10 @@ footer a{color:#C9D3E3}
  <p>Use your own files, or start with the synthetic brass sample (its true offsets are known, so you can see how close the workbench gets). Each file is one 2-D channel. The role is guessed from the file name; change it if it is wrong.</p>
  <div class="grid g2" style="margin-top:16px">
   <label class="drop" id="drop" tabindex="0">
-   <input type="file" id="file" multiple accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,.npy,.csv,.txt">
+   <input type="file" id="file" multiple accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,.npy,.csv,.txt,.zip,.json">
    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
    <b>Drop files here, or click to choose</b>
+   <span class="muted" style="display:block">A whole test-set <code>.zip</code> works too. Add a <code>truth.json</code> (and optional <code>truth_height</code> / <code>truth_composition</code> maps) to have the results scored against the correct answer.</span>
    <span class="muted">Uncompressed TIFF (8/16/32-bit), NumPy .npy (2-D) or CSV matrices keep full precision. PNG/JPG are read as 8-bit: fine for SE, too coarse for BSD quadrants.</span>
   </label>
   <div class="card">
@@ -196,7 +208,7 @@ footer a{color:#C9D3E3}
  </div>
  <div class="card" style="margin-top:18px">
   <h3>More test inputs, each with known answers</h3>
-  <p>Download a set, unzip it, and drop all its image files above. Each zip has a <code>truth.json</code> with the offsets the workbench should find, and a README saying what to expect. All synthetic.</p>
+  <p>Drop a set's zip straight into the box above (or press <b>Load</b> where shown). Each zip has a <code>truth.json</code> with the correct offsets plus the true height and phase maps, so the workbench scores its own results against them. All synthetic.</p>
   <div class="tscroll"><table class="tbl"><thead><tr><th>Set</th><th>What it tests</th><th>Files</th></tr></thead><tbody id="testSets"></tbody></table></div>
   <p class="cap">Make more, or turn your own picture into a channel set, with <code>python tools/make_test_inputs.py</code>; prompts for making test pictures are in <code>docs/TEST_INPUT_PROMPTS.md</code>.</p>
  </div>
@@ -223,6 +235,10 @@ footer a{color:#C9D3E3}
  <div class="kicker">Step 2</div>
  <h2>Results</h2>
  <div class="tiles" id="tiles"></div>
+ <section class="acc" id="acc" aria-labelledby="accH">
+  <h3 id="accH" style="margin:0">Accuracy against the correct answer</h3>
+  <div id="accBody"></div>
+ </section>
  <h3 style="margin-top:28px">Registration: where each channel really sits</h3>
  <p>Windowed phase correlation against the reference layer. Offsets are how far each channel must move to line up. Confidence comes from how far the correlation peak stands above the next one.</p>
  <div class="tscroll"><table class="tbl"><thead><tr><th>Channel</th><th>Registered to</th><th>Offset (px)</th><th>Offset (µm)</th><th>Confidence</th><th>Match r</th><th>Note</th></tr></thead><tbody id="regBody"></tbody></table></div>
@@ -342,7 +358,8 @@ import * as C from './core.js';
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
-const ROLES = ['SE', 'BSD', 'BSD_A', 'BSD_B', 'BSD_C', 'BSD_D', 'EDS', 'AFM', 'other', 'ignore'];
+const ROLES = ['SE', 'BSD', 'BSD_A', 'BSD_B', 'BSD_C', 'BSD_D', 'EDS', 'AFM', 'TRUE_HEIGHT', 'TRUE_COMP', 'other', 'ignore'];
+const isTruthRole = r => r === 'TRUE_HEIGHT' || r === 'TRUE_COMP';
 let channels = [];   // {id, name, w, h, raw: Float32Array (w*h), grid: Float32Array (N*N), role, note}
 let result = null, planRes = null, selRoi = null, truth = null;
 let nextId = 1;
@@ -410,8 +427,21 @@ function addChannel(name, data, w, h, note = '', role) {
   channels.push({ id: nextId++, name, w, h, raw: data, grid: C.resample(data, w, h), role: role || C.guessRole(name), note, st });
 }
 async function handleFiles(list) {
-  const msgs = [];
-  for (const f of list) {
+  const msgs = [], items = [], info = [];
+  for (const f of list) {   // expand zips first
+    if (/\.zip$/i.test(f.name)) {
+      try { for (const e of await C.unzip(await f.arrayBuffer())) items.push(new File([e.data], e.name.split('/').pop())); info.push(`opened ${f.name}`); }
+      catch (e) { msgs.push(`${f.name}: ${e.message}`); }
+    } else items.push(f);
+  }
+  for (const f of items) {
+    const ext = f.name.toLowerCase().split('.').pop();
+    if (ext === 'json') {
+      try { setTruth(C.normalizeTruth(JSON.parse(await f.text())), f.name); info.push(`ground truth from ${f.name}`); }
+      catch (e) { msgs.push(`${f.name}: ${e.message}`); }
+      continue;
+    }
+    if (/^readme/i.test(f.name) || ext === 'md' || f.name.startsWith('.')) continue;
     try {
       if (f.size > 400e6) throw new Error('larger than 400 MB');
       const r = await readFile(f);
@@ -419,9 +449,13 @@ async function handleFiles(list) {
       addChannel(f.name, r.data, r.w, r.h, r.note || ''); channels.at(-1).eightBit = !!r.eightBit;
     } catch (e) { msgs.push(`${f.name}: ${e.message}`); }
   }
-  truth = channels.some(c => c.fromSample) ? truth : null;
   renderChannels();
-  setMsg('loadMsg', msgs.length ? 'Could not read: ' + msgs.join(' · ') : '', msgs.length > 0);
+  setMsg('loadMsg', msgs.length ? 'Could not read: ' + msgs.join(' · ') : (info.length ? info.join(' · ') + '.' : ''), msgs.length > 0);
+}
+// truth: {afmUm, edsUm, fieldUm, height?, comp?, source}; maps can also come from TRUE_HEIGHT / TRUE_COMP channels
+function setTruth(t, source) {
+  truth = { ...t, source };
+  if (t.fieldUm) $('fieldUm').value = t.fieldUm;
 }
 function setMsg(id, text, err) { const el = $(id); el.textContent = text; el.classList.toggle('err', !!err); }
 
@@ -464,7 +498,8 @@ $('loadSample').onclick = () => {
   const p = C.phantom(7);
   channels = [];
   for (const [k, v] of Object.entries(p.channels)) { addChannel(k + '.npy', v, N, N, 'synthetic', C.guessRole(k)); channels.at(-1).fromSample = true; }
-  truth = p.truth; $('fieldUm').value = p.fieldUm;
+  setTruth({ afmUm: p.truth.afmShift.map(v => v * p.fieldUm / N), edsUm: p.truth.edsShift.map(v => v * p.fieldUm / N), fieldUm: p.fieldUm,
+    height: p.truth.height, comp: p.truth.comp }, 'built-in sample');
   renderChannels();
   setMsg('loadMsg', 'Sample loaded: 7 channels. Press "Run analysis".');
   $('run').focus();
@@ -472,8 +507,10 @@ $('loadSample').onclick = () => {
 $('getSample').onclick = async () => {
   const p = C.phantom(7);
   const files = Object.entries(p.channels).map(([k, v]) => ({ name: `sample_brass/${k}.npy`, data: C.encodeNpy(v, N, N) }));
-  files.push({ name: 'sample_brass/truth.json', data: JSON.stringify({ field_um: p.fieldUm, pixel_um: p.fieldUm / N, afm_shift_px: p.truth.afmShift, eds_shift_px: p.truth.edsShift, note: 'Synthetic Cu-Zn brass phantom. Shifts are what the workbench should recover (moving channel -> reference).' }, null, 2) });
-  files.push({ name: 'sample_brass/README.txt', data: 'Synthetic brass phantom from the Find It, Measure It workbench.\nLoad all .npy files into the workbench; roles are guessed from the names.\n' });
+  files.push({ name: 'sample_brass/truth.json', data: JSON.stringify({ field_um: p.fieldUm, pixel_um: p.fieldUm / N, afm_shift_px: p.truth.afmShift, eds_shift_px: p.truth.edsShift, afm_shift_um: p.truth.afmShift.map(v => v * p.fieldUm / N), eds_shift_um: p.truth.edsShift.map(v => v * p.fieldUm / N), note: 'Synthetic Cu-Zn brass phantom. Shifts are what the workbench should recover (moving channel -> reference).' }, null, 2) });
+  files.push({ name: 'sample_brass/truth_height.npy', data: C.encodeNpy(p.truth.height, N, N) });
+  files.push({ name: 'sample_brass/truth_composition.npy', data: C.encodeNpy(p.truth.comp, N, N) });
+  files.push({ name: 'sample_brass/README.txt', data: 'Synthetic brass phantom from the Find It, Measure It workbench.\nDrop this zip into the workbench: it loads the channels, reads truth.json and the truth maps, and scores the results.\n' });
   await save('sample_brass.zip', C.zip(files), 'loadMsg');
 };
 $('clearAll').onclick = () => { channels = []; result = null; truth = null; renderChannels(); for (const id of ['results', 'plan', 'export', 'ask']) $(id).hidden = true; };
@@ -495,7 +532,18 @@ for (const [k, d, f] of TEST_SETS) {
   const tr = $('testSets').insertRow();
   const a = document.createElement('a'); a.href = SETS_URL + k + '.zip'; a.textContent = k + '.zip';
   if (localSets) a.setAttribute('download', ''); else { a.target = '_blank'; a.rel = 'noopener'; }
-  tr.insertCell().appendChild(a); tr.insertCell().textContent = d; tr.insertCell().textContent = f;
+  const c0 = tr.insertCell(); c0.appendChild(a);
+  if (localSets) {
+    const b = document.createElement('button'); b.className = 'sm'; b.textContent = 'Load'; b.style.marginLeft = '8px'; b.setAttribute('aria-label', 'Load ' + k);
+    b.onclick = async () => {
+      b.disabled = true;
+      try { const r = await fetch(a.href); if (!r.ok) throw new Error('HTTP ' + r.status); channels = []; truth = null; await handleFiles([new File([await r.blob()], k + '.zip')]); $('run').focus(); }
+      catch (e) { setMsg('loadMsg', `Could not load ${k}: ${e.message}`, true); }
+      b.disabled = false;
+    };
+    c0.appendChild(b);
+  }
+  tr.insertCell().textContent = d; tr.insertCell().textContent = f;
 }
 
 /* ---------- analysis ---------- */
@@ -509,7 +557,7 @@ $('run').onclick = async () => {
 
 function analyse() {
   const t0 = performance.now();
-  const use = channels.filter(c => c.role !== 'ignore');
+  const use = channels.filter(c => c.role !== 'ignore' && !isTruthRole(c.role));
   const by = r => use.filter(c => c.role === r);
   const q = ['A', 'B', 'C', 'D'].map(k => by('BSD_' + k)[0]);
   const fieldUm = Math.max(1e-6, +$('fieldUm').value || 60), px = fieldUm / N;
@@ -552,8 +600,16 @@ function analyse() {
   }
   const planHeight = height || (afmC ? aligned[afmC.name] : C.blur(comp, 2));
   if (!height && !afmC) notes.push('No height source (BSD quadrants or AFM): the planner uses a smoothed composition image for slope, so treat topography scores as rough.');
+  // accuracy against the correct answer, when any ground truth is loaded
+  const trueHeight = truth?.height || channels.find(c => c.role === 'TRUE_HEIGHT')?.grid || null;
+  const trueComp = truth?.comp || channels.find(c => c.role === 'TRUE_COMP')?.grid || null;
+  const acc = (truth || trueHeight || trueComp) ? C.compareTruth({
+    px, truth: truth || {},
+    afm: afmReg ? [afmReg.dx * px, afmReg.dy * px] : null, eds: edsReg ? [edsReg.dx * px, edsReg.dy * px] : null,
+    bsdHeight: height, afmAligned: afmC ? aligned[afmC.name] : null, afmMask: afmReg ? C.interiorMask(afmReg.dx, afmReg.dy) : null,
+    comp: q.every(Boolean) || by('BSD')[0] ? comp : null, trueHeight, trueComp }) : null;
   Object.assign(result, { comp, compSrc, height, hfit, cls, reg, aligned, afmReg, edsReg, fieldUm, px, notes, planHeight, refName, afmName: afmC?.name, edsName: edsC?.name,
-    ms: Math.round(performance.now() - t0) });
+    acc, truthSource: truth?.source || (trueHeight || trueComp ? 'truth maps' : null), ms: Math.round(performance.now() - t0) });
   renderResults();
   runPlan();
   ['results', 'plan', 'export', 'ask'].forEach(id => $(id).hidden = false);
@@ -564,11 +620,12 @@ function analyse() {
 function renderResults() {
   const R = result;
   const tiles = [
-    [channels.filter(c => c.role !== 'ignore').length, 'channels on one grid'],
+    [channels.filter(c => c.role !== 'ignore' && !isTruthRole(c.role)).length, 'channels on one grid'],
     [fmt(R.px, 3) + ' µm', 'per pixel on the 256 × 256 grid'],
   ];
   if (R.afmReg) tiles.push([`${fmt(Math.hypot(R.afmReg.dx, R.afmReg.dy) * R.px, 2)} µm`, 'AFM misplacement found']);
   if (R.hfit) tiles.push([fmt(R.hfit.r, 2), 'BSD height vs AFM (Pearson r)'], [fmt(R.hfit.rmse, 2), 'height RMSE, AFM units'], [`${fmt(R.cls.frac[0] * 100, 0)}%`, 'pixels where BSD and AFM agree']);
+  if (R.acc) tiles.unshift([`${R.acc.passed} of ${R.acc.total}`, 'checks correct against the truth'], [fmt(R.acc.accuracy, 3), 'accuracy score (1 = exact)']);
   const tw = $('tiles'); tw.replaceChildren();
   for (const [b, s] of tiles) { const d = document.createElement('div'); d.className = 'tile'; const bb = document.createElement('b'); bb.textContent = b; const ss = document.createElement('span'); ss.textContent = s; d.append(bb, ss); tw.appendChild(d); }
 
@@ -590,15 +647,8 @@ function renderResults() {
     cell(p);
     body.appendChild(tr);
   }
-  let tm = '';
-  if (truth) {
-    const parts = [];
-    const a = R.reg.find(r => r.role === 'AFM'), e = R.reg.find(r => r.role === 'EDS');
-    if (a) parts.push(`AFM found (${fmt(a.dx)}, ${fmt(a.dy)}) px, true (${truth.afmShift.join(', ')}): error ${fmt(Math.hypot(a.dx - truth.afmShift[0], a.dy - truth.afmShift[1]))} px`);
-    if (e) parts.push(`EDS found (${fmt(e.dx)}, ${fmt(e.dy)}) px, true (${truth.edsShift.join(', ')}): error ${fmt(Math.hypot(e.dx - truth.edsShift[0], e.dy - truth.edsShift[1]))} px`);
-    tm = 'Sample ground truth. ' + parts.join(' · ');
-  }
-  setMsg('truthMsg', [tm, ...R.notes].filter(Boolean).join('  '));
+  renderAccuracy();
+  setMsg('truthMsg', R.notes.join('  '));
 
   // maps
   const maps = $('maps'); maps.replaceChildren();
@@ -621,7 +671,7 @@ function renderResults() {
     [['agree', 0], ['Z-biased', 1], ['AFM needed', 2]].forEach(([t, k]) => { const s = document.createElement('span'); const i = document.createElement('i'); i.style.background = `rgb(${CLS_COL[k]})`; s.append(i, t + ' ' + fmt(R.cls.frac[k] * 100, 0) + '%'); lg.appendChild(s); });
     push('Per-pixel verdict', 'where BSD height can be trusted', cv => paintClasses(cv, R.cls.cls, R.comp), lg);
   }
-  for (const c of channels.filter(c => !['ignore'].includes(c.role) && !c.role.startsWith('BSD_') && c.name !== R.afmName && c.name !== R.edsName && c.grid !== R.comp))
+  for (const c of channels.filter(c => !['ignore'].includes(c.role) && !isTruthRole(c.role) && !c.role.startsWith('BSD_') && c.name !== R.afmName && c.name !== R.edsName && c.grid !== R.comp))
     push(c.name, c.role + ', registered', cv => paint(cv, R.aligned[c.name] || c.grid, N, N, 'gray'));
 
   // height card
@@ -643,6 +693,58 @@ function renderResults() {
   for (const r of R.reg.filter(r => r.confidence != null)) { const o = document.createElement('option'); o.value = r.name; o.textContent = r.name; sel.appendChild(o); }
   $('swipe').closest('.card').hidden = sel.options.length === 0;
   drawSwipe();
+}
+function renderAccuracy() {
+  const A = result.acc, box = $('accBody'), card = $('acc');
+  box.replaceChildren(); card.classList.toggle('has', !!A);
+  const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+  if (!A) {
+    box.appendChild(el('p', 'No correct answer is loaded, so these results cannot be scored. Drop a truth.json (and optionally truth_height / truth_composition maps) with your files, drop a whole test-set zip, or load the sample.'));
+    return;
+  }
+  const pct = A.correctness == null ? null : A.correctness * 100;
+  const grade = v => v >= 0.9 ? 'good' : v >= 0.6 ? 'warn' : 'bad';
+  const head = el('div', null, 'head');
+  const big = (b, s, g) => { const d = el('div', null, 'big ' + (g || '')); d.append(el('b', b), el('span', s)); head.appendChild(d); };
+  big(`${A.passed} / ${A.total}`, `checks correct (${fmt(pct, 0)}%)`, grade(A.correctness ?? 0));
+  big(fmt(A.accuracy, 3), 'accuracy score, 0 to 1 (1 = matches the truth exactly)', grade(A.accuracy ?? 0));
+  const regs = A.checks.filter(c => c.kind === 'registration' && !c.missing);
+  if (regs.length) big(`${fmt(Math.max(...regs.map(c => c.error)), 3)} µm`, `largest offset error (tolerance ${fmt(A.toleranceUm, 3)} µm = 1 pixel)`, regs.every(c => c.pass) ? 'good' : 'bad');
+  box.appendChild(el('p', `Compared with the correct answer from ${result.truthSource}.`, 'cap'));
+  box.appendChild(head);
+  const wrap = el('div', null, 'tscroll'), t = el('table', null, 'tbl');
+  const hr = t.createTHead().insertRow();
+  ['Check', 'Found', 'Correct', 'Error', 'Factor (found ÷ correct)', 'Pass if', 'Score', 'Result'].forEach(h => { const th = document.createElement('th'); th.textContent = h; hr.appendChild(th); });
+  const tb = t.createTBody();
+  const v2 = v => `(${fmt(v[0], 2)}, ${fmt(v[1], 2)}) µm`;
+  for (const c of A.checks) {
+    const tr = tb.insertRow(), cell = (txt, cls) => { const td = tr.insertCell(); if (txt instanceof Node) td.appendChild(txt); else td.textContent = txt; if (cls) td.className = cls; };
+    cell(c.name);
+    if (c.missing) { cell('—'); cell(v2(c.truth || [0, 0])); cell(c.note); cell('—'); cell('—'); cell('—'); }
+    else if (c.kind === 'registration') {
+      cell(v2(c.found), 'n'); cell(v2(c.truth), 'n'); cell(`${fmt(c.error, 3)} µm (${fmt(c.errorPx, 2)} px)`, 'n');
+      cell(c.factor == null ? '— (no offset)' : fmt(c.factor, 3), 'n'); cell(`error ≤ ${fmt(c.tolerance, 3)} µm`);
+    } else if (c.kind === 'height') {
+      cell(`r = ${fmt(c.found, 3)}`, 'n'); cell('true surface', ''); cell(`RMSE ${fmt(c.error, 2)} nm (${fmt(c.relError * 100, 1)}% of ${fmt(c.relief, 1)} nm)`, 'n');
+      cell('—'); cell('r ≥ 0.90');
+    } else {
+      cell(`${fmt(c.found * 100, 1)}% of pixels`, 'n'); cell('true phase map'); cell(`${fmt((1 - c.found) * 100, 1)}% wrong · IoU ${fmt(c.iou, 3)}`, 'n');
+      cell('—'); cell('≥ 90% right');
+    }
+    if (!c.missing) {
+      const m = el('div', null, 'meter'), i = el('i'), b = el('b'); b.style.width = (c.score * 100) + '%'; i.appendChild(b); m.append(i, el('span', fmt(c.score, 2), 'mono')); cell(m);
+    }
+    cell(el('span', c.pass ? 'correct' : c.missing ? 'not checked' : 'off', 'pill ' + (c.pass ? 'good' : c.missing ? 'warn' : 'bad')));
+  }
+  wrap.appendChild(t); box.appendChild(wrap);
+  const d = el('details'); d.appendChild(el('summary', 'How the checks and scores are worked out'));
+  const ul = el('ul');
+  [`Offsets: the distance between the offset found and the correct one. Correct if within one grid pixel (${fmt(A.toleranceUm, 3)} µm for this field width). Score = 1 − error ÷ (2 × tolerance), not below 0: 1 is exact, 0.5 is right at the tolerance.`,
+   'Factor: length of the offset found ÷ length of the correct offset. 1.000 is perfect; above 1 overshoots, below 1 falls short.',
+   'Height: Pearson r between the map and the true surface over the inner field, after the best linear scale. Both sides are plane-levelled first, because no method can recover a tilt of the whole surface. Correct if r ≥ 0.90; score = r.',
+   'Phase: BSD brightness split into light and heavy phase at the Otsu threshold, compared pixel by pixel with the true phase map. Correct if ≥ 90% of pixels match; score = the share that match. IoU is for the heavy phase.',
+   'Correct = checks passed ÷ checks run. Accuracy score = mean of the scores. The planner has no ground truth here, so it is not scored.'].forEach(x => ul.appendChild(el('li', x)));
+  d.appendChild(ul); box.appendChild(d);
 }
 function ramp(kind) {
   const d = document.createElement('div'); d.className = 'ramp';
@@ -770,7 +872,13 @@ function report() {
     planner: { lambda_per_min: P.lambda, budget_min: P.budget, minutes: P.costs,
       regions: P.rois.map(r => ({ rank: r.rank, id: r.id, box_px: [r.x0, r.y0, r.size, r.size], uncertainty: +fmt(r.uncertainty, 4), driver: r.driver, next: r.next.score > 0 ? r.next.name : null, why: r.why })),
       schedule: P.schedule },
-    ground_truth: truth ? { afm_shift_px: truth.afmShift, eds_shift_px: truth.edsShift } : null,
+    ground_truth: truth ? { source: truth.source, afm_shift_um: truth.afmUm, eds_shift_um: truth.edsUm } : null,
+    accuracy: R.acc ? { checks_correct: R.acc.passed, checks_run: R.acc.total, correctness: +fmt(R.acc.correctness, 4), accuracy_score: +fmt(R.acc.accuracy, 4),
+      tolerance_um: +fmt(R.acc.toleranceUm, 4),
+      checks: R.acc.checks.map(c => ({ check: c.name, correct: c.pass, score: c.missing ? null : +fmt(c.score, 4),
+        found: Array.isArray(c.found) ? c.found.map(v => +fmt(v, 4)) : c.found == null ? null : +fmt(c.found, 4),
+        truth: Array.isArray(c.truth) ? c.truth.map(v => +fmt(v, 4)) : null, error: c.error == null ? null : +fmt(c.error, 4), unit: c.unit || null,
+        factor: c.factor == null ? null : +fmt(c.factor, 4), note: c.note || '' })) } : null,
     notes: R.notes,
   };
 }
@@ -782,6 +890,11 @@ function reportMd() {
   if (j.height_check) L.push('', '## BSD height vs AFM', '', `r = ${j.height_check.pearson_r}, RMSE ${j.height_check.rmse} on ${j.height_check.relief} relief. Agree ${fmt(j.height_check.fraction_agree * 100, 0)}%, Z-biased ${fmt(j.height_check.fraction_z_biased * 100, 0)}%, AFM needed ${fmt(j.height_check.fraction_afm_needed * 100, 0)}%.`);
   L.push('', '## Next measurements', '', `λ = ${j.planner.lambda_per_min} per minute, budget ${j.planner.budget_min} min.`, '', '| Rank | Region | Uncertainty | Next | Why |', '|---|---|---|---|---|');
   j.planner.regions.forEach(r => L.push(`| ${r.rank} | ${r.id} | ${r.uncertainty} | ${r.next ?? '—'} | ${r.why} |`));
+  if (j.accuracy) {
+    L.push('', '## Accuracy against the correct answer', '', `${j.accuracy.checks_correct} of ${j.accuracy.checks_run} checks correct; accuracy score ${j.accuracy.accuracy_score} (1 = exact). Source: ${j.ground_truth?.source ?? 'truth maps'}.`, '',
+      '| Check | Found | Correct | Error | Factor | Score | Result |', '|---|---|---|---|---|---|---|');
+    j.accuracy.checks.forEach(c => L.push(`| ${c.check} | ${Array.isArray(c.found) ? c.found.join(', ') : c.found ?? '—'} | ${c.truth ? c.truth.join(', ') : '—'} | ${c.error ?? '—'} ${c.unit && c.error != null ? c.unit : ''} | ${c.factor ?? '—'} | ${c.score ?? '—'} | ${c.correct ? 'correct' : 'off'} |`));
+  }
   if (j.notes.length) L.push('', '## Notes', '', ...j.notes.map(n => '- ' + n));
   return L.join('\n') + '\n';
 }
@@ -839,7 +952,7 @@ $('askBtn').onclick = async () => {
   const j = report();
   const summary = { grid: j.grid, composition_source: j.composition_source, registration: j.registration, height_check: j.height_check,
     top_regions: j.planner.regions.slice(0, 6), schedule: j.planner.schedule.slice(0, 8), minutes: j.planner.minutes, lambda: j.planner.lambda_per_min, notes: j.notes,
-    synthetic_sample: !!truth };
+    accuracy_against_truth: j.accuracy, synthetic_sample: !!truth };
   const q = $('q').value.trim();
   const prompt = `You are the co-pilot of a correlative microscopy workbench (SEM, four-quadrant BSD, EDS, AFM). Below is a JSON summary computed in the browser: phase-correlation registration offsets with confidences, a check of BSD photometric-stereo height against AFM, and a planner that scores next measurements per region as expected gain minus lambda times minutes.
 
@@ -847,7 +960,8 @@ Write for a microscopist, in plain prose, at most 220 words, no headings, no tab
 1) whether each registration can be trusted, and why;
 2) what the BSD-vs-AFM agreement says about where brightness is composition and where it is surface shape;
 3) the two or three measurements you would do first, and the trade-off behind them;
-4) one caveat about this simplified browser analysis.
+4) one caveat about this simplified browser analysis;
+5) if accuracy_against_truth is present, how close the results came to the correct answer and which check is weakest.
 Use only numbers that appear in the summary.${q ? '\n\nAlso answer this question from the user: ' + q : ''}
 
 Summary:

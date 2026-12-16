@@ -429,6 +429,10 @@ export function parseCsv(text) {
 }
 export function guessRole(name) {
   const s = name.toLowerCase();
+  if (/truth|true[_\- ]|ground[_\- ]?truth/.test(s)) {
+    if (/height|topo/.test(s)) return 'TRUE_HEIGHT';
+    if (/comp|phase|zn|heavy/.test(s)) return 'TRUE_COMP';
+  }
   if (/afm|height|topo/.test(s)) return 'AFM';
   if (/eds|edx|cu|zn|map|counts/.test(s)) return 'EDS';
   const q = /bsd[_\- ]?(a|b|c|d|q?[1-4])\b|quad(?:rant)?[_\- ]?([a-d1-4])/.exec(s);
@@ -499,4 +503,107 @@ export function zip(files) { // [{name, data: Uint8Array|string}]
   end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
   end.setUint32(12, csize, true); end.setUint32(16, off, true);
   return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
+}
+
+/* ---------- ground truth: read truth.json, compare, score ---------- */
+// Accepts the keys written by tools/make_test_inputs.py (afm_shift_um, eds_shift_um),
+// the built-in sample download (afm_shift_px + pixel_um) and the AI prompt (afm_shift_um).
+export function normalizeTruth(j, n = N) {
+  if (!j || typeof j !== 'object') throw new Error('truth.json is not a JSON object');
+  const fieldUm = Number(j.field_um) > 0 ? Number(j.field_um) : null;
+  const pxUm = Number(j.pixel_um) > 0 ? Number(j.pixel_um) : null;
+  const vec = v => Array.isArray(v) && v.length === 2 && v.every(x => Number.isFinite(+x)) ? v.map(Number) : null;
+  const pick = (um, px, wb) => {
+    if (vec(j[um])) return vec(j[um]);
+    if (vec(j[px]) && pxUm) return vec(j[px]).map(v => v * pxUm);
+    if (vec(j[wb]) && fieldUm) return vec(j[wb]).map(v => v * fieldUm / n);
+    return null;
+  };
+  const t = { afmUm: pick('afm_shift_um', 'afm_shift_px', 'afm_shift_workbench_px'), edsUm: pick('eds_shift_um', 'eds_shift_px', 'eds_shift_workbench_px'),
+    fieldUm, scenario: typeof j.scenario === 'string' ? j.scenario.slice(0, 80) : null };
+  if (!t.afmUm && !t.edsUm) throw new Error('truth.json has no afm_shift_um or eds_shift_um');
+  return t;
+}
+export function otsu(a) {
+  const { min, max } = stats(a), bins = 256, h = new Float64Array(bins);
+  for (const v of a) if (Number.isFinite(v)) h[Math.min(bins - 1, Math.floor((v - min) / ((max - min) || 1) * bins))]++;
+  let tot = 0, sum = 0; for (let i = 0; i < bins; i++) { tot += h[i]; sum += i * h[i]; }
+  let wB = 0, sB = 0, best = -1, thr = 0;
+  for (let i = 0; i < bins; i++) {
+    wB += h[i]; if (!wB) continue; const wF = tot - wB; if (!wF) break;
+    sB += i * h[i]; const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) ** 2;
+    if (v > best) { best = v; thr = i; }
+  }
+  return min + (thr + 1) / bins * (max - min);
+}
+// Registration passes within 1 grid pixel; height and AFM-placement pass at r >= 0.9;
+// composition passes at >= 90 % of pixels in the right phase.
+// Each check also gets a 0..1 score: registration 1 - error / (2 x tolerance), floored at 0
+// (1 = exact, 0.5 = at the tolerance); height r (floored at 0); composition the share of pixels right.
+export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, trueHeight, trueComp }, n = N) {
+  const checks = [], tol = px;
+  const reg = (name, found, want) => {
+    if (!want) return;
+    if (!found) { checks.push({ name, kind: 'registration', note: 'no channel with this role was loaded', pass: false, score: 0, missing: true }); return; }
+    const err = Math.hypot(found[0] - want[0], found[1] - want[1]);
+    const mf = Math.hypot(...found), mw = Math.hypot(...want);
+    checks.push({ name, kind: 'registration', found, truth: want, error: err, unit: 'µm', errorPx: err / px, tolerance: tol,
+      factor: mw > 1e-9 ? mf / mw : null, pass: err <= tol, score: Math.max(0, 1 - err / (2 * tol)) });
+  };
+  reg('AFM offset', afm, truth.afmUm);
+  reg('EDS offset', eds, truth.edsUm);
+  const inner = new Uint8Array(n * n);
+  for (let y = 8; y < n - 8; y++) for (let x = 8; x < n - 8; x++) inner[y * n + x] = 1;
+  // Tilt is not recoverable (BSD integration and AFM levelling both remove it), so level the truth the same way.
+  const th = trueHeight ? planeLevel(trueHeight, n) : null;
+  if (th && bsdHeight) {
+    const f = fitHeight(bsdHeight, th, inner, n);
+    checks.push({ name: 'BSD height vs true height', kind: 'height', found: f.r, error: f.rmse, unit: 'nm', relief: f.relief,
+      relError: f.rmse / (f.relief || 1), pass: f.r >= 0.9, score: Math.max(0, f.r), note: 'after the best linear scale, both plane-levelled' });
+  }
+  if (th && afmAligned) {
+    const m = new Uint8Array(n * n); for (let i = 0; i < n * n; i++) m[i] = inner[i] && (!afmMask || afmMask[i]) ? 1 : 0;
+    const f = fitHeight(afmAligned, th, m, n);
+    checks.push({ name: 'AFM after registration vs true height', kind: 'height', found: f.r, error: f.rmse, unit: 'nm', relief: f.relief,
+      relError: f.rmse / (f.relief || 1), pass: f.r >= 0.9, score: Math.max(0, f.r), note: 'checks the placement and the plane levelling' });
+  }
+  if (trueComp && comp) {
+    const t = otsu(comp), tt = 0.5 * (stats(trueComp).min + stats(trueComp).max);
+    let ok = 0, k = 0, inter = 0, uni = 0;
+    for (let i = 0; i < n * n; i++) if (inner[i]) {
+      const a = comp[i] > t, b = trueComp[i] > tt; k++; if (a === b) ok++; if (a && b) inter++; if (a || b) uni++;
+    }
+    const acc = ok / k;
+    checks.push({ name: 'Heavy phase from BSD vs true phase', kind: 'composition', found: acc, iou: uni ? inter / uni : 1, unit: '%',
+      pass: acc >= 0.9, score: acc, note: 'BSD brightness split at the Otsu threshold' });
+  }
+  const scored = checks.filter(c => !c.missing);
+  const passed = checks.filter(c => c.pass).length;
+  return { checks, passed, total: checks.length, correctness: checks.length ? passed / checks.length : null,
+    accuracy: scored.length ? scored.reduce((s, c) => s + c.score, 0) / scored.length : null, tolerancePx: 1, toleranceUm: tol };
+}
+
+/* ---------- read a .zip (stored or deflate) in the browser ---------- */
+export async function unzip(buf) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf);
+  let e = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error('not a zip file');
+  const count = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+  const out = [], dec = new TextDecoder();
+  for (let k = 0; k < count; k++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('damaged zip directory');
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nlen = dv.getUint16(p + 28, true);
+    const xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), loc = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + xlen + clen;
+    if (name.endsWith('/')) continue;
+    const start = loc + 30 + dv.getUint16(loc + 26, true) + dv.getUint16(loc + 28, true), raw = u8.slice(start, start + csize);
+    let data;
+    if (method === 0) data = raw;
+    else if (method === 8) data = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else throw new Error(`${name}: zip compression method ${method} is not supported`);
+    out.push({ name, data });
+  }
+  return out;
 }

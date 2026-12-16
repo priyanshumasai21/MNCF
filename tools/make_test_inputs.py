@@ -170,6 +170,7 @@ def render(s: Scenario) -> tuple[dict, dict]:
         "eds_element": s.eds_element, "relief_nm": round(float(np.ptp(height)), 2),
         "heavy_phase_fraction": round(float((comp > 0.5).mean()), 3),
         "files": {}, "synthetic": True,
+        "_maps": {"truth_height": height, "truth_composition": comp},  # written as .npy by write()
     }
     return out, truth
 
@@ -213,8 +214,16 @@ def write(s: Scenario, out_dir: Path, zip_dir: Path | None):
         (folder / name).write_bytes(data)
         files[name] = data
         truth["files"][name] = {"role": ch.split("_")[0] if ch == "EDS" else ch, "format": fmt, "shape": list(np.shape(a))}
+    # the true surface (nm) and phase (0..1) in the reference frame, so the workbench can score its height and phase maps
+    for key, a in truth.pop("_maps").items():
+        name = key + ".npy"
+        data = encode(a, "npy")
+        (folder / name).write_bytes(data)
+        files[name] = data
+        truth["files"][name] = {"role": "TRUE_HEIGHT" if "height" in key else "TRUE_COMP", "format": "npy", "shape": list(np.shape(a)),
+                                "note": "ground truth, unshifted (reference frame); " + ("nm" if "height" in key else "0 = light phase, 1 = heavy phase")}
     (folder / "truth.json").write_text(json.dumps(truth, indent=2))
-    readme = f"{s.name}\n\n{s.about}\n\nWhat the workbench should show: {s.expect}\n\nLoad every image file into the workbench; set the field width to {s.field_um:g} µm.\nSynthetic data, made by tools/make_test_inputs.py.\n"
+    readme = f"{s.name}\n\n{s.about}\n\nWhat the workbench should show: {s.expect}\n\nDrop this zip (or all its files, truth.json included) into the workbench: it sets the field width ({s.field_um:g} µm) from truth.json and scores its results against the truth.\nSynthetic data, made by tools/make_test_inputs.py.\n"
     (folder / "README.txt").write_text(readme)
     if zip_dir:
         zip_dir.mkdir(parents=True, exist_ok=True)
