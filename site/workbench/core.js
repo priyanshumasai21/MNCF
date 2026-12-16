@@ -252,7 +252,15 @@ export function interiorMask(dx, dy, n = N) {
 }
 
 /* ---------- BSD photometric stereo ---------- */
-export function bsdSeparate(A, B, C, D, n = N) {
+// Registration settings per channel type, tuned on 30 generated phantoms (noise, weak contrast, Z leak,
+// low EDS counts, no quadrants) and checked on the 8 published sets and 16 unseen "surprise" phantoms
+// (tools: docs/WORKBENCH_TUNING.md). EDS counts are shot-noise limited: a 2 px pre-blur with milder
+// whitening raised the EDS offset score 0.938 -> 0.949 on the tuning phantoms (worst 0.56 -> 0.80).
+export const REG_OPTS = { EDS: { blur: 2, whiten: 0.35 }, AFM: { blur: 2, whiten: 0.5 } };
+// The quadrant slopes carry detector noise that integration turns into height noise: a 1 px box
+// smoothing of the slopes raised BSD height r 0.990 -> 0.996 on the tuning phantoms.
+export const SLOPE_SMOOTH = 1;
+export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
   const comp = new Float32Array(n * n), sx = new Float32Array(n * n), sy = new Float32Array(n * n);
   for (let k = 0; k < n * n; k++) {
     const s = A[k] + B[k] + C[k] + D[k];
@@ -263,7 +271,8 @@ export function bsdSeparate(A, B, C, D, n = N) {
   // remove a global tilt (detector imbalance) before integration
   const mx = stats(sx).mean, my = stats(sy).mean;
   for (let k = 0; k < n * n; k++) { sx[k] -= mx; sy[k] -= my; }
-  const height = planeLevel(frankotChellappa(sx, sy, n), n);
+  const fx = slopeSmooth ? blur(sx, slopeSmooth, n) : sx, fy = slopeSmooth ? blur(sy, slopeSmooth, n) : sy;
+  const height = planeLevel(frankotChellappa(fx, fy, n), n);
   return { comp, sx, sy, height };
 }
 // Frankot-Chellappa with a mirror boundary. The mirror-extended 2n FFT it used to run is
@@ -679,6 +688,14 @@ export function normalizeTruth(j, n = N) {
   if (!t.afmUm && !t.edsUm) throw new Error('truth.json has no afm_shift_um or eds_shift_um');
   return t;
 }
+// Heavy/light phase map: BSD brightness smoothed by 1 px (removes single-pixel noise flips;
+// phase accuracy 0.993 -> 0.999 on the tuning phantoms), split at the Otsu threshold.
+export const PHASE_SMOOTH = 1;
+export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH) {
+  const c = smooth ? blur(comp, smooth, n) : comp, t = otsu(c), m = new Uint8Array(n * n);
+  for (let i = 0; i < n * n; i++) m[i] = c[i] > t ? 1 : 0;
+  return m;
+}
 export function otsu(a) {
   const { min, max } = stats(a), bins = 256, h = new Float64Array(bins);
   for (const v of a) if (Number.isFinite(v)) h[Math.min(bins - 1, Math.floor((v - min) / ((max - min) || 1) * bins))]++;
@@ -695,7 +712,7 @@ export function otsu(a) {
 // composition passes at >= 90 % of pixels in the right phase.
 // Each check also gets a 0..1 score: registration 1 - error / (2 x tolerance), floored at 0
 // (1 = exact, 0.5 = at the tolerance); height r (floored at 0); composition the share of pixels right.
-export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, trueHeight, trueComp }, n = N) {
+export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, trueHeight, trueComp, phaseSmooth = PHASE_SMOOTH }, n = N) {
   const checks = [], tol = px;
   const reg = (name, found, want) => {
     if (!want) return;
@@ -723,14 +740,15 @@ export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMa
       relError: f.rmse / (f.relief || 1), pass: f.r >= 0.9, score: Math.max(0, f.r), note: 'checks the placement and the plane levelling' });
   }
   if (trueComp && comp) {
-    const t = otsu(comp), tt = 0.5 * (stats(trueComp).min + stats(trueComp).max);
-    let ok = 0, k = 0, inter = 0, uni = 0;
+    const pm = phaseMap(comp, n, phaseSmooth), tt = 0.5 * (stats(trueComp).min + stats(trueComp).max);
+    let ok = 0, k = 0, inter = 0, uni = 0, np = 0, nt = 0;
     for (let i = 0; i < n * n; i++) if (inner[i]) {
-      const a = comp[i] > t, b = trueComp[i] > tt; k++; if (a === b) ok++; if (a && b) inter++; if (a || b) uni++;
+      const a = pm[i] === 1, b = trueComp[i] > tt; k++; if (a === b) ok++; if (a && b) inter++; if (a || b) uni++; if (a) np++; if (b) nt++;
     }
-    const acc = ok / k;
+    const acc = ok / k, precision = np ? inter / np : 1, recall = nt ? inter / nt : 1;
     checks.push({ name: 'Heavy phase from BSD vs true phase', kind: 'composition', found: acc, iou: uni ? inter / uni : 1, unit: '%',
-      pass: acc >= 0.9, score: acc, note: 'BSD brightness split at the Otsu threshold' });
+      precision, recall, f1: precision + recall ? 2 * precision * recall / (precision + recall) : 0,
+      pass: acc >= 0.9, score: acc, note: 'BSD brightness smoothed 1 px, split at the Otsu threshold' });
   }
   const scored = checks.filter(c => !c.missing);
   const passed = checks.filter(c => c.pass).length;

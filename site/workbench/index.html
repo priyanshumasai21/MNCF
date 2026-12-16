@@ -592,13 +592,21 @@ function analyse() {
     if (q.includes(c) || c.grid === comp) { reg.push({ name: c.name, role: c.role, ref: '—', dx: 0, dy: 0, confidence: null, r: null, note: q.includes(c) ? 'same scan as the reference' : 'reference' }); aligned[c.name] = c.grid; continue; }
     const src = c.role === 'AFM' ? C.planeLevel(c.grid) : c.grid;
     const [rn, ref] = refFor(c);
-    const pc = C.phaseCorrelate(ref, src);
+    let pc = C.phaseCorrelate(ref, src, C.N, C.REG_OPTS[c.role] || {});
+    let via = rn;
+    // Without a BSD height, AFM is matched to SE. SE brightness follows surface slope, so also match
+    // the AFM slope magnitude to SE and keep the sharper peak (no-quadrant phantoms: 0.77 -> 0.97).
+    if (c.role === 'AFM' && !height && by('SE')[0]) {
+      const g = C.gradient(C.blur(src, 1)), mag = g.gx.map((v, i) => Math.hypot(v, g.gy[i]));
+      const p2 = C.phaseCorrelate(by('SE')[0].grid, mag, C.N, { ...(C.REG_OPTS.AFM || {}), blur: 1 });
+      if (p2.psr > pc.psr) { pc = p2; via = 'SE vs AFM slope |∇h|'; }
+    }
     if (pc.confidence < 0.05) { // no peak above the side lobes: a shift would be a guess
       reg.push({ name: c.name, role: c.role, ref: rn, dx: 0, dy: 0, confidence: pc.confidence, r: null, note: 'no reliable match: left where it was loaded; check by eye' });
       aligned[c.name] = src; continue;
     }
     const note = [pc.inverted ? 'contrast inverted vs reference' : '', pc.confidence < 0.25 ? 'weak peak: check by eye' : pc.r < 0.2 ? 'images look different: check by eye' : ''].filter(Boolean).join('; ');
-    reg.push({ name: c.name, role: c.role, ref: rn, dx: pc.dx, dy: pc.dy, confidence: pc.confidence, r: pc.r, note, inverted: pc.inverted });
+    reg.push({ name: c.name, role: c.role, ref: via, dx: pc.dx, dy: pc.dy, confidence: pc.confidence, r: pc.r, note, inverted: pc.inverted });
     aligned[c.name] = C.shiftImage(src, pc.dx, pc.dy);
   }
   const afmC = by('AFM')[0], edsC = by('EDS')[0];
@@ -740,7 +748,7 @@ function renderAccuracy() {
       cell(`r = ${fmt(c.found, 3)}`, 'n'); cell('true surface', ''); cell(`RMSE ${fmt(c.error, 2)} nm (${fmt(c.relError * 100, 1)}% of ${fmt(c.relief, 1)} nm)`, 'n');
       cell('—'); cell('r ≥ 0.90');
     } else {
-      cell(`${fmt(c.found * 100, 1)}% of pixels`, 'n'); cell('true phase map'); cell(`${fmt((1 - c.found) * 100, 1)}% wrong · IoU ${fmt(c.iou, 3)}`, 'n');
+      cell(`${fmt(c.found * 100, 1)}% of pixels`, 'n'); cell('true phase map'); cell(`${fmt((1 - c.found) * 100, 1)}% wrong · IoU ${fmt(c.iou, 3)} · precision ${fmt(c.precision, 3)} · recall ${fmt(c.recall, 3)} · F1 ${fmt(c.f1, 3)}`, 'n');
       cell('—'); cell('≥ 90% right');
     }
     if (!c.missing) {
@@ -754,7 +762,7 @@ function renderAccuracy() {
   [`Offsets: the distance between the offset found and the correct one. Correct if within one grid pixel (${fmt(A.toleranceUm, 3)} µm for this field width). Score = 1 − error ÷ (2 × tolerance), not below 0: 1 is exact, 0.5 is right at the tolerance.`,
    'Factor: length of the offset found ÷ length of the correct offset. 1.000 is perfect; above 1 overshoots, below 1 falls short.',
    'Height: Pearson r between the map and the true surface over the inner field, after the best linear scale. Both sides are plane-levelled first, because no method can recover a tilt of the whole surface. Correct if r ≥ 0.90; score = r.',
-   'Phase: BSD brightness split into light and heavy phase at the Otsu threshold, compared pixel by pixel with the true phase map. Correct if ≥ 90% of pixels match; score = the share that match. IoU is for the heavy phase.',
+   'Phase: BSD brightness smoothed by 1 px and split into light and heavy phase at the Otsu threshold, compared pixel by pixel with the true phase map. Correct if ≥ 90% of pixels match; score = the share that match. IoU, precision (share of pixels called heavy that are heavy), recall (share of heavy pixels found) and F1 are for the heavy phase.',
    'Correct = checks passed ÷ checks run. Accuracy score = mean of the scores. The planner has no ground truth here, so it is not scored.'].forEach(x => ul.appendChild(el('li', x)));
   d.appendChild(ul); box.appendChild(d);
 }
@@ -890,7 +898,8 @@ function report() {
       checks: R.acc.checks.map(c => ({ check: c.name, correct: c.pass, score: c.missing ? null : +fmt(c.score, 4),
         found: Array.isArray(c.found) ? c.found.map(v => +fmt(v, 4)) : c.found == null ? null : +fmt(c.found, 4),
         truth: Array.isArray(c.truth) ? c.truth.map(v => +fmt(v, 4)) : null, error: c.error == null ? null : +fmt(c.error, 4), unit: c.unit || null,
-        factor: c.factor == null ? null : +fmt(c.factor, 4), note: c.note || '' })) } : null,
+        factor: c.factor == null ? null : +fmt(c.factor, 4),
+        ...(c.iou == null ? {} : { iou: +fmt(c.iou, 4), precision: +fmt(c.precision, 4), recall: +fmt(c.recall, 4), f1: +fmt(c.f1, 4) }), note: c.note || '' })) } : null,
     notes: R.notes,
   };
 }
