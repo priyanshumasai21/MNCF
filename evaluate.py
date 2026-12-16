@@ -228,6 +228,8 @@ def main(argv=None) -> int:
             "metrics": files["metrics"], "figures": figs, "ground_truth": gt_res,
             "bsd": {fid: bm.metrics.get("frankot_chellappa") for fid, bm in
                     res.benchmarks.items() if "frankot_chellappa" in bm.metrics},
+            "bsd_held_out": {fid: bm.metrics["held_out_default"] for fid, bm in
+                             res.benchmarks.items() if "held_out_default" in bm.metrics},
             "top_recommendations": [
                 {"roi_id": r["roi_id"], "type": r["type"],
                  "next": r["recommended_next_step"]["modality"],
@@ -248,6 +250,12 @@ def main(argv=None) -> int:
             print(f"        BSD vs AFM [{fid}]: RMSE {v['rmse_nm']:.2f} nm "
                   f"(AFM rms {v['afm_rms_nm']:.2f}), r {v['pearson_r']:.3f}, "
                   f"SSIM {v['ssim']:.3f}")
+        for fid, v in summary["samples"][st]["bsd_held_out"].items():
+            if v.get("pearson_r") is not None:
+                print(f"        BSD vs AFM [{fid}] held out ({v['method']}, spatial 2-fold, "
+                      f"LR/TB mean): RMSE {v['rmse_nm']:.2f} nm (AFM rms "
+                      f"{v['afm_rms_nm']:.2f}), r {v['pearson_r']:.3f} "
+                      f"(LR {v['r_left_right']:.3f}, TB {v['r_top_bottom']:.3f})")
         for fid, bm in res.benchmarks.items():
             v = bm.metrics.get("z_leak_corrected_cv")
             if v and "z_leak" in bm.metrics:

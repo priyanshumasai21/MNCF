@@ -22,6 +22,16 @@ into the quadrant asymmetry and integrates into a *false height step that follow
 composition*. We regress r on the composition map; the explained part is the
 **Z-bias**, the rest is topography that BSD cannot reproduce. Each pixel is
 labelled agree / Z-biased / AFM-needed.
+
+**Held-out method comparison** (:func:`heldout_benchmark`, :data:`HEIGHT_METHODS`):
+Frankot-Chellappa, DCT Poisson, Tikhonov-regularised FC, a learned linear model
+(``g·z_FC + c·ln C + plane``) and a per-phase quadrant response model (each quadrant's
+normalised signal as a quadratic function of the surface slope, fitted per composition
+phase, inverted per pixel for slopes), with and without the ``ln C`` term. All are
+calibrated on one spatial half of the AFM overlap and scored on the other (left/right
+and top/bottom splits, swapped and averaged). The default, :data:`DEFAULT_METHOD`, is the
+per-phase response model with the ``ln C`` term: on the real brass and PS/LDPE fields
+it was the most accurate method on held-out pixels.
 """
 
 from __future__ import annotations
@@ -40,6 +50,9 @@ __all__ = ["BSDDecomposition", "decompose", "frankot_chellappa", "poisson_integr
            "plane_level", "height_metrics", "calibrate_gain", "best_orientation",
            "geometry_composition_residual", "BSDBenchmark", "leak_basis",
            "calibrate_gain_leak", "run_bsd_benchmark",
+           "frankot_chellappa_tikhonov", "row_level", "spatial_folds", "heldout_metrics",
+           "composition_phases", "QuadrantModel", "fit_quadrant_model",
+           "invert_quadrant_model", "HEIGHT_METHODS", "DEFAULT_METHOD", "heldout_benchmark",
            "CLASS_LABELS"]
 
 CLASS_LABELS = {0: "agree", 1: "Z-biased (composition leaks into BSD height)",
@@ -79,28 +92,40 @@ def _fill(a: np.ndarray) -> np.ndarray:
     return a[tuple(idx)]
 
 
+def _pad_odd(a: np.ndarray, axis: int) -> np.ndarray:
+    """Even 2x2 extension for a gradient that is odd under mirroring along ``axis``."""
+    if axis == 1:
+        return np.block([[a, -a[:, ::-1]], [a[::-1, :], -a[::-1, ::-1]]])
+    return np.block([[a, a[:, ::-1]], [-a[::-1, :], -a[::-1, ::-1]]])
+
+
+def _freqs(shape, dx, dy):
+    my, mx = shape
+    wx = 2 * np.pi * np.fft.fftfreq(mx, d=dx)
+    wy = 2 * np.pi * np.fft.fftfreq(my, d=dy)
+    return wx[None, :], wy[:, None]
+
+
 def frankot_chellappa(p: np.ndarray, q: np.ndarray, dx: float = 1.0, dy: float = 1.0,
-                      pad: bool = True) -> np.ndarray:
+                      pad: bool = True, lam: float = 0.0) -> np.ndarray:
     """Least-squares integrable surface from gradients p=∂z/∂x, q=∂z/∂y.
 
     Output units = gradient units x (dx, dy) units. Mirror padding removes the
-    periodic-boundary artefacts of the plain Fourier method.
+    periodic-boundary artefacts of the plain Fourier method. ``lam`` > 0 adds a
+    Tikhonov penalty ``λ||z||²`` (see :func:`frankot_chellappa_tikhonov`).
     """
     p, q = _fill(p), _fill(q)
     ny, nx = p.shape
     if pad:  # even extension: p is odd under x-mirroring, q under y-mirroring
-        p = np.block([[p, -p[:, ::-1]], [p[::-1, :], -p[::-1, ::-1]]])
-        q = np.block([[q, q[:, ::-1]], [-q[::-1, :], -q[::-1, ::-1]]])
-    my, mx = p.shape
-    wx = 2 * np.pi * np.fft.fftfreq(mx, d=dx)
-    wy = 2 * np.pi * np.fft.fftfreq(my, d=dy)
-    WX, WY = np.meshgrid(wx, wy)
-    P, Q = np.fft.fft2(p), np.fft.fft2(q)
-    den = WX ** 2 + WY ** 2
-    den[0, 0] = 1.0
+        p, q = _pad_odd(p, 1), _pad_odd(q, 0)
+    WX, WY = _freqs(p.shape, dx, dy)
+    P, Q = sfft.fft2(p, workers=-1), sfft.fft2(q, workers=-1)
+    den = WX ** 2 + WY ** 2 + lam
+    den[0, 0] = den[0, 0] or 1.0
     Z = (-1j * WX * P - 1j * WY * Q) / den
-    Z[0, 0] = 0.0
-    z = np.real(np.fft.ifft2(Z))
+    if not lam:
+        Z[0, 0] = 0.0
+    z = np.real(sfft.ifft2(Z, workers=-1))
     return z[:ny, :nx]
 
 
@@ -243,6 +268,379 @@ def calibrate_gain_leak(z_unit: np.ndarray, z_afm: np.ndarray, basis: np.ndarray
 
 
 # =============================================================================
+# Height reconstruction methods, scored on spatially held-out pixels
+# =============================================================================
+
+def frankot_chellappa_tikhonov(p: np.ndarray, q: np.ndarray, dx: float = 1.0, dy: float = 1.0,
+                               cutoff: float = np.inf, pad: bool = True) -> np.ndarray:
+    """Regularised Frankot-Chellappa: ``min ||∇z - (p, q)||² + λ||z||²``.
+
+    ``λ = (2π / cutoff)²`` with ``cutoff`` in the units of ``dx``. Wavelengths much
+    longer than ``cutoff`` are damped instead of being integrated from slopes whose
+    small bias would otherwise grow into a large low-frequency drift; shorter ones
+    are integrated as in :func:`frankot_chellappa` (``cutoff = inf`` is identical).
+    """
+    lam = 0.0 if not np.isfinite(cutoff) else (2 * np.pi / cutoff) ** 2
+    return frankot_chellappa(p, q, dx, dy, pad=pad, lam=lam)
+
+
+def row_level(z: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
+    """Line-by-line median levelling (AFM scan-line offsets)."""
+    z = np.array(z, dtype=float)
+    m = np.isfinite(z) if mask is None else (mask & np.isfinite(z))
+    for i in np.where(m.sum(1) >= 5)[0]:
+        z[i] -= np.median(z[i][m[i]])
+    return z
+
+
+def spatial_folds(mask: np.ndarray, axis: int = 1) -> list[tuple[np.ndarray, np.ndarray]]:
+    """2-fold spatial split of ``mask`` at the median column (axis=1) or row (axis=0).
+
+    Returns ``[(calibrate, score), (calibrate, score)]`` with the halves swapped, so
+    every scored pixel is predicted by parameters fitted only on the other half.
+    """
+    idx = np.where(mask)[axis]
+    cut = int(np.median(idx)) if idx.size else mask.shape[axis] // 2
+    h = np.zeros_like(mask, dtype=bool)
+    if axis == 1:
+        h[:, :cut] = True
+    else:
+        h[:cut, :] = True
+    return [(mask & ~h, mask & h), (mask & h, mask & ~h)]
+
+
+def heldout_metrics(est: np.ndarray, ref: np.ndarray, tests: list[np.ndarray],
+                    line_level: bool = False, ssim: bool = False) -> dict:
+    """Pooled metrics over held-out halves, each plane-levelled on its own pixels.
+
+    Heights are relative (arbitrary plane per scan), so each scored half is levelled
+    separately for both maps (the convention of :func:`height_metrics`), then all
+    scored pixels are pooled into one Pearson r and one RMSE. ``line_level`` also
+    applies the same row-median levelling to both maps first (matched AFM levelling).
+    ``ssim`` adds the pixel-weighted mean SSIM of the levelled halves.
+    """
+    a, b, ss, ns = [], [], [], []
+    for t in tests:
+        if t.sum() < 16:
+            continue
+        e, r = est, ref
+        if line_level:
+            e, r = row_level(e, t), row_level(r, t)
+        le, lr = plane_level(e, t), plane_level(r, t)
+        a.append(le[t])
+        b.append(lr[t])
+        if ssim:
+            from skimage.metrics import structural_similarity
+            ss.append(structural_similarity(np.where(t, le, 0.0), np.where(t, lr, 0.0),
+                                            data_range=float(np.ptp(lr[t])) or 1.0))
+            ns.append(t.sum())
+    if not a:
+        return {"n": 0, "pearson_r": None, "rmse_nm": None}
+    a, b = np.concatenate(a), np.concatenate(b)
+    d = a - b
+    rms = float(np.std(b))
+    out = {"n": int(a.size), "pearson_r": float(np.corrcoef(a, b)[0, 1]),
+           "rmse_nm": float(np.sqrt(np.mean(d ** 2))), "mae_nm": float(np.mean(np.abs(d))),
+           "bias_nm": float(np.mean(d)), "afm_rms_nm": rms,
+           "rmse_rel": float(np.sqrt(np.mean(d ** 2)) / (rms + 1e-12))}
+    if ssim:
+        out["ssim"] = float(np.average(ss, weights=ns))
+    return out
+
+
+def composition_phases(comp: np.ndarray, valid: np.ndarray | None = None, k: float = 4.0,
+                       min_frac: float = 0.01, smooth_px: float = 1.5) -> np.ndarray:
+    """Material phases from BSD composition alone: 0 matrix, 1 darker, 2 brighter.
+
+    A pixel is a minority phase if its smoothed ln C lies more than ``k`` robust sigmas
+    from the median. Phases with fewer than ``min_frac`` of the pixels join the matrix.
+    """
+    lc = leak_basis(comp, smooth_px)
+    v = np.isfinite(lc) if valid is None else (valid & np.isfinite(lc))
+    med = float(np.median(lc[v]))
+    s = 1.4826 * float(np.median(np.abs(lc[v] - med))) + 1e-12
+    ph = np.zeros(comp.shape, np.int8)
+    ph[lc < med - k * s] = 1
+    ph[lc > med + k * s] = 2
+    for c in (1, 2):
+        if ((ph == c) & v).sum() < min_frac * v.sum():
+            ph[ph == c] = 0
+    return ph
+
+
+def _quad_features(p, q):
+    return np.stack([np.ones_like(p), p, q, p * p, p * q, q * q], -1)
+
+
+@dataclass
+class QuadrantModel:
+    """Per-phase forward model of the normalised quadrant signals.
+
+    ``s_i = Q_i / ΣQ = w_i0 + w_i1·p + w_i2·q + w_i3·p² + w_i4·p·q + w_i5·q²`` with
+    ``(p, q)`` the surface slopes divided by ``scale``. This is the second-order
+    expansion of ``I_i = η(Z)·(1 + k_i·(n·d_i) + k2_i·(n·d_i)²)`` + offset: η(Z)
+    cancels in the ratio, while gain, offset, azimuth and tilt of each detector
+    ``d_i`` (any swap or sign of the quadrant labels included) and the material's
+    angular response sit in the fitted ``w``, one set per composition phase.
+    """
+    weights: dict  # phase -> (6, 4) array
+    scale: float
+    clip: float
+
+
+def _norm_quads(qs):
+    qs = [np.asarray(q, dtype=float) for q in qs]
+    tot = qs[0] + qs[1] + qs[2] + qs[3]
+    tot = np.where(np.abs(tot) > 1e-12 * np.nanmedian(np.abs(tot)), tot, np.nan)
+    return np.stack([_fill(q / tot) for q in qs], -1)
+
+
+def fit_quadrant_model(qs, gx: np.ndarray, gy: np.ndarray, phases: np.ndarray,
+                       cal: np.ndarray, quadratic: bool = True, min_px: int = 2000,
+                       max_px: int = 200_000, seed: int = 0) -> QuadrantModel:
+    """Fit :class:`QuadrantModel` on the calibration pixels ``cal`` only.
+
+    The fit runs in the forward direction (quadrant signal from AFM slope), so the
+    quadrant noise sits in the regression target and does not bias the response.
+    """
+    s = _norm_quads(qs)
+    m = cal & np.isfinite(gx) & np.isfinite(gy) & np.isfinite(s).all(-1)
+    scale = float(np.std(np.r_[gx[m], gy[m]])) + 1e-12
+    rng = np.random.default_rng(seed)
+    ncol = 6 if quadratic else 3
+
+    def fit(sel):
+        idx = np.flatnonzero(sel)
+        if idx.size > max_px:
+            idx = rng.choice(idx, max_px, replace=False)
+        F = _quad_features(gx.ravel()[idx] / scale, gy.ravel()[idx] / scale)[:, :ncol]
+        w, *_ = np.linalg.lstsq(F, s.reshape(-1, 4)[idx], rcond=None)
+        return np.vstack([w, np.zeros((6 - ncol, 4))])
+
+    weights = {-1: fit(m)}
+    for c in np.unique(phases[m]):
+        if ((phases == c) & m).sum() >= min_px:
+            weights[int(c)] = fit(m & (phases == c))
+    g = np.r_[gx[m], gy[m]] / scale
+    return QuadrantModel(weights, scale, float(np.percentile(np.abs(g), 99.9)) * 1.5)
+
+
+def invert_quadrant_model(model: QuadrantModel, qs, phases: np.ndarray,
+                          n_iter: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """Per-pixel slopes ``(p, q)`` that best explain the four quadrant signals.
+
+    Linear least-squares start, then Gauss-Newton steps on the quadratic terms.
+    """
+    s = _norm_quads(qs)
+    P = np.zeros(phases.shape)
+    Q = np.zeros(phases.shape)
+    for c in np.unique(phases):
+        sel = phases == c
+        w = model.weights.get(int(c), model.weights[-1])
+        y = s[sel] - w[0]
+        B = w[1:3]  # (2, 4)
+        pq = y @ B.T @ np.linalg.pinv(B @ B.T)
+        for _ in range(n_iter if np.abs(w[3:]).max() > 0 else 0):
+            p, q = pq[:, 0], pq[:, 1]
+            f = _quad_features(p, q) @ w
+            jp = w[1] + 2 * p[:, None] * w[3] + q[:, None] * w[4]  # (n, 4)
+            jq = w[2] + p[:, None] * w[4] + 2 * q[:, None] * w[5]
+            res = s[sel] - f
+            a, b, d = (jp * jp).sum(1), (jp * jq).sum(1), (jq * jq).sum(1)
+            u, v = (jp * res).sum(1), (jq * res).sum(1)
+            det = a * d - b * b + 1e-12
+            step = np.stack([(d * u - b * v) / det, (a * v - b * u) / det], -1)
+            pq = np.clip(pq + step, -model.clip, model.clip)
+        pq = np.clip(pq, -model.clip, model.clip)
+        P[sel], Q[sel] = pq[:, 0], pq[:, 1]
+    return P * model.scale, Q * model.scale
+
+
+def _fit_bases(bases: list[np.ndarray], ref: np.ndarray, cal: np.ndarray,
+               ridge: float = 1e-6) -> tuple[np.ndarray, np.ndarray]:
+    """Least squares ``ref ≈ Σ c_k·basis_k + plane`` on ``cal``; full-field prediction."""
+    A = _design(cal, *bases)
+    sd = A.std(0)
+    sd[sd == 0] = 1.0
+    An = A / sd
+    coef = np.linalg.solve(An.T @ An + ridge * len(An) * np.eye(An.shape[1]),
+                           An.T @ ref[cal]) / sd
+    ny, nx = cal.shape
+    Y, X = np.mgrid[:ny, :nx].astype(float)
+    pred = sum(c * b for c, b in zip(coef, bases)) + coef[-3] * X / nx + coef[-2] * Y / ny \
+        + coef[-1]
+    return pred, coef
+
+
+def _insample_r(pred, ref, cal):
+    a, b = plane_level(pred, cal)[cal], plane_level(ref, cal)[cal]
+    return float(np.corrcoef(a, b)[0, 1])
+
+
+_ORIENT4 = [(False, 1, 1), (False, 1, -1), (True, 1, 1), (True, 1, -1)]  # gain sign absorbs ±
+
+
+class _Ctx:
+    """Per-field cache of everything that does not depend on the AFM calibration half."""
+
+    def __init__(self, dec, qs, z_afm, dx_nm, dy_nm):
+        self.dec, self.qs, self.afm, self.dx, self.dy = dec, qs, z_afm, dx_nm, dy_nm
+        self.ax, self.ay = _fill(dec.a_x), _fill(dec.a_y)
+        self.lnc = leak_basis(dec.composition)
+        self.phases = composition_phases(dec.composition)
+        self.gx, self.gy = _afm_slopes(z_afm, dx_nm, dy_nm, sigma=1.5)
+        self._z = {}
+        self._spec = None
+
+    def _fc(self, o, cutoff):
+        """FC for any quadrant orientation and cutoff from 4 cached spectra."""
+        if self._spec is None:
+            self._spec = {(n, ax): sfft.fft2(_pad_odd(a, ax), workers=-1)
+                          for n, a in (("x", self.ax), ("y", self.ay)) for ax in (0, 1)}
+        swap, sx, sy = o
+        P = sx * self._spec[("y" if swap else "x", 1)]
+        Q = sy * self._spec[("x" if swap else "y", 0)]
+        WX, WY = _freqs(P.shape, self.dx, self.dy)
+        lam = 0.0 if not np.isfinite(cutoff) else (2 * np.pi / cutoff) ** 2
+        den = WX ** 2 + WY ** 2 + lam
+        den[0, 0] = den[0, 0] or 1.0
+        Z = (-1j * WX * P - 1j * WY * Q) / den
+        if not lam:
+            Z[0, 0] = 0.0
+        ny, nx = self.ax.shape
+        return np.real(sfft.ifft2(Z, workers=-1))[:ny, :nx]
+
+    def z(self, kind, o, cutoff=np.inf):
+        key = (kind, o, cutoff)
+        if key not in self._z:
+            bx, by = _orient(self.ax, self.ay, o)
+            if kind == "poisson":
+                self._z[key] = poisson_integrate(bx, by, self.dx, self.dy)
+            else:
+                self._z[key] = self._fc(o, cutoff)
+        return self._z[key]
+
+    def oriented(self, kind, cal, extra=(), cutoff=np.inf):
+        """Orientation picked by in-sample fit on the calibration half only."""
+        best = None
+        for o in _ORIENT4:
+            pred, coef = _fit_bases([self.z(kind, o, cutoff), *extra], self.afm, cal)
+            r = _insample_r(pred, self.afm, cal)
+            if best is None or r > best[0]:
+                best = (r, o, pred, coef)
+        return best
+
+
+def _m_fc(ctx, cal):
+    r, o, pred, coef = ctx.oriented("fc", cal)
+    return pred, {"orientation": o, "gain": float(coef[0])}
+
+
+def _m_poisson(ctx, cal):
+    r, o, pred, coef = ctx.oriented("poisson", cal)
+    return pred, {"orientation": o, "gain": float(coef[0])}
+
+
+def _m_tikhonov(ctx, cal):
+    w = max(cal.shape) * max(ctx.dx, ctx.dy)
+    best = None
+    for f in (np.inf, 1.0, 0.5, 0.25):
+        r, o, pred, coef = ctx.oriented("fc", cal, cutoff=w * f)
+        if best is None or r > best[0]:
+            best = (r, o, pred, coef, w * f)
+    r, o, pred, coef, cut = best
+    return pred, {"orientation": o, "gain": float(coef[0]), "cutoff_nm": float(cut)}
+
+
+def _m_linear(ctx, cal):
+    r, o, pred, coef = ctx.oriented("fc", cal, extra=(ctx.lnc,))
+    return pred, {"orientation": o, "gain": float(coef[0]), "lnC_nm": float(coef[1])}
+
+
+def _physics_slopes(ctx, cal):
+    model = fit_quadrant_model(ctx.qs, ctx.gx, ctx.gy, ctx.phases, cal)
+    p, q = invert_quadrant_model(model, ctx.qs, ctx.phases)
+    return frankot_chellappa(p, q, ctx.dx, ctx.dy), model
+
+
+def _m_physics(ctx, cal):
+    z, model = _physics_slopes(ctx, cal)
+    pred, coef = _fit_bases([z], ctx.afm, cal)
+    return pred, {"gain": float(coef[0]), "phases": sorted(k for k in model.weights if k >= 0)}
+
+
+def _m_physics_lnc(ctx, cal):
+    z, model = _physics_slopes(ctx, cal)
+    pred, coef = _fit_bases([z, ctx.lnc], ctx.afm, cal)
+    return pred, {"gain": float(coef[0]), "lnC_nm": float(coef[1]),
+                  "phases": sorted(k for k in model.weights if k >= 0)}
+
+
+#: name -> (calibrate-and-predict function, description)
+HEIGHT_METHODS = {
+    "fc": (_m_fc, "Frankot-Chellappa, gain + plane"),
+    "poisson": (_m_poisson, "DCT Poisson (Neumann), gain + plane"),
+    "tikhonov": (_m_tikhonov, "Tikhonov-regularised Frankot-Chellappa, cutoff chosen on the "
+                              "calibration half"),
+    "linear": (_m_linear, "learned linear model: gain·z_FC + c·ln C + plane"),
+    "physics": (_m_physics, "per-phase quadrant response model inverted for slopes, FC, gain"),
+    "physics_lnC": (_m_physics_lnc, "per-phase quadrant response model + c·ln C"),
+}
+DEFAULT_METHOD = "physics_lnC"
+
+
+def heldout_benchmark(dec: BSDDecomposition, qs, z_afm: np.ndarray, mask: np.ndarray,
+                      dx_nm: float, dy_nm: float, methods=None, default: str = DEFAULT_METHOD
+                      ) -> tuple[dict, np.ndarray | None]:
+    """Score every height method on spatially held-out AFM pixels.
+
+    Two 2-fold splits (left/right and top/bottom at the median of the overlap); each
+    split calibrates on one half and scores the other, then swaps. Every fitted
+    parameter (orientation, gain, plane, ln C coefficient, Tikhonov cutoff, quadrant
+    response) sees only the calibration half. The headline ``pearson_r`` /
+    ``rmse_nm`` are the means over the two splits. Returns the metrics and the
+    default method's map calibrated on the whole overlap.
+    """
+    import time
+
+    ctx = _Ctx(dec, qs, z_afm, dx_nm, dy_nm)
+    methods = list(methods or HEIGHT_METHODS)
+    out = {}
+    for name in methods:
+        fn, desc = HEIGHT_METHODS[name]
+        res = {"description": desc}
+        for split, axis in (("left_right", 1), ("top_bottom", 0)):
+            est = np.full(mask.shape, np.nan)
+            tests, params = [], []
+            for cal, test in spatial_folds(mask, axis):
+                pred, par = fn(ctx, cal)
+                est[test] = pred[test]
+                tests.append(test)
+                params.append(par)
+            res[split] = heldout_metrics(est, z_afm, tests)
+            res[split]["line_levelled_r"] = heldout_metrics(est, z_afm, tests,
+                                                            line_level=True)["pearson_r"]
+            res[split]["fold_params"] = params
+        rs = [res[s]["pearson_r"] for s in ("left_right", "top_bottom")]
+        es = [res[s]["rmse_nm"] for s in ("left_right", "top_bottom")]
+        if None not in rs:
+            res.update({"pearson_r": float(np.mean(rs)), "rmse_nm": float(np.mean(es)),
+                        "afm_rms_nm": float(np.mean([res[s]["afm_rms_nm"] for s in
+                                                     ("left_right", "top_bottom")]))})
+        ctx._z.clear()  # runtime below includes integration from scratch
+        ctx._spec = None
+        t0 = time.perf_counter()
+        fn(ctx, mask)
+        res["runtime_ms_per_mpx"] = round((time.perf_counter() - t0) * 1e3 * 1e6 / mask.size, 1)
+        out[name] = res
+    full = None
+    if default in HEIGHT_METHODS:
+        full, par = HEIGHT_METHODS[default][0](ctx, mask)
+        out["default"] = {"method": default, "params": par}
+    return out, full
+
+
+# =============================================================================
 # Residual analysis
 # =============================================================================
 
@@ -302,6 +700,7 @@ class BSDBenchmark:
     z_bsd_nm: np.ndarray | None = None
     z_bsd_poisson_nm: np.ndarray | None = None
     z_bsd_corrected_nm: np.ndarray | None = None  # gain + Z-leak corrected (if it helps)
+    z_bsd_best_nm: np.ndarray | None = None  # default held-out method, calibrated on all AFM
     z_afm_nm: np.ndarray | None = None
     residual: dict = field(default_factory=dict)
     metrics: dict = field(default_factory=dict)
@@ -343,8 +742,15 @@ def _to_nm(stack: AlignedStack, name: str) -> np.ndarray:
 
 
 def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
-                      integrator: str = "frankot_chellappa") -> BSDBenchmark:
-    """BSD composition/height reconstruction and AFM benchmark on one aligned stack."""
+                      integrator: str = "frankot_chellappa",
+                      height_methods: list[str] | tuple | None = ("fc", DEFAULT_METHOD),
+                      default_method: str = DEFAULT_METHOD) -> BSDBenchmark:
+    """BSD composition/height reconstruction and AFM benchmark on one aligned stack.
+
+    ``height_methods`` are scored on spatially held-out AFM pixels
+    (:func:`heldout_benchmark`); ``None`` runs every method in :data:`HEIGHT_METHODS`.
+    The ``default_method`` map calibrated on the whole overlap is ``z_bsd_best_nm``.
+    """
     q = _quads(stack)
     bm = BSDBenchmark("ok", stack.field_id, stack.grid.dx, stack.grid.dy)
     if q is None:
@@ -401,25 +807,51 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
         if gain is None:
             # 2-fold spatial cross-validation: left/right halves
             z1 = frankot_chellappa(ax, ay, dx_nm, dy_nm)
-            half = np.zeros_like(mask)
-            half[:, : mask.shape[1] // 2] = True
+            # balanced split at the median column of the overlap (not the array
+            # middle); each scored half is plane-levelled on its own pixels
+            half = spatial_folds(mask, 1)[0][1] | ~mask
+            halves = [mask & half, mask & ~half]
             g_l = calibrate_gain(z1, z_afm, mask & half)
             g_r = calibrate_gain(z1, z_afm, mask & ~half)
             g = calibrate_gain(z1, z_afm, mask)
             gain_mode = "AFM-calibrated (2-fold CV)"
-            cv = height_metrics(np.where(half, g_r * z1, g_l * z1), z_afm, mask)
+            cv = heldout_metrics(np.where(half, g_r * z1, g_l * z1), z_afm, halves, ssim=True)
             bm.metrics["cross_validated"] = cv
             bm.metrics["gain_fold_spread"] = round(abs(g_l - g_r) / (abs(g) + 1e-30), 4)
             # Z-leak correction: the same 2-fold CV decides whether it is kept
             lb = leak_basis(dec.composition)
             (gl, cl), (gr, cr) = (calibrate_gain_leak(z1, z_afm, lb, mask & half),
                                   calibrate_gain_leak(z1, z_afm, lb, mask & ~half))
-            cv_leak = height_metrics(np.where(half, gr * z1 + cr * lb, gl * z1 + cl * lb),
-                                     z_afm, mask)
+            cv_leak = heldout_metrics(np.where(half, gr * z1 + cr * lb, gl * z1 + cl * lb),
+                                      z_afm, halves, ssim=True)
             bm.metrics["z_leak_corrected_cv"] = cv_leak
             if (cv_leak["rmse_nm"] is not None and cv["rmse_nm"] is not None
                     and cv_leak["rmse_nm"] < 0.95 * cv["rmse_nm"]):
                 leak = calibrate_gain_leak(z1, z_afm, lb, mask)
+            # every method on spatially held-out pixels (two 2-fold splits)
+            methods = list(dict.fromkeys(list(height_methods or HEIGHT_METHODS)
+                                         + [default_method]))
+            ho, best = heldout_benchmark(dec, [stack.layers[n] for n in q],
+                                         np.where(mask, z_afm, np.nan), mask, dx_nm, dy_nm,
+                                         methods=methods, default=default_method)
+            bm.metrics["held_out"] = ho
+            d = ho[default_method]
+            bm.metrics["held_out_default"] = {
+                "method": default_method, "description": d["description"],
+                "pearson_r": d.get("pearson_r"), "rmse_nm": d.get("rmse_nm"),
+                "afm_rms_nm": d.get("afm_rms_nm"),
+                "r_left_right": d["left_right"]["pearson_r"],
+                "r_top_bottom": d["top_bottom"]["pearson_r"],
+                "protocol": "2-fold spatial CV, left/right and top/bottom at the median of "
+                            "the overlap; every parameter fitted on the calibration half; "
+                            "each scored half plane-levelled; mean of the two splits"}
+            bm.z_bsd_best_nm = np.where(valid_q, best, np.nan) if best is not None else None
+            par = ho.get("default", {}).get("params", {})
+            if "orientation" in par:  # chosen by height-domain fit; gain sign fixes ±
+                sw, sx, sy = par["orientation"]
+                sg = 1 if par.get("gain", 1.0) >= 0 else -1
+                bm.metrics["quadrant_orientation"]["height_fit_choice"] = {
+                    "swap_xy": sw, "sign_x": sx * sg, "sign_y": sy * sg}
         else:
             g, gain_mode = gain, "user-supplied"
     ax, ay = _orient(dec.a_x, dec.a_y, orientation)
