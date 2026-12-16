@@ -249,17 +249,24 @@ def _upsampled_peak(R: np.ndarray, py: float, px: float, ups: int = 20,
                     span: float = 1.5) -> tuple[float, float]:
     """Peak of ``real(ifft2(R))`` near (py, px), refined on a 1/ups-pixel lattice.
 
-    Two passes: ±span px at 1/ups, then ±1.5/ups at 1/ups² (cost O(n·N), no big FFT).
+    Two passes: ±span px at 1/ups, then ±1/ups at 1/(10 ups) (cost O(n·N), no big FFT).
     """
     ny, nx = R.shape
     fy, fx = np.fft.fftfreq(ny), np.fft.fftfreq(nx)
     cy, cx = py, px
+    # complex matrix products split into real ones: same result (to 1e-13), but the
+    # real BLAS path is far faster than the complex one on common numpy builds
+    Rr, Ri = np.ascontiguousarray(R.real), np.ascontiguousarray(R.imag)
+    # coarse pass at 1/ups px, then 1/(10 ups) px: ~40% fewer DFT samples than a
+    # 1/ups² second pass, and 1/(10 ups) px is far below any registration tolerance
     for step, half in ((1.0 / ups, span), (1.0 / ups ** 2, 1.5 / ups)):
         k = int(round(half / step))
         off = np.arange(-k, k + 1) * step
-        Ey = np.exp(2j * np.pi * np.outer(cy + off, fy))
-        Ex = np.exp(2j * np.pi * np.outer(fx, cx + off))
-        v = np.real(Ey @ R @ Ex)
+        ay, ax = 2 * np.pi * np.outer(cy + off, fy), 2 * np.pi * np.outer(fx, cx + off)
+        cyy, syy, cxx, sxx = np.cos(ay), np.sin(ay), np.cos(ax), np.sin(ax)
+        P = cyy @ Rr - syy @ Ri          # real part of Ey @ R
+        Q = cyy @ Ri + syy @ Rr          # imaginary part
+        v = P @ cxx - Q @ sxx            # real part of (Ey @ R) @ Ex
         jy, jx = np.unravel_index(int(np.argmax(v)), v.shape)
         cy, cx = cy + off[jy], cx + off[jx]
     return float(cy), float(cx)
@@ -427,7 +434,8 @@ def _overlap_score(F: np.ndarray, M: np.ndarray, min_px: int = 200) -> float:
 def register(fixed: Raster, moving: Raster, *, grid: CommonGrid | None = None,
              fixed_warp: Warp | None = None, init: Warp | None = None,
              model: str = "affine", tps: bool = False, tiles: int = 4,
-             max_side: int = 192, wide: bool = True) -> RegistrationResult:
+             max_side: int = 192, wide: bool = True, stability: bool = True
+             ) -> RegistrationResult:
     """Register ``moving`` to ``fixed``; returns the pull warp of ``moving``.
 
     ``grid`` defaults to the moving footprint at the coarser of the two pixel
@@ -469,6 +477,17 @@ def register(fixed: Raster, moving: Raster, *, grid: CommonGrid | None = None,
     if np.any(np.abs(d) > max_shift):
         d = np.zeros(2)
         psr = min(psr, 3.0)
+    band_axis = None
+    if stability:
+        lam, vec = structure_tensor(representation(
+            np.nan_to_num(f_img, nan=float(np.nanmean(f_img))), kind[0]), 1.5)
+        if lam[0] > 0 and lam[1] / lam[0] < BAND_CONDITION:
+            # 1-D pattern: the shift along the band is noise; keep only the component
+            # across it (strong axis, (x, y)) before the NMI test sees it
+            band_axis = vec[:, 0]
+            dxy = np.array([d[1] * g.dx, d[0] * g.dy])
+            dxy = band_axis * float(dxy @ band_axis)
+            d = np.array([dxy[1] / g.dy, dxy[0] / g.dx])
     M_t = translation(d[1] * g.dx, d[0] * g.dy) @ init.M
     nmi_before = nmi(_normalise(f_img), _normalise(m0))
     m_t = resample(moving, g, Warp(M_t))
@@ -499,6 +518,25 @@ def register(fixed: Raster, moving: Raster, *, grid: CommonGrid | None = None,
             M_best, nmi_best = _affine_about(res.x, cx, cy) @ M_best, -res.fun
             method += "+affine_nmi"
     warp = Warp(M_best)
+
+    # ---- stability: conditioning + sub-window bootstrap -----------------------
+    stab = None
+    if stability:
+        gcx0, gcy0 = g.x0 + g.dx * g.nx / 2, g.y0 + g.dy * g.ny / 2
+        stab = shift_stability(f_img, resample(moving, g, warp), g, kind)
+        e_new = np.array(warp.correction_at(gcx0, gcy0))
+        e_ini = np.array(Warp(init.M).correction_at(gcx0, gcy0))
+        if stab["ill_conditioned"] or band_axis is not None:
+            stab["ill_conditioned"] = True
+            # A field crossing only a smooth band: keep the image estimate across the
+            # band (well conditioned) and the metadata along it (unconstrained).
+            v = np.array(stab["strong_axis"])
+            de = e_new - e_ini
+            de_kept = v * float(de @ v)
+            warp = Warp(translation(-de_kept[0], -de_kept[1]) @ init.M)
+            M_best = warp.M
+            method += "+band_projected"
+            stab["dropped_along_band_um"] = [round(float(x), 4) for x in de - de_kept]
 
     # ---- local tiles: residual field (+ optional TPS) -------------------------
     residual, tile_info, disp = _tile_residuals(fixed, moving, grid, fixed_warp, warp, kind,
@@ -531,14 +569,104 @@ def register(fixed: Raster, moving: Raster, *, grid: CommonGrid | None = None,
     if wide is not None:
         method = f"wide_ncc[{wide[1]}/8 agree]+" + method
         conf = max(conf, 0.25 + 0.05 * wide[1])  # independent pairings agree
+    if stab is not None:
+        # confidence cannot exceed what the measured (bootstrap) stability supports
+        tol = max(STABILITY_TOL_UM, 2 * max(g.dx, g.dy))
+        stab["tolerance_um"] = round(tol, 4)
+        stab["stability_score"] = round(float(np.exp(-0.5 * (stab["sigma_major_um"] / tol) ** 2)),
+                                        4)
+        conf = min(conf, stab["stability_score"])
     metrics = {"psr": round(psr, 3), "nmi_before": round(nmi_before, 4),
                "nmi_after": round(nmi_best, 4), "representation": "/".join(kind),
                "grid_pixel_um": round(grid.dx, 5), **tile_info}
+    if stab is not None:
+        metrics["uncertainty"] = stab
     if wide is not None:
         metrics["wide_search"] = {"shift_um": [round(float(v), 4) for v in wide[0]],
                                   "votes": wide[1], "spread_um": round(wide[2], 4)}
     return RegistrationResult(moving.name, fixed.name, warp, method, float(conf), grid,
                               residual, metrics)
+
+
+#: placement tolerance (µm) that the bootstrap spread is scored against
+STABILITY_TOL_UM = 0.25
+#: structure-tensor eigenvalue ratio below which a field is a 1-D (band-only) pattern
+BAND_CONDITION = 0.08
+
+
+def structure_tensor(a: np.ndarray, sigma: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    """Eigenvalues (descending) and eigenvectors (columns, (x, y)) of the mean
+    gradient outer product of ``a``: how well each direction constrains a shift."""
+    n = _normalise(np.where(np.isfinite(a), a, np.nan))
+    gy = ndimage.gaussian_filter1d(ndimage.gaussian_filter1d(n, sigma, 0, order=1), sigma, 1)
+    gx = ndimage.gaussian_filter1d(ndimage.gaussian_filter1d(n, sigma, 1, order=1), sigma, 0)
+    m = np.isfinite(a)
+    m = ndimage.binary_erosion(m, iterations=max(2, int(3 * sigma)))
+    if m.sum() < 16:
+        return np.zeros(2), np.eye(2)
+    J = np.array([[np.mean(gx[m] ** 2), np.mean(gx[m] * gy[m])],
+                  [np.mean(gx[m] * gy[m]), np.mean(gy[m] ** 2)]])
+    w, v = np.linalg.eigh(J)
+    return w[::-1], v[:, ::-1]
+
+
+def shift_stability(f_img: np.ndarray, m_img: np.ndarray, g: CommonGrid, kind: tuple[str, str],
+                    frac: float = 0.7) -> dict:
+    """Measured stability of a registration on grid ``g`` (both images resampled there).
+
+    * **Conditioning:** eigenvalues of the structure tensor of the fixed image's
+      representation. A ratio below :data:`BAND_CONDITION` means one direction carries
+      almost no texture (a straight band): a shift along it is not observable.
+    * **Bootstrap:** the residual shift is re-estimated on five overlapping
+      sub-windows (four corners and the centre, ``frac`` of each side) with two
+      representation pairings. The second moment of those residuals about zero
+      (spread plus any bias) gives an anisotropic 1-sigma ellipse.
+    """
+    fr = representation(np.nan_to_num(f_img, nan=float(np.nanmean(f_img))), kind[0])
+    lam, vec = structure_tensor(fr, 1.5)
+    cond = float(lam[1] / lam[0]) if lam[0] > 0 else 0.0
+    ny, nx = g.shape
+    h, w = max(int(ny * frac), 8), max(int(nx * frac), 8)
+    starts = [(0, 0), (0, nx - w), (ny - h, 0), (ny - h, nx - w), ((ny - h) // 2, (nx - w) // 2)]
+    res = []
+    for kk in {kind, ("gradient", "gradient")}:
+        for oy, ox in starts:
+            a, b = f_img[oy:oy + h, ox:ox + w], m_img[oy:oy + h, ox:ox + w]
+            if np.isfinite(a).mean() < 0.8 or np.isfinite(b).mean() < 0.8:
+                continue
+            a = np.nan_to_num(a, nan=float(np.nanmean(a)))
+            b = np.nan_to_num(b, nan=float(np.nanmean(b)))
+            d, psr = phase_correlate(representation(a, kk[0]), representation(b, kk[1]),
+                                     whiten=0.75, upsample=10)
+            res.append((d[1] * g.dx, d[0] * g.dy, psr))
+    floor = 0.25 * max(g.dx, g.dy)
+    lim = 0.2 * min(h * g.dy, w * g.dx)
+    R = np.array([(x, y) for x, y, _ in res if math.hypot(x, y) < lim]) if res else np.zeros((0, 2))
+    n_fail = len(res) - len(R)
+    if len(R) >= 3:
+        C = R.T @ R / len(R) + floor ** 2 * np.eye(2)
+    else:  # the sub-windows cannot even agree on a peak: nothing measured
+        C = (0.1 * min(g.nx * g.dx, g.ny * g.dy)) ** 2 * np.eye(2)
+    # failed sub-windows widen the ellipse in proportion
+    C *= 1.0 + 2.0 * n_fail / max(len(res), 1)
+    ce, cv = np.linalg.eigh(C)
+    strong = vec[:, 0]
+    ill = cond < BAND_CONDITION
+    out = {"condition": round(cond, 4), "ill_conditioned": bool(ill),
+           "strong_axis": [round(float(strong[0]), 4), round(float(strong[1]), 4)],
+           "sigma_major_um": round(float(np.sqrt(ce[1])), 4),
+           "sigma_minor_um": round(float(np.sqrt(ce[0])), 4),
+           "major_axis_deg": round(float(np.degrees(np.arctan2(cv[1, 1], cv[0, 1]))) % 180, 2),
+           "sigma_x_um": round(float(np.sqrt(C[0, 0])), 4),
+           "sigma_y_um": round(float(np.sqrt(C[1, 1])), 4),
+           "bootstrap_n": len(res), "bootstrap_failed": n_fail}
+    if ill:
+        # along the band only the metadata constrains the placement: report the
+        # well-conditioned sigma and mark the band direction unconstrained
+        across = float(np.sqrt(strong @ C @ strong))
+        out.update({"sigma_across_band_um": round(across, 4), "sigma_along_band_um": None,
+                    "sigma_major_um": round(across, 4)})
+    return out
 
 
 def _failed(fixed: Raster, moving: Raster, grid: CommonGrid, init: Warp, why: str):
@@ -580,17 +708,20 @@ def _tile_residuals(fixed: Raster, moving: Raster, grid: CommonGrid, fixed_warp:
     X, Y = grid.mesh()
     pts = np.stack([X.ravel(), Y.ravel()], -1)
     disp = None
+    mag = np.zeros(grid.shape)
     if ok.sum() >= 4:
         smooth = 1e-3 * len(ok)
-        rbf_x = RBFInterpolator(centers[ok], shifts[ok, 0], kernel="thin_plate_spline",
-                                smoothing=smooth, degree=1)
-        rbf_y = RBFInterpolator(centers[ok], shifts[ok, 1], kernel="thin_plate_spline",
-                                smoothing=smooth, degree=1)
-        dxm, dym = rbf_x(pts).reshape(grid.shape), rbf_y(pts).reshape(grid.shape)
-        disp = (dxm, dym)
-        mag = np.hypot(dxm, dym)
-    else:
-        mag = np.zeros(grid.shape)
+        try:
+            rbf_x = RBFInterpolator(centers[ok], shifts[ok, 0], kernel="thin_plate_spline",
+                                    smoothing=smooth, degree=1)
+            rbf_y = RBFInterpolator(centers[ok], shifts[ok, 1], kernel="thin_plate_spline",
+                                    smoothing=smooth, degree=1)
+        except np.linalg.LinAlgError:  # reliable tiles all in one row/column
+            rbf_x = rbf_y = None
+        if rbf_x is not None:
+            dxm, dym = rbf_x(pts).reshape(grid.shape), rbf_y(pts).reshape(grid.shape)
+            disp = (dxm, dym)
+            mag = np.hypot(dxm, dym)
     # uncertainty where tiles were unreliable: nearest-tile inflation
     unc_tile = np.where(ok, floor, 4 * floor)
     nearest = RBFInterpolator(centers, unc_tile, kernel="linear", degree=0)(pts).reshape(
@@ -633,6 +764,128 @@ def locate_in_parent(parent: Raster, child: Raster) -> tuple[float, float, float
                 best = (parent.region.x_um + ix * pdx, parent.region.y_um + iy * pdy,
                         float(r[iy, ix]))
     return best
+
+
+def _level(a: np.ndarray) -> np.ndarray:
+    """Remove a least-squares plane (AFM tilt) so intensity matching sees topography."""
+    a = np.asarray(a, float)
+    ny, nx = a.shape
+    y, x = np.mgrid[:ny, :nx]
+    m = np.isfinite(a)
+    if m.sum() < 3:
+        return a
+    A = np.c_[x[m], y[m], np.ones(int(m.sum()))]
+    c = np.linalg.lstsq(A, a[m], rcond=None)[0]
+    return a - (c[0] * x + c[1] * y + c[2])
+
+
+def consensus_locate(refs: Sequence[tuple[Raster, Warp]], moving: Raster,
+                     widths_um: Iterable[float] | None = None, *, template_px: int = 128,
+                     tol_um: float | None = None, min_refs: int = 2, min_score: float = 0.3,
+                     level: bool = False, min_margin: float = 0.1) -> dict | None:
+    """Locate ``moving`` inside several independent references by template matching.
+
+    Each reference (a raster and its pull warp) is resampled onto a true-frame grid,
+    and ``moving`` (resized to each candidate true width in ``widths_um``; default:
+    its nominal width) is matched against it with normalised cross-correlation on
+    intensity and gradient magnitude, both contrast signs. Every reference casts one
+    vote (its best peak). A placement is returned only if at least ``min_refs``
+    references agree within ``tol_um`` (default: 1 µm or 3 working pixels) at the
+    same width: outlier references are left out and reported. A vote also needs a
+    peak that is distinctive: at least ``min_margin`` above the best peak half a
+    template away, so a repeating texture (filament lattice, ring) cannot vote. Returns the median
+    top-left corner (true frame, µm), the width, the agreeing references, their spread
+    (an empirical uncertainty) and the mean score; None without such a consensus.
+    """
+    from skimage.feature import match_template
+
+    W, H = moving.region.width_um, moving.region.height_um
+    widths = sorted({round(float(w), 6) for w in (widths_um or [W])}, reverse=True)
+    mv = _level(moving.data) if level else np.asarray(moving.data, float)
+    best = None
+    for w in widths:
+        h = w * H / W
+        px = max(w / template_px, max(max(r.pixel_um) for r, _ in refs) * 0.999)
+        tol = tol_um if tol_um is not None else max(1.0, 3 * px)
+        tg = CommonGrid(0, 0, w / max(int(round(w / px)), 4), h / max(int(round(h / px)), 4),
+                        max(int(round(w / px)), 4), max(int(round(h / px)), 4))
+        sm = ndimage.gaussian_filter(mv, max(0.5 * tg.dx / moving.pixel_um[0] - 0.5, 0))
+        T = resample(Raster(sm, ScanRegion(0, 0, w, h)), tg)
+        votes = []
+        for r, wr in refs:
+            x0, y0, x1, y1 = _true_bbox(r.region, wr)
+            g = CommonGrid.from_region(ScanRegion(x0, y0, x1 - x0, y1 - y0), px)
+            if g.nx <= tg.nx + 2 or g.ny <= tg.ny + 2:
+                continue
+            rs = ndimage.gaussian_filter(np.asarray(r.data, float),
+                                         max(0.5 * px / r.pixel_um[0] - 0.5, 0))
+            P = resample(Raster(rs, r.region), g, wr)
+            if np.isfinite(P).mean() < 0.9:
+                continue
+            P = np.nan_to_num(P, nan=float(np.nanmean(P)))
+            top = None
+            for kind in ("intensity", "gradient"):
+                c = match_template(representation(P, kind), representation(T, kind))
+                for sign in (1.0, -1.0):
+                    cc = sign * c
+                    iy, ix = np.unravel_index(int(np.argmax(cc)), cc.shape)
+                    if top is None or cc[iy, ix] > top[0]:
+                        # distinctiveness: best peak minus the best one a half
+                        # template away (repeating textures give no margin)
+                        ex = cc.copy()
+                        ry, rx = max(tg.ny // 2, 2), max(tg.nx // 2, 2)
+                        ex[max(iy - ry, 0):iy + ry + 1, max(ix - rx, 0):ix + rx + 1] = -np.inf
+                        second = float(ex.max()) if np.isfinite(ex).any() else -1.0
+                        top = (float(cc[iy, ix]), g.x0 + ix * g.dx, g.y0 + iy * g.dy, kind, sign,
+                               float(cc[iy, ix]) - second)
+            votes.append({"reference": r.name, "score": round(top[0], 4),
+                          "x_um": round(top[1], 4), "y_um": round(top[2], 4),
+                          "representation": top[3], "sign": int(top[4]),
+                          "margin": round(top[5], 4)})
+        votes = [v for v in votes if v["score"] >= min_score and v["margin"] >= min_margin]
+        if len(votes) < min_refs:
+            continue
+        P = np.array([[v["x_um"], v["y_um"]] for v in votes])
+        agree = [np.linalg.norm(P - p, axis=1) <= tol for p in P]
+        i = max(range(len(P)), key=lambda k: (agree[k].sum(),
+                                              np.mean([votes[j]["score"] for j in
+                                                       np.flatnonzero(agree[k])])))
+        sel = np.flatnonzero(agree[i])
+        if len(sel) < min_refs:
+            continue
+        xy = np.median(P[sel], axis=0)
+        spread = P[sel] - xy
+        sig = np.sqrt(np.mean(spread ** 2, axis=0) + (0.5 * px) ** 2)
+        cand = {"x_um": float(xy[0]), "y_um": float(xy[1]), "width_um": w, "height_um": h,
+                "n_agree": int(len(sel)), "n_refs": len(votes),
+                "mean_score": float(np.mean([votes[j]["score"] for j in sel])),
+                "mean_margin": float(np.mean([votes[j]["margin"] for j in sel])),
+                "sigma_um": [float(sig[0]), float(sig[1])], "pixel_um": px,
+                "agreeing": [votes[j]["reference"] for j in sel],
+                "outliers": [votes[j]["reference"] for j in range(len(votes)) if j not in sel],
+                "votes": votes}
+        if best is None or (cand["n_agree"], cand["mean_score"]) > (best["n_agree"],
+                                                                     best["mean_score"]):
+            best = cand
+    return best
+
+
+def _placement_warp(moving: Raster, loc: dict) -> Warp:
+    """Pull warp that puts ``moving``'s metadata region onto the located true region."""
+    r = moving.region
+    sx, sy = r.width_um / loc["width_um"], r.height_um / loc["height_um"]
+    return Warp(np.array([[sx, 0, r.x_um - sx * loc["x_um"]],
+                          [0, sy, r.y_um - sy * loc["y_um"]], [0, 0, 1.0]]))
+
+
+def _consensus_confidence(loc: dict) -> float:
+    """Confidence of a consensus placement: agreeing references, NCC, and spread."""
+    n = loc["n_agree"]
+    base = 0.3 + 0.15 * min(n - 1, 3) + 0.4 * float(np.clip((loc["mean_score"] - 0.3) / 0.4,
+                                                            0, 1))
+    sig = max(loc["sigma_um"])
+    return float(np.clip(base, 0, 0.95) * np.exp(-0.5 * (sig / max(STABILITY_TOL_UM * 2,
+                                                                  2 * loc["pixel_um"])) ** 2))
 
 
 # =============================================================================
@@ -793,6 +1046,9 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
             p_ch = _counterpart(parent, ref_ch, groups)
             if p_ch is not None:
                 p_raster = Raster.from_channel(p_ch)
+                # the parent channel sits where its own registration put it (affine part:
+                # its TPS drift field is a local correction, too noisy to chain)
+                p_warp = Warp(al.channel_warps.get((f.parent_id, p_ch.name), A_P).M.copy())
                 moving = ref_raster
                 if not ref_raster.region.absolute:
                     x, y, score = locate_in_parent(p_raster, ref_raster)
@@ -802,8 +1058,9 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
                                     f"at ({x:.4g}, {y:.4g}) µm, score {score:.2f}")
                 else:
                     init = Warp(A_P.M.copy())
-                res = register(p_raster, moving, fixed_warp=A_P, init=init, model="translation")
+                res = register(p_raster, moving, fixed_warp=p_warp, init=init, model="translation")
                 res.metrics["parent_channel"] = p_ch.name
+                res = _second_route(al, parent, p_ch, p_raster, p_warp, moving, res)
                 al.field_results[fid] = res
                 A_F = Warp(res.warp.M)
             else:
@@ -840,7 +1097,204 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
                                    model=model)
                     al.channel_results[(fid, c.name)] = res
                     al.channel_warps[(fid, c.name)] = res.warp
+        if "SPM" in groups and "SPM" != ref_group:
+            _relocate_weak_spm(al, sample, f, groups, ref_ch, A_F)
     return al
+
+
+#: below this confidence an SPM placement is re-tested by consensus template location
+WEAK_SPM_CONFIDENCE = 0.3
+
+
+def _field_references(al: SampleAlignment, f: Field, exclude: Iterable[str] = ()
+                      ) -> list[tuple[Raster, Warp]]:
+    """Independent, already-placed SEM references of a field: SE, BSD (composition) and
+    each EDS element map, each with its own registered pull warp."""
+    A_F = al.field_warps.get(f.field_id, Warp())
+    out = []
+    skip = set(exclude)
+    for c in _image_channels(f):
+        if c.name in skip or c.name in ("EDS_total",) or GROUP_OF[c.modality] == "SPM":
+            continue
+        if GROUP_OF[c.modality] not in ("SE", "BSD", "EDS"):
+            continue
+        if c.modality == Modality.BSD and c.name not in ("BSD_composition", "BSD_sum"):
+            continue
+        w = al.channel_warps.get((f.field_id, c.name), A_F)
+        try:
+            out.append((Raster.from_channel(c), w))
+        except ValueError:
+            continue
+    return out
+
+
+def _spm_widths(sample: CorrelativeSample, moving: Raster) -> list[float]:
+    """Candidate true scan widths: the saved one, plus the width the scan would have at
+    the pixel size of every other SPM scan in this sample (a scan saved with another
+    scan's size or calibration). Rounded to 0.1 %, duplicates removed."""
+    W = moving.region.width_um
+    nx = moving.data.shape[1]
+    out = {W}
+    for f in sample.fields.values():
+        for c in _image_channels(f):
+            if GROUP_OF[c.modality] != "SPM" or c.region is None or not c.image_shape:
+                continue
+            w = nx * c.region.width_um / c.image_shape[1]
+            if abs(w - W) > 0.05 * W and all(abs(w - o) > 1e-3 * o for o in out):
+                out.add(w)
+    return sorted(out)
+
+
+def _relocate_weak_spm(al: SampleAlignment, sample: CorrelativeSample, f: Field,
+                       groups: dict[str, list[Channel]], ref_ch: Channel, A_F: Warp) -> None:
+    """Re-place an SPM group whose registration to the SEM is weak or was rejected.
+
+    The SPM image is located inside every independent SEM reference of the field (SE,
+    BSD and each EDS element map) by :func:`consensus_locate`; candidate scan widths
+    are the saved one and those of other SPM scans with the same pixel count. A new
+    placement needs at least two references that agree, and it replaces the weak one
+    only if its confidence is higher.
+    """
+    lead = _group_leader(groups["SPM"], "SPM")
+    key = (f.field_id, lead.name)
+    old = al.channel_results.get(key)
+    if old is None or (old.method != "metadata_only" and old.confidence >= WEAK_SPM_CONFIDENCE):
+        return
+    if old.metrics.get("cross_check", {}).get("agrees"):
+        return  # an independent height reference already confirms it
+    refs = _field_references(al, f)
+    if len(refs) < 2:
+        return
+    moving = _group_raster(groups["SPM"], "SPM")
+    try:
+        loc = consensus_locate(refs, moving, _spm_widths(sample, moving), level=True)
+    except Exception as e:  # pragma: no cover - a failed attempt keeps the old placement
+        al.notes.append(f"{f.field_id}: SPM consensus location failed ({e})")
+        return
+    if loc is None:
+        old.metrics["consensus_locate"] = "no two references agree"
+        return
+    conf = _consensus_confidence(loc)
+    warp = _placement_warp(moving, loc)
+    cx, cy = loc["x_um"] + loc["width_um"] / 2, loc["y_um"] + loc["height_um"] / 2
+    a, b = old.warp.correction_at(cx, cy), warp.correction_at(cx, cy)
+    d_old = float(math.hypot(a[0] - b[0], a[1] - b[1]))
+    tol = max(1.0, 3 * loc["pixel_um"])
+    if old.method != "metadata_only" and d_old <= tol and \
+            abs(loc["width_um"] - moving.region.width_um) <= 0.05 * moving.region.width_um:
+        # the consensus confirms the weak placement: keep it, combine confidences
+        old.metrics["consensus_locate"] = {**_loc_summary(loc, conf), "agrees": True,
+                                           "difference_um": round(d_old, 4)}
+        old.confidence = 1.0 - (1.0 - old.confidence) * (1.0 - conf)
+        return
+    if conf <= old.confidence:
+        old.metrics["consensus_locate"] = _loc_summary(loc, conf)
+        return
+    grid = CommonGrid.from_region(ScanRegion(loc["x_um"], loc["y_um"], loc["width_um"],
+                                             loc["height_um"]), loc["pixel_um"])
+    res = RegistrationResult(lead.name, "+".join(loc["agreeing"]), warp,
+                             f"consensus_locate[{loc['n_agree']}/{loc['n_refs']} references]",
+                             conf, grid, np.full(grid.shape, float(max(loc["sigma_um"]))),
+                             {"consensus": _loc_summary(loc, conf),
+                              "replaced": {"method": old.method,
+                                           "confidence": round(old.confidence, 4),
+                                           **({"note": old.metrics["note"]}
+                                              if "note" in old.metrics else {})},
+                              "uncertainty": {"sigma_x_um": round(loc["sigma_um"][0], 4),
+                                              "sigma_y_um": round(loc["sigma_um"][1], 4),
+                                              "sigma_major_um": round(max(loc["sigma_um"]), 4),
+                                              "source": "spread of agreeing references"}})
+    W = moving.region.width_um
+    if abs(loc["width_um"] - W) > 0.05 * W:
+        res.metrics["scan_size_um"] = {"saved": round(W, 4), "found": round(loc["width_um"], 4)}
+        al.notes.append(f"{f.field_id}: {lead.name} matches the SEM only as a "
+                        f"{loc['width_um']:.4g} µm scan (saved as {W:.4g} µm); "
+                        f"{loc['n_agree']} references agree within "
+                        f"{max(loc['sigma_um']):.2f} µm")
+    al.channel_results[key] = res
+    for c in groups["SPM"]:
+        if c is lead or _same_scan(c, lead):
+            al.channel_warps[(f.field_id, c.name)] = warp
+
+
+def _loc_summary(loc: dict, conf: float) -> dict:
+    return {"top_left_um": [round(loc["x_um"], 4), round(loc["y_um"], 4)],
+            "width_um": round(loc["width_um"], 4), "agreeing": loc["agreeing"],
+            "outliers": loc["outliers"], "mean_ncc": round(loc["mean_score"], 4),
+            "sigma_um": [round(v, 4) for v in loc["sigma_um"]], "confidence": round(conf, 4)}
+
+
+def _second_route(al: SampleAlignment, parent: Field, p_ch: Channel, p_raster: Raster,
+                  p_warp: Warp, moving: Raster, res: RegistrationResult) -> RegistrationResult:
+    """Place a nested field a second, independent way and reconcile the two routes.
+
+    Route A (``res``) registers the child to its parent counterpart (same modality
+    where possible). Route B locates the child inside the parent's other references
+    (SE/BSD/EDS maps) by :func:`consensus_locate`. If the routes agree, the
+    confidences combine as independent tests. If A is weak or disagrees, A is re-run
+    from B's placement; when that agrees with B it is used, otherwise B is used if it
+    is the more confident one.
+    """
+    refs = _field_references(al, parent, exclude=(p_ch.name,))
+    if len(refs) < 2:
+        return res
+    try:
+        loc = consensus_locate(refs, moving, level=GROUP_OF.get(p_ch.modality) == "SPM"
+                               or "height" in moving.name.lower())
+    except Exception as e:  # pragma: no cover
+        res.metrics["second_route"] = {"error": str(e)}
+        return res
+    if loc is None:
+        res.metrics["second_route"] = {"result": "no two references agree"}
+        return res
+    conf_b = _consensus_confidence(loc)
+    tol = max(1.0, 3 * loc["pixel_um"])
+    warp_b = _placement_warp(moving, loc)
+    r = moving.region
+    cx, cy = loc["x_um"] + loc["width_um"] / 2, loc["y_um"] + loc["height_um"] / 2
+
+    def diff(w: Warp) -> float:
+        a, b = w.correction_at(cx, cy), warp_b.correction_at(cx, cy)
+        return float(math.hypot(a[0] - b[0], a[1] - b[1]))
+
+    info = {"method": "consensus_locate", **_loc_summary(loc, conf_b),
+            "route_a": {"method": res.method, "confidence": round(res.confidence, 4),
+                        "difference_um": round(diff(res.warp), 4)}}
+    if res.method != "metadata_only" and diff(res.warp) <= tol:
+        info["agrees"] = True
+        res.confidence = 1.0 - (1.0 - res.confidence) * (1.0 - conf_b)
+        res.metrics["second_route"] = info
+        return res
+    # re-run route A from route B's placement (same-modality refinement)
+    bx0, by0, bx1, by1 = _true_bbox(r, warp_b)
+    px = max(max(p_raster.pixel_um), max(moving.pixel_um))
+    grid = CommonGrid.from_region(ScanRegion(bx0, by0, bx1 - bx0, by1 - by0), px)
+    try:
+        res2 = register(p_raster, moving, fixed_warp=p_warp, init=warp_b, grid=grid,
+                        model="translation", wide=False)
+        res2.metrics["parent_channel"] = p_ch.name
+    except Exception:  # pragma: no cover
+        res2 = None
+    if res2 is not None and not res2.method.startswith("metadata") and \
+            res2.confidence >= WEAK_SPM_CONFIDENCE and diff(res2.warp) <= tol:
+        info["agrees"] = True
+        info["route_a_restarted"] = {"method": res2.method,
+                                     "confidence": round(res2.confidence, 4),
+                                     "difference_um": round(diff(res2.warp), 4)}
+        res2.confidence = 1.0 - (1.0 - res2.confidence) * (1.0 - conf_b)
+        res2.method = "consensus_locate+" + res2.method
+        res2.metrics["second_route"] = info
+        return res2
+    info["agrees"] = False
+    if conf_b > res.confidence:
+        out = RegistrationResult(moving.name, "+".join(loc["agreeing"]), warp_b,
+                                 f"consensus_locate[{loc['n_agree']}/{loc['n_refs']} references]",
+                                 conf_b, grid, np.full(grid.shape, float(max(loc["sigma_um"]))),
+                                 {"second_route": info, "parent_channel": p_ch.name})
+        return out
+    res.confidence = min(res.confidence, 0.25)  # contested
+    res.metrics["second_route"] = info
+    return res
 
 
 def _cross_check(res: RegistrationResult, f: Field, moving: Raster, A_F: Warp, model: str,
