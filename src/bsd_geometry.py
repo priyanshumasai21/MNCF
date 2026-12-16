@@ -49,7 +49,8 @@ from .registration import AlignedStack
 __all__ = ["BSDDecomposition", "decompose", "frankot_chellappa", "poisson_integrate",
            "plane_level", "height_metrics", "calibrate_gain", "best_orientation",
            "geometry_composition_residual", "BSDBenchmark", "leak_basis",
-           "calibrate_gain_leak", "run_bsd_benchmark",
+           "calibrate_gain_leak", "ridge_features", "fit_ridge_residual", "footprint_folds",
+           "run_bsd_benchmark",
            "frankot_chellappa_tikhonov", "row_level", "spatial_folds", "heldout_metrics",
            "composition_phases", "QuadrantModel", "fit_quadrant_model",
            "invert_quadrant_model", "HEIGHT_METHODS", "DEFAULT_METHOD", "heldout_benchmark",
@@ -641,6 +642,117 @@ def heldout_benchmark(dec: BSDDecomposition, qs, z_afm: np.ndarray, mask: np.nda
 
 
 # =============================================================================
+# Learned residual correction (ridge)
+# =============================================================================
+
+RIDGE_ALPHAS = (1e-2, 1e-1, 1.0, 10.0, 100.0, 1000.0)
+
+
+def ridge_features(a_x: np.ndarray, a_y: np.ndarray, comp: np.ndarray,
+                   base: np.ndarray) -> np.ndarray:
+    """Standardised multiscale features for the residual ``z_AFM - base``.
+
+    Oriented asymmetries, ln C, |grad ln C| and asymmetry magnitude at four scales, plus
+    the base height and the curvature of ln C (23 channels).
+    """
+    ax, ay, lnc, b = _fill(a_x), _fill(a_y), _fill(leak_basis(comp)), _fill(base)
+    b = (b - np.mean(b)) / (np.std(b) + 1e-12)
+    chans = []
+    for s in (0.0, 1.0, 3.0, 8.0):
+        f = (lambda a, s=s: ndimage.gaussian_filter(a, s)) if s else (lambda a: a)
+        lx, ly = np.gradient(f(lnc))
+        chans += [f(ax), f(ay), f(lnc), np.hypot(lx, ly), f(np.hypot(ax, ay))]
+    chans += [b, ndimage.gaussian_filter(b, 3.0),
+              ndimage.laplace(ndimage.gaussian_filter(lnc, 1.0))]
+    F = np.stack(chans, 0)
+    mu = F.reshape(F.shape[0], -1).mean(1)[:, None, None]
+    sd = F.reshape(F.shape[0], -1).std(1)[:, None, None] + 1e-12
+    return (F - mu) / sd
+
+
+def _ridge_solve(X: np.ndarray, y: np.ndarray, alpha: float) -> np.ndarray:
+    """Ridge with an unpenalised intercept (last coefficient)."""
+    xm, ym = X.mean(0), y.mean()
+    Xc = X - xm
+    w = np.linalg.solve(Xc.T @ Xc + alpha * len(y) * np.eye(X.shape[1]), Xc.T @ (y - ym))
+    return np.r_[w, ym - xm @ w]
+
+
+def _level_rmse(p: np.ndarray, z: np.ndarray, m: np.ndarray) -> float:
+    d = plane_level(p, m)[m] - plane_level(z, m)[m]
+    return float(np.sqrt(np.mean(d ** 2)))
+
+
+def fit_ridge_residual(F: np.ndarray, residual: np.ndarray, base: np.ndarray,
+                       z_afm: np.ndarray, fit: np.ndarray, val: np.ndarray,
+                       max_px: int = 60000, seed: int = 0) -> dict:
+    """Ridge model of the residual, with its strength and a shrink factor chosen on ``val``.
+
+    The ridge penalty is picked from :data:`RIDGE_ALPHAS` and the correction is then
+    scaled by ``shrink`` in [0, 1], both by plane-levelled RMSE on the validation pixels.
+    A correction that does not help on ``val`` gets ``shrink = 0``.
+    """
+    rng = np.random.default_rng(seed)
+    ys, xs = np.where(fit & np.isfinite(residual))
+    if ys.size > max_px:
+        i = rng.choice(ys.size, max_px, replace=False)
+        ys, xs = ys[i], xs[i]
+    X, y = F[:, ys, xs].T, residual[ys, xs]
+    flat = F.reshape(F.shape[0], -1).T
+    vm = val & np.isfinite(z_afm) & np.isfinite(base)
+    best = None
+    for a in RIDGE_ALPHAS:
+        w = _ridge_solve(X, y, a)
+        corr = (flat @ w[:-1] + w[-1]).reshape(base.shape)
+        for k in np.linspace(0, 1, 11):
+            e = _level_rmse(base + k * corr, z_afm, vm)
+            if best is None or e < best[0] - 1e-9:
+                best = (e, a, float(k), w)
+    _, a, k, w = best
+    return {"alpha": a, "shrink": k, "weights": w}
+
+
+def _apply_ridge(F: np.ndarray, model: dict) -> np.ndarray:
+    w = model["weights"]
+    flat = F.reshape(F.shape[0], -1).T
+    return model["shrink"] * (flat @ w[:-1] + w[-1]).reshape(F.shape[1:])
+
+
+def footprint_folds(mask: np.ndarray) -> list[tuple[str, np.ndarray, np.ndarray, str]]:
+    """Held-out halves of the AFM footprint (its bounding box), both ways, along x and y.
+
+    Returns ``(name, train, test, axis)``. Splitting the footprint rather than the image
+    keeps the halves balanced when the AFM covers only part of the SEM field.
+    """
+    ys, xs = np.where(mask)
+    xm, ym = (xs.min() + xs.max() + 1) // 2, (ys.min() + ys.max() + 1) // 2
+    left = np.zeros_like(mask)
+    left[:, :xm] = True
+    top = np.zeros_like(mask)
+    top[:ym, :] = True
+    a, b, c, d = left & mask, ~left & mask, top & mask, ~top & mask
+    return [("left->right", a, b, "x"), ("right->left", b, a, "x"),
+            ("top->bottom", c, d, "y"), ("bottom->top", d, c, "y")]
+
+
+def _validation_strip(train: np.ndarray, test: np.ndarray, axis: str
+                      ) -> tuple[np.ndarray, np.ndarray]:
+    """Split ``train`` into fit and the quarter-width strip nearest the held-out half."""
+    ax = 0 if axis == "x" else 1  # collapse rows (x) or columns (y)
+    idx = np.where(train.any(ax))[0]
+    lo, hi = idx.min(), idx.max() + 1
+    w = max((hi - lo) // 4, 1)
+    t = np.where(test.any(ax))[0]
+    cut = slice(hi - w, hi) if t.mean() > (lo + hi) / 2 else slice(lo, lo + w)
+    val = np.zeros_like(train)
+    if axis == "x":
+        val[:, cut] = train[:, cut]
+    else:
+        val[cut, :] = train[cut, :]
+    return train & ~val, val
+
+
+# =============================================================================
 # Residual analysis
 # =============================================================================
 
@@ -701,6 +813,7 @@ class BSDBenchmark:
     z_bsd_poisson_nm: np.ndarray | None = None
     z_bsd_corrected_nm: np.ndarray | None = None  # gain + Z-leak corrected (if it helps)
     z_bsd_best_nm: np.ndarray | None = None  # default held-out method, calibrated on all AFM
+    z_bsd_ridge_nm: np.ndarray | None = None  # + learned ridge residual (if it helps)
     z_afm_nm: np.ndarray | None = None
     residual: dict = field(default_factory=dict)
     metrics: dict = field(default_factory=dict)
@@ -744,12 +857,21 @@ def _to_nm(stack: AlignedStack, name: str) -> np.ndarray:
 def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                       integrator: str = "frankot_chellappa",
                       height_methods: list[str] | tuple | None = ("fc", DEFAULT_METHOD),
-                      default_method: str = DEFAULT_METHOD) -> BSDBenchmark:
+                      default_method: str = DEFAULT_METHOD,
+                      ridge_correction: bool = False) -> BSDBenchmark:
     """BSD composition/height reconstruction and AFM benchmark on one aligned stack.
 
     ``height_methods`` are scored on spatially held-out AFM pixels
     (:func:`heldout_benchmark`); ``None`` runs every method in :data:`HEIGHT_METHODS`.
     The ``default_method`` map calibrated on the whole overlap is ``z_bsd_best_nm``.
+
+    ``ridge_correction`` adds a learned ridge model of the residual ``AFM - z_default``
+    (the ``default_method`` map) on multiscale features (:func:`ridge_features`). It is
+    cross-validated on 4 halves of the AFM footprint (:func:`footprint_folds`) and kept
+    only if it improves both the mean held-out RMSE and r of that map on the same folds.
+    Tuned on the real package (docs/HEIGHT_MODEL_TUNING.md), it helps the broad PS/LDPE
+    polymer field and not brass or the fine polymer field, so the pipeline enables it
+    for broad polymer fields only.
     """
     q = _quads(stack)
     bm = BSDBenchmark("ok", stack.field_id, stack.grid.dx, stack.grid.dy)
@@ -852,6 +974,10 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                 sg = 1 if par.get("gain", 1.0) >= 0 else -1
                 bm.metrics["quadrant_orientation"]["height_fit_choice"] = {
                     "swap_xy": sw, "sign_x": sx * sg, "sign_y": sy * sg}
+            if ridge_correction:
+                _ridge_benchmark(bm, dec, [stack.layers[n] for n in q], ax, ay,
+                                 np.where(mask, z_afm, np.nan), mask, dx_nm, dy_nm,
+                                 default_method)
         else:
             g, gain_mode = gain, "user-supplied"
     ax, ay = _orient(dec.a_x, dec.a_y, orientation)
@@ -890,6 +1016,58 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                 "quadrant asymmetry is partly absorbed by the gain calibration, so the Z-biased "
                 "fraction is a lower bound")
     return bm
+
+
+def _ridge_benchmark(bm: BSDBenchmark, dec: BSDDecomposition, qs, ax, ay, z_afm, mask,
+                     dx_nm: float, dy_nm: float, method: str = DEFAULT_METHOD) -> None:
+    """Cross-validate a ridge residual on top of the ``method`` height map (the default
+    held-out method) on 4 footprint halves; keep it only if it beats that map on the same
+    folds in both mean RMSE and mean r. ``z_afm`` is NaN outside ``mask``."""
+    ctx = _Ctx(dec, qs, z_afm, dx_nm, dy_nm)
+    base_of = lambda cal: HEIGHT_METHODS[method][0](ctx, cal)[0]  # noqa: E731
+    folds_out, shrinks, alphas = [], [], []
+    for name, train, test, axis in footprint_folds(mask):
+        fit, val = _validation_strip(train, test, axis)
+        base_fit = base_of(fit)
+        mdl = fit_ridge_residual(ridge_features(ax, ay, dec.composition, base_fit),
+                                 z_afm - base_fit, base_fit, z_afm, fit, val)
+        base_tr = base_of(train)
+        z = base_tr + _apply_ridge(ridge_features(ax, ay, dec.composition, base_tr), mdl)
+        mb, mr = height_metrics(base_tr, z_afm, test), height_metrics(z, z_afm, test)
+        folds_out.append({"fold": name, "base_r": mb["pearson_r"], "ridge_r": mr["pearson_r"],
+                          "base_rmse_nm": mb["rmse_nm"], "ridge_rmse_nm": mr["rmse_nm"],
+                          "shrink": mdl["shrink"], "alpha": mdl["alpha"]})
+        shrinks.append(mdl["shrink"])
+        alphas.append(mdl["alpha"])
+    mean = lambda k: float(np.mean([f[k] for f in folds_out]))  # noqa: E731
+    cv = {"base_r": mean("base_r"), "ridge_r": mean("ridge_r"),
+          "base_rmse_nm": mean("base_rmse_nm"), "ridge_rmse_nm": mean("ridge_rmse_nm")}
+    keep = (cv["ridge_rmse_nm"] < cv["base_rmse_nm"] and cv["ridge_r"] >= cv["base_r"]
+            and max(shrinks) > 0)
+    bm.metrics["ridge"] = {"kept": bool(keep), "base_method": method, "cv_4fold": cv,
+                           "folds": folds_out}
+    if not keep:
+        bm.notes.append(f"ridge residual correction tried and not kept: 4-fold held-out r "
+                        f"{cv['base_r']:.3f} -> {cv['ridge_r']:.3f}, RMSE "
+                        f"{cv['base_rmse_nm']:.2f} -> {cv['ridge_rmse_nm']:.2f} nm")
+        return
+    # final model on all AFM pixels, with the folds' median penalty and shrink
+    base = base_of(mask)
+    F = ridge_features(ax, ay, dec.composition, base)
+    ys, xs = np.where(mask)
+    rng = np.random.default_rng(0)
+    if ys.size > 60000:
+        i = rng.choice(ys.size, 60000, replace=False)
+        ys, xs = ys[i], xs[i]
+    w = _ridge_solve(F[:, ys, xs].T, (z_afm - base)[ys, xs], float(np.median(alphas)))
+    mdl = {"weights": w, "shrink": float(np.median(shrinks))}
+    valid = np.isfinite(dec.a_x) & np.isfinite(dec.a_y)
+    bm.z_bsd_ridge_nm = np.where(valid, base + _apply_ridge(F, mdl), np.nan)
+    bm.metrics["ridge"].update({"alpha": float(np.median(alphas)), "shrink": mdl["shrink"]})
+    bm.metrics["ridge_corrected"] = height_metrics(bm.z_bsd_ridge_nm, z_afm, mask)
+    bm.notes.append(f"ridge residual correction kept: 4-fold held-out r {cv['base_r']:.3f} -> "
+                    f"{cv['ridge_r']:.3f}, RMSE {cv['base_rmse_nm']:.2f} -> "
+                    f"{cv['ridge_rmse_nm']:.2f} nm")
 
 
 def dihedral_options() -> list[tuple]:

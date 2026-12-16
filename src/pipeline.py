@@ -86,6 +86,17 @@ def input_hash(sample: CorrelativeSample) -> str:
     return h.hexdigest()
 
 
+# Fields where the learned ridge residual correction is switched on. Tuned on the real
+# FusionScope package with held-out halves (docs/HEIGHT_MODEL_TUNING.md): it improves the
+# broad PS/LDPE field clean and under noise, AFM shift and binning, but not brass or the
+# fine polymer field. run_bsd_benchmark still keeps it only if its own CV says it helps.
+RIDGE_CORRECTION_FIELDS = {("ps_ldpe", "broad_area")}
+
+
+def use_ridge_correction(sample_type: str, field_id: str) -> bool:
+    return (sample_type, field_id) in RIDGE_CORRECTION_FIELDS
+
+
 def run_sample(sample: CorrelativeSample, *, tps_spm: bool = True,
                max_rois_per_field: int = 6, max_total: int = 12) -> SampleResult:
     t = {}
@@ -110,7 +121,8 @@ def run_sample(sample: CorrelativeSample, *, tps_spm: bool = True,
     bms = {}
     for fid, st in stacks.items():
         try:
-            bms[fid] = run_bsd_benchmark(st)
+            bms[fid] = run_bsd_benchmark(st, ridge_correction=use_ridge_correction(
+                sample.sample_type, fid))
         except Exception as e:
             errors.append(f"{fid}: BSD benchmark failed: {e}")
     t["bsd_benchmark"] = time.perf_counter() - t0
