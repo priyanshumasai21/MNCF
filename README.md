@@ -321,23 +321,23 @@ Browser workbench (`site/workbench/core.js`), phantom seeds 1–6, pixel errors:
 
 A full workbench run on the 512 px brass set, with every output file, is in
 [docs/examples/workbench_brass_512](docs/examples/workbench_brass_512/): AFM found at
-(2.181, −1.307) µm against a true (2.18, −1.31), EDS at (−0.740, 0.548) against (−0.75, 0.56).
+(2.184, −1.309) µm against a true (2.18, −1.31), EDS at (−0.750, 0.553) against (−0.75, 0.56).
 The same run on the low-contrast polymer set is in
 [docs/examples/workbench_polymer_low_contrast](docs/examples/workbench_polymer_low_contrast/): AFM found at
-(1.403, 0.899) µm against a true (1.4, 0.9), EDS at (0.422, −0.374) against (0.4, −0.3); BSD height
-agrees with AFM at r 0.89 (0.99 on brass) because the relief is small.
-On [the noisy set](docs/examples/workbench_noisy/) (five times the detector noise) AFM is still found within
-0.02 µm, but EDS is 0.14 µm out while its confidence reads 1.00: even noise does not lower the
-peak-to-sidelobe ratio, so check EDS by eye on noisy data.
+(1.401, 0.910) µm against a true (1.4, 0.9), EDS at (0.404, −0.304) against (0.4, −0.3); BSD height
+agrees with AFM at r 0.93 (0.99 on brass) because the relief is small.
+On [the noisy set](docs/examples/workbench_noisy/) (five times the detector noise) AFM is found within
+0.02 µm and EDS within 0.022 µm. EDS confidence reads 1.00 whatever the noise (even noise does not lower the
+peak-to-sidelobe ratio), so check EDS by eye on noisy data.
 On [the Zn-map large-shift set](docs/examples/workbench_zn_map_large_shift/) a 6 µm AFM offset is found
-within 0.02 µm, and the Zn map (bright on the heavy phase) registers without a "contrast inverted" note.
+within 0.006 µm, and the Zn map (bright on the heavy phase) registers without a "contrast inverted" note.
 On [the mixed formats and sizes set](docs/examples/workbench_mixed_formats_sizes/) (8-bit PNG SE at 520 × 400,
-16-bit TIFF BSD, CSV EDS, 300 px float TIFF AFM) every file loads and AFM is found within 0.004 µm.
+16-bit TIFF BSD, CSV EDS, 300 px float TIFF AFM) every file loads and AFM is found within 0.002 µm.
 On [the no-quadrants set](docs/examples/workbench_no_quadrants/) (one combined BSD image) there is no BSD height,
-so AFM is matched to SE and lands about 0.22 µm off with a "check by eye" note.
-On [the standard shifted brass set](docs/examples/workbench_brass_shifted/) AFM and EDS both land within 0.01 µm
+so AFM is matched to SE through the AFM slope magnitude and lands 0.035 µm off.
+On [the standard shifted brass set](docs/examples/workbench_brass_shifted/) AFM and EDS both land within 0.02 µm
 and BSD height matches AFM at r 0.99.
-On [the aligned brass control](docs/examples/workbench_brass_aligned/) (no offsets added) no channel moves more than 0.01 µm,
+On [the aligned brass control](docs/examples/workbench_brass_aligned/) (no offsets added) no channel moves more than 0.012 µm,
 so the workbench invents no shift.
 
 **Tuned on 17 December 2026** ([docs/WORKBENCH_TUNING.md](docs/WORKBENCH_TUNING.md)). Settings were chosen on 30
@@ -355,7 +355,7 @@ The no-quadrants set goes from 0.871 to 0.970 (AFM now 0.035 µm off instead of 
 pre-blur for EDS and AFM registration (milder whitening for EDS), 1 px smoothing of the BSD slopes before
 integration and of the BSD image before the phase split, and, without quadrants, matching the AFM slope
 magnitude to SE as well as the AFM height and keeping the sharper peak. The phase check now reports precision,
-recall and F1. The example folders above were made before this tuning, so their numbers are the "before" ones.
+recall and F1. The example folders above were regenerated with the tuned workbench.
 Reproduce with `tools/workbench_tune.html`.
 
 What changed in the workbench:
