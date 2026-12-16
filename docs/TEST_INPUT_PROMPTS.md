@@ -81,8 +81,8 @@ Paste one of these into Claude Code (or another coding assistant) in this reposi
 |---|---|
 | `brass_shifted` | AFM about (+2.18, −1.31) µm and EDS about (−0.75, +0.56) µm, recovered within ~0.05 and ~0.1 µm; BSD height vs AFM r ≈ 0.97 |
 | `brass_aligned` | every offset ≈ (0, 0) |
-| `polymer_low_contrast` | AFM still exact; EDS confidence low with a "weak peak" note; composition uncertainty high in the planner |
-| `noisy` | AFM still found; EDS confidence drops to ~0.3 |
+| `polymer_low_contrast` | AFM still exact; EDS within ~0.1 µm with confidence ~0.97; BSD height weaker (r ≈ 0.89); composition uncertainty high in the planner |
+| `noisy` | AFM still within ~0.05 µm; EDS about 0.15 µm off while its confidence stays near 1 (even noise does not lower the peak-to-sidelobe ratio), so check the EDS wipe view by eye |
 | `zn_map_large_shift` | AFM ≈ (+5.2, −3.1) µm; the Zn map registers with no "contrast inverted" note (a Cu map gets one) |
 | `mixed_formats_sizes` | every file loads (PNG, 16-bit and float TIFF, CSV); the non-square note appears; results as `brass_shifted` |
 | `no_quadrants` | no BSD height; AFM registered to SE with ~0.4 µm error and a "check by eye" note |
