@@ -87,5 +87,5 @@ The phase check now also reports precision (share of pixels called heavy that ar
   fail: very noisy, low-contrast BSD, where the BSD reference itself is mostly noise; and the 2 px-block
   EDS cases, where the block sampling in the surprise generator itself shifts the map by half a
   pixel, so part of that error is in the test data, not the workbench.
-- The example folders in `docs/examples/workbench_*` were made with the workbench before this
-  tuning; their numbers are the "before" column.
+- The example folders in `docs/examples/workbench_*` were regenerated with the tuned workbench;
+  each README gives its before and after accuracy score.
