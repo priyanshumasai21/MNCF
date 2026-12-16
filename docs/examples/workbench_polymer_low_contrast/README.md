@@ -14,49 +14,53 @@ The workbench was run with its default settings:
 - time budget 60 min
 - 4 × 4 regions
 
-This run used the workbench as updated on 16 December 2026 (sub-pixel Gauss-Newton registration and scoring against the correct answer). The set was opened with its Load button, so `truth.json` and the truth maps came in with the images. Analysis took 232 ms in the browser. For the brass example, see [workbench_brass_512](../workbench_brass_512/).
+This run used the workbench as tuned on 17 December 2026 (smoother EDS and AFM registration, 1 px slope and phase smoothing; see [WORKBENCH_TUNING.md](../../WORKBENCH_TUNING.md)). Its accuracy score here is 0.978, against 0.948 with the 16 December version. The set was opened with its Load button, so `truth.json` and the truth maps came in with the images. For the brass example, see [workbench_brass_512](../workbench_brass_512/).
 
 ## Results against the known answer
 
 | | Found | Truth (`truth.json`) | Confidence |
 |---|---|---|---|
-| AFM offset (µm) | (1.398, 0.902) | (1.4, 0.9) | 0.94 |
-| EDS offset (µm) | (0.428, −0.300) | (0.4, −0.3) | 0.97 |
+| AFM offset (µm) | (1.401, 0.910) | (1.4, 0.9) | 0.83 |
+| EDS offset (µm) | (0.404, −0.304) | (0.4, −0.3) | 0.97, contrast inverted |
 | SE offset (µm) | (−0.007, 0.007) | (0, 0) | 1.00 |
 
 - **BSD-derived height vs AFM:**
-  - r 0.886, RMSE 0.65, on 10.0 units of relief.
-  - Calibrated on one half and scored on the other: r 0.866, RMSE 0.73.
+  - r 0.934, RMSE 0.51, on 10.1 units of relief.
+  - Calibrated on one half and scored on the other: r 0.928, RMSE 0.53.
   - The composition leak correction was not needed.
 - **Pixels the AFM covers:**
   - BSD and AFM agree on 91%.
   - Z-biased: 1%.
   - AFM needed: 8%.
 - **Plan:**
-  - Composition is the main source of uncertainty in 15 of the 16 regions, with uncertainties between 0.20 and 0.33.
-  - The schedule is 14 measurements in 54.7 of the 60 min: AFM frames on R2, R5 and R11, and eleven point EDS spectra.
+  - Composition is the main source of uncertainty in 15 of the 16 regions, which range from 0.34 (R9) down to 0.19 (R16).
+  - The schedule is 13 measurements in 54.3 of the 60 min:
+    - AFM frames on R5, R9 and R13
+    - ten point EDS spectra
 
 ## Compared with brass
 
 The set's README predicts three things, and the run shows all three:
 
-- **Registration still works:** AFM is found as precisely as on brass. EDS is 0.03 µm out, against about 0.015 µm on brass.
-- **BSD height is weaker:** r 0.89 against 0.99, because the relief is small.
-- **Composition uncertainty is high:** composition drives the uncertainty in almost every region, so the plan leans on cheap point spectra.
+- **Registration still works:** AFM is found within 0.010 µm and EDS within 0.005 µm, as close as on brass (0.007 µm EDS). Before tuning, EDS here was 0.03 µm out.
+- **BSD height is weaker:** r 0.93 against 0.99, because the relief is small. Slope smoothing raised it from 0.89.
+- **Composition uncertainty is high:** composition drives the uncertainty in 15 of the 16 regions, so the plan leans on cheap point spectra.
 
 `report.json` carries the truth in `ground_truth` (from `truth.json`) and the scores in `accuracy`.
 
 ## Accuracy against the correct answer
 
-The workbench scores its own result against the set's truth: 5 of 5 checks correct, accuracy score 0.948 (1 = exact). An offset check passes when it is within 0.234 µm, one grid pixel.
+The workbench scores its own result against the set's truth: 5 of 5 checks correct, accuracy score 0.978 (1 = exact), against 0.948 before the 17 December tuning. An offset check passes when it is within 0.234 µm, one grid pixel.
 
 | Check | Score | Error |
 |---|---|---|
-| AFM offset | 0.994 | 0.003 µm |
-| EDS offset | 0.940 | 0.028 µm |
-| BSD height vs true height | 0.910 | 0.56 nm |
-| AFM after registration vs true height | 0.971 | 0.33 nm |
-| Heavy phase from BSD vs true phase | 0.925 | — |
+| AFM offset | 0.980 | 0.010 µm |
+| EDS offset | 0.988 | 0.005 µm |
+| BSD height vs true height | 0.961 | 0.37 nm |
+| AFM after registration vs true height | 0.969 | 0.34 nm |
+| Heavy phase from BSD vs true phase | 0.992 | — |
+
+The heavy-phase check compares the BSD composition map, smoothed by 1 px before thresholding, with the true phase map: IoU 0.985, precision 0.986, recall 0.999, F1 0.992.
 
 ## Files
 
