@@ -3,7 +3,7 @@
 Submission for **Challenge 1.22** (Quantum Design USA), *Machine Learning for Microscopy
 Hackathon 3*, Dec 15–17 2026.
 
-**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md) · **Example outputs:** workbench runs on [the 512 px brass set](docs/examples/workbench_brass_512/), [the low-contrast polymer set](docs/examples/workbench_polymer_low_contrast/) and [the noisy set](docs/examples/workbench_noisy/) (report, region plan, figures and the full results bundle for each)
+**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md) · **Example outputs:** workbench runs on [the 512 px brass set](docs/examples/workbench_brass_512/), [the low-contrast polymer set](docs/examples/workbench_polymer_low_contrast/), [the noisy set](docs/examples/workbench_noisy/) and [the Zn-map large-shift set](docs/examples/workbench_zn_map_large_shift/) (report, region plan, figures and the full results bundle for each)
 
 The aim is an evidence-based correlative workflow for SE, 4-quadrant BSD, EDS and
 AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
@@ -320,6 +320,8 @@ agrees with AFM at r 0.89 (0.99 on brass) because the relief is small.
 On [the noisy set](docs/examples/workbench_noisy/) (five times the detector noise) AFM is still found within
 0.02 µm, but EDS is 0.14 µm out while its confidence reads 1.00: even noise does not lower the
 peak-to-sidelobe ratio, so check EDS by eye on noisy data.
+On [the Zn-map large-shift set](docs/examples/workbench_zn_map_large_shift/) a 6 µm AFM offset is found
+within 0.02 µm, and the Zn map (bright on the heavy phase) registers without a "contrast inverted" note.
 
 What changed in the workbench:
 
