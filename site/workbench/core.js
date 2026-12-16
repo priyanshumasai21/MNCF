@@ -172,6 +172,8 @@ export function phaseCorrelate(ref, mov, n = N, opts = {}) {
   // PSR separates true pairs (EDS, AFM: 19-55 on the phantom) from unrelated images (4-10)
   // far better than the peak ratio; 8 -> 0, 20 -> 1
   const confidence = Math.max(0, Math.min(1, (psr - 8) / 12));
+  // The PSR scale above was calibrated with the default blur / whitening. Callers that use other
+  // settings for the offset take the confidence from a default-settings run (registrationConfidence).
   let r = Math.abs(pearson(ref, shiftImage(mov, dx, dy, n), interiorMask(dx, dy, n))), refined = false;
   // Gauss-Newton refinement on the pixels (benchmark over 20 phantoms: AFM 0.027 -> 0.010 px,
   // EDS 0.135 -> 0.058 px mean error). Only for pairs that measure the same quantity (aligned
@@ -243,6 +245,13 @@ function upsampledPeak(Rr, Ri, cx, cy, sign, ups, n) {
   }
   return [cx, cy];
 }
+// Offset with the channel's tuned settings, confidence on the calibrated default-settings scale.
+export function registerChannel(ref, mov, opts = {}, n = N) {
+  const pc = phaseCorrelate(ref, mov, n, opts);
+  if (!opts || !Object.keys(opts).length) return pc;
+  const p0 = phaseCorrelate(ref, mov, n, { refine: false });
+  return { ...pc, psrTuned: pc.psr, psr: p0.psr, confidence: p0.confidence };
+}
 export function interiorMask(dx, dy, n = N) {
   const m = new Uint8Array(n * n), pad = 8;
   const x0 = Math.max(pad, Math.ceil(dx) + pad), x1 = Math.min(n - pad, n + Math.floor(dx) - pad);
@@ -273,7 +282,10 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
   for (let k = 0; k < n * n; k++) { sx[k] -= mx; sy[k] -= my; }
   const fx = slopeSmooth ? blur(sx, slopeSmooth, n) : sx, fy = slopeSmooth ? blur(sy, slopeSmooth, n) : sy;
   const height = planeLevel(frankotChellappa(fx, fy, n), n);
-  return { comp, sx, sy, height };
+  // SE is registered to the slope of the unsmoothed height: smoothing moved its sharpest edges
+  // (512 px brass set: SE 0.003 -> 0.33 µm off with the smoothed height).
+  const heightSharp = slopeSmooth ? planeLevel(frankotChellappa(sx, sy, n), n) : height;
+  return { comp, sx, sy, height, heightSharp };
 }
 // Frankot-Chellappa with a mirror boundary. The mirror-extended 2n FFT it used to run is
 // equivalent to a DCT (height) / DST (slopes) on the n grid: same result to 1e-9, ~3x faster.

@@ -582,7 +582,7 @@ function analyse() {
   // SE contrast is mostly slope (and edges), not composition: match it to the slope magnitude
   // of the BSD height when there is one (on brass: PSR 157 vs 8 against the BSD sum).
   let slopeMag = null;
-  if (height) { const g = C.gradient(height); slopeMag = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); }
+  if (height) { const g = C.gradient(result.sep.heightSharp || height); slopeMag = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); }
   const refFor = c => {
     if (c.role === 'AFM') return height ? ['BSD-derived height', height] : (by('SE')[0] ? ['SE', by('SE')[0].grid] : [refName, comp]);
     if (c.role === 'SE' && slopeMag) return ['BSD slope |∇h|', slopeMag];
@@ -592,13 +592,13 @@ function analyse() {
     if (q.includes(c) || c.grid === comp) { reg.push({ name: c.name, role: c.role, ref: '—', dx: 0, dy: 0, confidence: null, r: null, note: q.includes(c) ? 'same scan as the reference' : 'reference' }); aligned[c.name] = c.grid; continue; }
     const src = c.role === 'AFM' ? C.planeLevel(c.grid) : c.grid;
     const [rn, ref] = refFor(c);
-    let pc = C.phaseCorrelate(ref, src, C.N, C.REG_OPTS[c.role] || {});
+    let pc = C.registerChannel(ref, src, C.REG_OPTS[c.role] || {});
     let via = rn;
     // Without a BSD height, AFM is matched to SE. SE brightness follows surface slope, so also match
     // the AFM slope magnitude to SE and keep the sharper peak (no-quadrant phantoms: 0.77 -> 0.97).
     if (c.role === 'AFM' && !height && by('SE')[0]) {
       const g = C.gradient(C.blur(src, 1)), mag = g.gx.map((v, i) => Math.hypot(v, g.gy[i]));
-      const p2 = C.phaseCorrelate(by('SE')[0].grid, mag, C.N, { ...(C.REG_OPTS.AFM || {}), blur: 1 });
+      const p2 = C.registerChannel(by('SE')[0].grid, mag, { ...(C.REG_OPTS.AFM || {}), blur: 1 });
       if (p2.psr > pc.psr) { pc = p2; via = 'SE vs AFM slope |∇h|'; }
     }
     if (pc.confidence < 0.05) { // no peak above the side lobes: a shift would be a guess
