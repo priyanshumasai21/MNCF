@@ -17,6 +17,14 @@ Everything goes into ``benchmark_summary.json``. The exit code is 1 if any check
 
 from __future__ import annotations
 
+import os
+
+# The registration's matrix products are small (61 x N); a multi-threaded BLAS spends
+# more time synchronising threads than computing them (50x slower on a 4-vCPU
+# container). Must be set before numpy is imported; an explicit setting wins.
+for _v in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 import argparse
 import json
 import math
