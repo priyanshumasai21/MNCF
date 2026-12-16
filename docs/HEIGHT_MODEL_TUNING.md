@@ -1,0 +1,124 @@
+# BSD height model tuning on the real FusionScope package
+
+Data: official Challenge 1.22 package (Dropbox link in the challenge README), brass and
+PS/LDPE polymer. Fields registered with the repository pipeline and exported with
+`tools/extract_height_fields.py`; models tuned with `tools/tune_height_model.py`.
+
+Every score is held-out: fit on one half of the AFM footprint and score on the other,
+4 folds (left to right, right to left, top to bottom, bottom to top). r is the plane-levelled
+Pearson correlation with AFM. Outlier scores are in nm on the held-out half: mean of the worst 5 %
+of absolute errors, RMSE at phase boundaries (top 10 % |grad ln C|) and on steep slopes
+(top 10 % AFM slope).
+
+## Models
+
+| Model | What it learns | Overfitting guard |
+|---|---|---|
+| current | repo detector-physics model: orientation, gain, ln C leak, plane (5 numbers) | fitted on the training half only |
+| ridge | residual from multiscale hand features | ridge strength by CV; correction shrunk on a validation strip inside the training half |
+| trees | residual, histogram gradient boosting | depth 2-4, min leaf 200-800, tree count on the validation strip, shrinkage |
+| CNN | residual, small U-Net on patches | flips, dropout, weight decay, early stopping, shrinkage |
+| ridge+CNN | average of the two shrunk corrections | as above |
+
+## Clean results (mean over 4 folds)
+
+| Field | Model | Train r | Held-out r | r per fold | Worst 5 % | Boundary | Steep |
+|---|---|---|---|---|---|---|---|
+| polymer broad | current | 0.713 | 0.700 | 0.54 / 0.83 / 0.81 / 0.62 | 78.9 | 35.7 | 36.5 |
+| polymer broad | **ridge** | 0.740 | **0.712** | 0.56 / 0.83 / 0.82 / 0.64 | **77.1** | **33.8** | **34.3** |
+| polymer broad | trees | 0.784 | 0.670 | 0.41 / 0.83 / 0.82 / 0.62 | 83.4 | 37.8 | 38.1 |
+| polymer broad | CNN (2 runs) | 0.73-0.75 | 0.679-0.710 | fold 1: 0.54 or 0.41 | 80.6-81.8 | 36.2 | 37.5 |
+| polymer broad | ridge+CNN | 0.748 | 0.698 | 0.49 / 0.83 / 0.82 / 0.65 | 78.4 | 34.7 | 35.7 |
+| polymer fine | current | 0.386 | 0.366 | 0.53 / 0.03 / 0.32 / 0.60 | 40.4 | 24.4 | 24.6 |
+| polymer fine | ridge | 0.433 | 0.326 | 0.31 / 0.03 / 0.36 / 0.60 | 39.0 | 23.1 | 23.6 |
+| polymer fine | trees | 0.545 | 0.342 | 0.28 / 0.12 / 0.41 / 0.55 | 39.5 | 24.0 | 24.5 |
+| polymer fine | CNN (2 runs) | 0.45-0.48 | 0.387-0.390 | 0.49 / 0.04-0.06 / 0.40-0.43 / 0.60 | 39.3-39.4 | 23.8 | 24.3 |
+| polymer fine | ridge+CNN | 0.453 | 0.356 | 0.35 / 0.04 / 0.42 / 0.61 | 38.9 | 23.1 | 23.7 |
+| brass | current | 0.653 | 0.643 | 0.67 / 0.75 / 0.43 / 0.73 | 70.8 | 37.5 | 47.9 |
+| brass | ridge | 0.665 | 0.642 | 0.67 / 0.75 / 0.43 / 0.73 | 70.3 | 36.9 | 47.6 |
+| brass | trees | 0.715 | 0.648 | 0.68 / 0.75 / 0.43 / 0.73 | 70.1 | 37.0 | 47.1 |
+| brass | CNN | 0.69-0.71 | 0.619-0.642 | fold 3: 0.33 or 0.43 | 71.2-72.0 | 37.4 | 47.7 |
+| brass | ridge+CNN | 0.692 | 0.645 | 0.66 / 0.75 / 0.44 / 0.73 | 70.9 | 37.0 | 47.7 |
+
+## Stress tests (held-out r / worst 5 % in nm)
+
+Noise is added to the held-out quadrants only (models trained on clean data). AFM shifts
+misregister the AFM before fitting. Binning bins everything and refits. The CNN is skipped
+when binning leaves too few training patches.
+
+| Field | Condition | current | ridge | trees | CNN |
+|---|---|---|---|---|---|
+| brass | noise x2 | 0.643 / 70.7 | 0.637 / 70.2 | 0.649 / 70.0 | 0.646 / 71.6 |
+| brass | noise x4 | 0.624 / 70.6 | 0.606 / 70.6 | 0.628 / 70.1 | 0.590 / 73.8 |
+| brass | AFM shift 0.25 µm | 0.630 / 72.2 | 0.626 / 72.2 | 0.631 / 74.5 | 0.614 / 73.0 |
+| brass | AFM shift 0.5 µm | 0.577 / 78.6 | 0.579 / 78.1 | 0.590 / 79.9 | 0.564 / 77.7 |
+| brass | AFM shift 1.0 µm | 0.351 / 101.8 | 0.393 / 99.9 | 0.362 / 109.6 | 0.354 / 104.1 |
+| brass | bin 2x | 0.643 / 70.5 | 0.612 / 73.0 | 0.638 / 69.7 | 0.584 / 73.1 |
+| brass | bin 4x | 0.635 / 70.1 | 0.589 / 71.9 | 0.630 / 70.3 | skipped |
+| polymer broad | noise x2 | 0.649 / 80.3 | **0.676 / 77.6** | 0.624 / 85.5 | 0.658 / 83.2 |
+| polymer broad | noise x4 | 0.580 / 87.7 | **0.614 / 83.0** | 0.564 / 93.2 | 0.590 / 90.5 |
+| polymer broad | AFM shift 0.25 µm | 0.654 / 78.3 | 0.662 / 80.2 | 0.636 / 80.0 | 0.665 / 78.1 |
+| polymer broad | AFM shift 0.5 µm | 0.591 / 80.8 | 0.609 / 78.8 | 0.591 / 80.0 | 0.627 / 78.5 |
+| polymer broad | AFM shift 1.0 µm | 0.434 / 90.9 | **0.510 / 82.6** | 0.476 / 90.7 | 0.444 / 91.4 |
+| polymer broad | bin 2x | 0.712 / 82.3 | 0.717 / 81.0 | 0.660 / 88.0 | skipped |
+| polymer broad | bin 4x | 0.718 / 84.2 | **0.734 / 79.3** | 0.673 / 87.4 | skipped |
+| polymer fine | noise x2 | 0.345 / 40.6 | 0.311 / 39.2 | 0.327 / 39.9 | 0.338 / 38.9 |
+| polymer fine | noise x4 | 0.301 / 41.2 | 0.271 / 40.2 | 0.263 / 42.3 | 0.331 / 39.2 |
+| polymer fine | AFM shift 0.25 µm | 0.285 / 40.4 | 0.302 / 39.0 | 0.264 / 41.8 | 0.309 / 39.4 |
+| polymer fine | AFM shift 0.5 µm | 0.111 / 42.0 | 0.161 / 41.6 | 0.134 / 43.7 | 0.105 / 42.1 |
+| polymer fine | AFM shift 1.0 µm | 0.103 / 41.9 | 0.078 / 41.7 | 0.104 / 42.4 | 0.132 / 41.6 |
+| polymer fine | bin 2x | 0.367 / 40.2 | 0.313 / 39.0 | 0.337 / 38.7 | skipped |
+| polymer fine | bin 4x | 0.342 / 39.4 | 0.272 / 38.9 | 0.271 / 38.3 | skipped |
+
+## Why the weak fields fail (diagnosis)
+
+* Long wavelengths: on the fine field the model's height above about 60 px (2.4 µm) is
+  anti-correlated with AFM (r -0.76 and -0.84 on two folds); agreement comes from 3-60 px.
+* Quadrant orientation picked on one half flips on the other in 4 of 12 folds.
+* Halves are not alike: on the failing fine fold even the model refitted on the test half
+  itself reaches only r 0.04, so the left of the fine field has little SEM-AFM relationship.
+* It is not AFM drift: a smooth (affine or quadratic) warp from local ln C / AFM shifts
+  moves the AFM by 1-3 px and changes r by at most +0.02.
+
+Also tried and rejected (held-out): a free scale-by-scale linear model (worst 5 % -20 % on
+polymer broad, but one brass fold 0.43 -> 0.14), the same anchored to the physics
+coefficients (one polymer broad fold 0.83 -> 0.11), and a Huber robust fit (worst 5 % -13 %
+on polymer broad at equal r, but a fine fold fell to -0.53 and brass to 0.52).
+
+## Verdict
+
+* **Polymer broad: ridge correction.** Higher held-out r on all 4 clean folds and in 7 of 7
+  stress conditions; lower worst-5 % error clean and in 6 of 7 stress conditions (e.g.
+  noise x4: r 0.580 -> 0.614, worst 5 % 87.7 -> 83.0 nm; AFM shift 1 µm: r 0.434 -> 0.510).
+* **Brass: keep the current model.** Nothing beats it by more than 0.01 r clean, and ridge
+  and CNN lose 0.03-0.06 under binning.
+* **Polymer fine: keep the current model.** The CNN lowers worst-5 % error slightly and is
+  the most noise-robust there, but its r changes between training runs (seed-unstable) and
+  ridge lowers r. The fine field is limited by the data (see diagnosis), not the model class.
+* Trees and the CNN overfit or are unstable on this amount of data; they are not adopted.
+
+## In the pipeline
+
+`run_bsd_benchmark(stack, ridge_correction=True)` adds the ridge residual on top of the
+default held-out height method (`physics_lnC`: per-phase quadrant response model + ln C
+leak, the map stored as `z_bsd_best_nm`). `src/pipeline.py` switches it on for
+`("ps_ldpe", "broad_area")` only (`RIDGE_CORRECTION_FIELDS`). Even there it is kept only
+if, on 4 halves of the AFM footprint (`footprint_folds`), it beats the default map in both
+mean held-out RMSE and r; otherwise the field keeps the default map and a note says why.
+The final correction is fitted on all AFM pixels with the folds' median ridge penalty and
+shrink, and is stored as `z_bsd_ridge_nm`; its metrics are `ridge` and `ridge_corrected`.
+
+The tuning runs above used the earlier gain + ln C model as the base. The default method
+has since improved, so the ridge was re-checked on top of it (real package, 4-fold
+held-out, `run_bsd_benchmark(..., ridge_correction=True)`):
+
+| Field | Pipeline setting | r default -> + ridge | RMSE default -> + ridge (nm) | Kept |
+|---|---|---|---|---|
+| polymer broad | on | 0.688 -> 0.696 | 29.17 -> 29.11 | yes |
+| polymer fine | off (run for reference) | 0.315 -> 0.314 | 12.34 -> 12.07 | no (r lower) |
+| brass | off (run for reference) | 0.718 -> 0.707 | 22.38 -> 22.23 | no (r lower) |
+
+For reference, the earlier gain + ln C base on the same folds: polymer broad 0.699 / 30.55 nm,
+fine 0.270 / 12.35 nm, brass 0.645 / 21.73 nm. The default method is better on brass
+(+0.07 r) and fine (+0.05 r) and has lower RMSE on polymer broad. The stress tests were
+not re-run on the new base.
