@@ -74,7 +74,9 @@ SCENARIOS = [
              seed=11, zn_fraction=0.5, comp_contrast=0.03, relief_nm=6, groove_nm=1.5, slope_gain=0.05,
              eds_counts=12, afm_shift_um=(1.4, 0.9), eds_shift_um=(0.4, -0.3)),
     Scenario("noisy", "Brass with five times the detector noise and a noisy AFM.",
-             "Lower confidences; check the 'weak peak' notes and the wipe view.",
+             "AFM still found within ~0.05 µm; EDS is the channel that suffers, about 0.15 µm off, "
+             "yet its confidence stays near 1 because even noise does not lower the peak-to-sidelobe ratio: "
+             "check the EDS wipe view by eye.",
              seed=3, noise=0.10, afm_noise_nm=3.0, eds_counts=8, afm_shift_um=(-1.9, 2.2)),
     Scenario("zn_map_large_shift", "EDS is a Zn map (bright on the heavy phase) and the AFM is 6 µm off.",
              "EDS registers without the 'contrast inverted' note; AFM offset about (+5.2, -3.1) µm.",
