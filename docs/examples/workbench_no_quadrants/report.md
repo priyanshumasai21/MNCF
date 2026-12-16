@@ -1,6 +1,6 @@
 # Workbench report
 
-Created 2026-12-16T12:36:45.133Z. Grid 256 × 256 px over 60 µm (0.2344 µm/px). Composition from BSD.npy.
+Created 2026-12-16T12:44:12.808Z. Grid 256 × 256 px over 60 µm (0.2344 µm/px). Composition from BSD.npy.
 
 ## Registration
 
@@ -36,10 +36,12 @@ Created 2026-12-16T12:36:45.133Z. Grid 256 × 256 px over 60 µm (0.2344 µm/px)
 
 ## Accuracy against the correct answer
 
-2 of 2 checks correct; accuracy score 0.9941 (1 = exact). Source: truth maps.
+4 of 4 checks correct; accuracy score 0.8711 (1 = exact). Source: truth.json.
 
 | Check | Found | Correct | Error | Factor | Score | Result |
 |---|---|---|---|---|---|---|
+| AFM offset | 2.2778, -1.1133 | 2.18, -1.31 | 0.2197 µm | 0.9969 | 0.5313 | correct |
+| EDS offset | -0.7425, 0.5453 | -0.75, 0.56 | 0.0165 µm | 0.9843 | 0.9648 | correct |
 | AFM after registration vs true height | 0.9955 | — | 0.7409 nm | — | 0.9955 | correct |
 | Heavy phase from BSD vs true phase | 0.9927 | — | —  | — | 0.9927 | correct |
 

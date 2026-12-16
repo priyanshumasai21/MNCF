@@ -1,6 +1,6 @@
 {
   "tool": "Find It, Measure It workbench (browser)",
-  "created": "2026-12-16T12:36:45.132Z",
+  "created": "2026-12-16T12:44:12.808Z",
   "grid": {
     "size_px": 256,
     "field_um": 60,
@@ -483,14 +483,58 @@
       }
     ]
   },
-  "ground_truth": null,
+  "ground_truth": {
+    "source": "truth.json",
+    "afm_shift_um": [
+      2.18,
+      -1.31
+    ],
+    "eds_shift_um": [
+      -0.75,
+      0.56
+    ]
+  },
   "accuracy": {
-    "checks_correct": 2,
-    "checks_run": 2,
+    "checks_correct": 4,
+    "checks_run": 4,
     "correctness": 1,
-    "accuracy_score": 0.9941,
+    "accuracy_score": 0.8711,
     "tolerance_um": 0.2344,
     "checks": [
+      {
+        "check": "AFM offset",
+        "correct": true,
+        "score": 0.5313,
+        "found": [
+          2.2778,
+          -1.1133
+        ],
+        "truth": [
+          2.18,
+          -1.31
+        ],
+        "error": 0.2197,
+        "unit": "µm",
+        "factor": 0.9969,
+        "note": ""
+      },
+      {
+        "check": "EDS offset",
+        "correct": true,
+        "score": 0.9648,
+        "found": [
+          -0.7425,
+          0.5453
+        ],
+        "truth": [
+          -0.75,
+          0.56
+        ],
+        "error": 0.0165,
+        "unit": "µm",
+        "factor": 0.9843,
+        "note": ""
+      },
       {
         "check": "AFM after registration vs true height",
         "correct": true,

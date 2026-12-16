@@ -18,7 +18,7 @@ The workbench was run with its default settings:
 - time budget 60 min
 - 4 × 4 regions
 
-This run used the workbench as updated on 16 December 2026 (sub-pixel Gauss-Newton registration and scoring against the correct answer). Analysis took 158 ms in the browser. The other examples are [brass](../workbench_brass_512/), [polymer](../workbench_polymer_low_contrast/), [noisy](../workbench_noisy/), [Zn map](../workbench_zn_map_large_shift/) and [mixed formats](../workbench_mixed_formats_sizes/).
+This run used the workbench as updated on 16 December 2026 (sub-pixel Gauss-Newton registration and scoring against the correct answer). The set was opened with its Load button, so `truth.json` and the truth maps came in with the images. Analysis took 102 ms in the browser. The other examples are [brass](../workbench_brass_512/), [polymer](../workbench_polymer_low_contrast/), [noisy](../workbench_noisy/), [Zn map](../workbench_zn_map_large_shift/) and [mixed formats](../workbench_mixed_formats_sizes/).
 
 ## Results against the known answer
 
@@ -36,10 +36,7 @@ This run used the workbench as updated on 16 December 2026 (sub-pixel Gauss-Newt
 - **SE** is about 0.19 µm off, with a "check by eye" note.
 - **There is no BSD-vs-AFM height check.** The report's `height_check` is empty and it notes that there is no BSD-derived height.
 
-**Accuracy against the truth maps:** 2 of 2 checks correct, accuracy score 0.994 (1 = exact).
-
-- AFM after registration vs the true height: 0.996, error 0.74 nm. This checks the placement and the plane levelling.
-- Heavy phase from BSD vs the true phase: 0.993 of pixels agree (BSD brightness split at the Otsu threshold).
+**Scoring:** the AFM offset check still passes, because 0.22 µm is just inside the 0.234 µm tolerance, but it scores only 0.53. That is the lowest score of any check in the example sets.
 
 **Plan:**
 
@@ -53,7 +50,18 @@ This run used the workbench as updated on 16 December 2026 (sub-pixel Gauss-Newt
 
 The bundle has 11 files instead of 18, because the quadrant channels and the height maps do not exist for this set.
 
-The `ground_truth` field in `report.json` is empty because `truth.json` was not loaded. The truth column above comes from the set's `truth.json`; the `accuracy` field comes from the truth maps.
+`report.json` carries the truth in `ground_truth` (from `truth.json`) and the scores in `accuracy`.
+
+## Accuracy against the correct answer
+
+The workbench scores its own result against the set's truth: 4 of 4 checks correct, accuracy score 0.871 (1 = exact). An offset check passes when it is within 0.234 µm, one grid pixel.
+
+| Check | Score | Error |
+|---|---|---|
+| AFM offset | 0.531 | 0.220 µm |
+| EDS offset | 0.965 | 0.017 µm |
+| AFM after registration vs true height | 0.996 | 0.74 nm |
+| Heavy phase from BSD vs true phase | 0.993 | — |
 
 ## Files
 
