@@ -18,33 +18,30 @@ The workbench was run with its default settings:
 - time budget 60 min
 - 4 × 4 regions
 
-This run used the workbench as updated on 16 December 2026 (sub-pixel Gauss-Newton registration and scoring against the correct answer). The set was opened with its Load button, so `truth.json` and the truth maps came in with the images. Analysis took 102 ms in the browser. The other examples are [brass](../workbench_brass_512/), [polymer](../workbench_polymer_low_contrast/), [noisy](../workbench_noisy/), [Zn map](../workbench_zn_map_large_shift/) and [mixed formats](../workbench_mixed_formats_sizes/).
+This run used the workbench as tuned on 17 December 2026 (smoother EDS and AFM registration, 1 px slope and phase smoothing; see [WORKBENCH_TUNING.md](../../WORKBENCH_TUNING.md)). Its accuracy score here is 0.970, against 0.871 with the 16 December version. The set was opened with its Load button, so `truth.json` and the truth maps came in with the images. The other examples are [brass](../workbench_brass_512/), [polymer](../workbench_polymer_low_contrast/), [noisy](../workbench_noisy/), [Zn map](../workbench_zn_map_large_shift/) and [mixed formats](../workbench_mixed_formats_sizes/).
 
 ## Results against the known answer
 
 | | Registered to | Found (µm) | Truth (`truth.json`) | Confidence | Match r | Note |
 |---|---|---|---|---|---|---|
-| AFM | SE | (2.278, −1.113) | (2.18, −1.31) | 1.00 | 0.00 | contrast inverted; check by eye |
-| EDS Cu | BSD | (−0.743, 0.545) | (−0.75, 0.56) | 1.00 | 0.86 | contrast inverted |
-| SE | BSD | (0.139, 0.125) | (0, 0) | 0.51 | 0.11 | check by eye |
+| AFM | SE vs AFM slope \|∇h\| | (2.159, −1.338) | (2.18, −1.31) | 1.00 | 0.87 |  |
+| EDS Cu | BSD.npy | (−0.739, 0.546) | (−0.75, 0.56) | 1.00 | 0.85 | contrast inverted |
+| SE | BSD.npy | (0.139, 0.124) | (0, 0) | 0.51 | 0.11 | images look different: check by eye |
 
 **What missing quadrants cost:**
 
-- **AFM** has no BSD height to match, so it is matched to SE instead. It lands about 0.22 µm off, against 0.02 µm or better on every set with quadrants.
-- **The AFM confidence still reads 1.00** next to a match r of 0.00: the correlation peak is sharp, but the aligned images do not look alike. Trust the "check by eye" note over the confidence here.
-- **EDS** is still found within 0.02 µm, because it is matched to the composition image directly.
-- **SE** is about 0.19 µm off, with a "check by eye" note.
+- **AFM** has no BSD height to match. The tuned workbench tries two references and keeps the sharper peak: SE against the AFM image, and SE against the AFM's slope magnitude |∇h|. SE shows slopes, so the slope match wins here, with match r 0.87. AFM lands 0.035 µm off, against 0.22 µm with the 16 December version, which matched SE to the raw AFM height (match r 0.00).
+- **EDS** is still found within 0.018 µm, because it is matched to the composition image directly.
+- **SE** is about 0.19 µm off, with a "check by eye" note. With no quadrants there is no BSD slope image to match it to.
 - **There is no BSD-vs-AFM height check.** The report's `height_check` is empty and it notes that there is no BSD-derived height.
 
-**Scoring:** the AFM offset check still passes, because 0.22 µm is just inside the 0.234 µm tolerance, but it scores only 0.53. That is the lowest score of any check in the example sets.
+**Scoring:** the AFM offset check now scores 0.926, up from 0.531, and the set's accuracy score is 0.970, up from 0.871.
 
 **Plan:**
-
-- Uncertainty runs from 0.37 (R11) down to 0.07.
-- Without a BSD height to check against, the BSD-vs-height ambiguity stays high, so the planner leans on AFM.
-- The schedule is 15 measurements in 56.3 of the 60 min:
+- Composition is the main source of uncertainty in 12 of the 16 regions, which range from 0.34 (R11) down to 0.08 (R1).
+- The schedule is 16 measurements in 56.7 of the 60 min:
   - AFM frames on R10, R11 and R2
-  - ten point EDS spectra
+  - eleven point EDS spectra
   - zoomed BSD on R1 and R4
 - There is no "rough topography" warning, because the planner takes slope from the AFM map. That warning only appears when there is no AFM either.
 
@@ -54,14 +51,16 @@ The bundle has 11 files instead of 18, because the quadrant channels and the hei
 
 ## Accuracy against the correct answer
 
-The workbench scores its own result against the set's truth: 4 of 4 checks correct, accuracy score 0.871 (1 = exact). An offset check passes when it is within 0.234 µm, one grid pixel.
+The workbench scores its own result against the set's truth: 4 of 4 checks correct, accuracy score 0.970 (1 = exact), against 0.871 before the 17 December tuning. An offset check passes when it is within 0.234 µm, one grid pixel.
 
 | Check | Score | Error |
 |---|---|---|
-| AFM offset | 0.531 | 0.220 µm |
-| EDS offset | 0.965 | 0.017 µm |
-| AFM after registration vs true height | 0.996 | 0.74 nm |
+| AFM offset | 0.926 | 0.035 µm |
+| EDS offset | 0.962 | 0.018 µm |
+| AFM after registration vs true height | 0.999 | 0.36 nm |
 | Heavy phase from BSD vs true phase | 0.993 | — |
+
+The heavy-phase check compares the BSD composition map, smoothed by 1 px before thresholding, with the true phase map: IoU 0.983, precision 0.983, recall 1.000, F1 0.992.
 
 ## Files
 
