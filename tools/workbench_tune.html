@@ -1,0 +1,114 @@
+<!DOCTYPE html><html><body><h3>Workbench tuning harness</h3><p>Serve the repository root (<code>python -m http.server</code>) and open <code>/tools/workbench_tune.html</code>. Settings are chosen on the tuning phantoms only; the 8 published sets and the surprise phantoms are held out. See docs/WORKBENCH_TUNING.md.</p><pre id="out">loading</pre>
+<script type="module">
+import * as C from '../site/workbench/core.js';
+const N = C.N;
+const SETS = ['brass_512_correlative','brass_aligned','brass_shifted','mixed_formats_sizes','no_quadrants','noisy','polymer_low_contrast','zn_map_large_shift'];
+async function readEntry(name, data) {
+  const ext = name.toLowerCase().split('.').pop();
+  if (ext === 'npy') return C.parseNpy(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  if (ext === 'tif' || ext === 'tiff') return C.parseTiff(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  if (ext === 'csv' || ext === 'txt') return C.parseCsv(new TextDecoder().decode(data));
+  const bmp = await createImageBitmap(new Blob([data]));
+  const cv = new OffscreenCanvas(bmp.width, bmp.height), ctx = cv.getContext('2d'); ctx.drawImage(bmp, 0, 0);
+  const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data, out = new Float32Array(bmp.width * bmp.height);
+  for (let i = 0; i < out.length; i++) out[i] = 0.299 * d[i*4] + 0.587 * d[i*4+1] + 0.114 * d[i*4+2];
+  return { data: out, w: bmp.width, h: bmp.height, eightBit: true };
+}
+async function loadSet(k) {
+  const buf = await (await fetch('../site/workbench/samples/' + k + '.zip')).arrayBuffer();
+  const chans = []; let truth = null;
+  for (const e of await C.unzip(buf)) {
+    const name = e.name.split('/').pop(), ext = name.toLowerCase().split('.').pop();
+    if (ext === 'json') { truth = C.normalizeTruth(JSON.parse(new TextDecoder().decode(e.data))); continue; }
+    if (/^readme/i.test(name) || ext === 'md' || name.startsWith('.') || !name) continue;
+    const r = await readEntry(name, e.data);
+    chans.push({ name, role: C.guessRole(name), grid: C.resample(r.data, r.w, r.h), eightBit: !!r.eightBit });
+  }
+  return { chans, truth };
+}
+function phantomSet(seed, v) {
+  const r = C.rng(seed * 7 + 1);
+  const sh = [(r() - 0.5) * 30, (r() - 0.5) * 30], es = [(r() - 0.5) * 12, (r() - 0.5) * 12];
+  const p = C.phantom(seed, { shift: sh, edsShift: es, zLeak: v.zLeak || 0 });
+  const g = () => { let u = 0, w = 0; while (!u) u = r(); w = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * w); };
+  const ch = p.channels;
+  // extra variability: quadrant noise, weaker composition contrast, fewer EDS counts, AFM noise
+  const qn = v.qnoise || 0, cc = v.contrast ?? 1;
+  for (const q of ['BSD_A','BSD_B','BSD_C','BSD_D']) { const a = ch[q]; for (let i = 0; i < a.length; i++) a[i] = 1 + (a[i] - 1) * cc + qn * g(); }
+  if (v.edsScale) { const a = ch.EDS_Cu; for (let i = 0; i < a.length; i++) { const lam = Math.max(0.5, a[i] * v.edsScale); a[i] = lam + Math.sqrt(lam) * g(); } }
+  if (v.afmNoise) { const a = ch.AFM_height; for (let i = 0; i < a.length; i++) a[i] += v.afmNoise * g(); }
+  const chans = Object.entries(ch).filter(([k]) => !(v.dropQuads && k.startsWith('BSD_'))).map(([k, a]) => ({ name: k, role: C.guessRole(k), grid: a }));
+  const px = p.fieldUm / N;
+  return { chans, truth: { afmUm: sh.map(x => x * px), edsUm: es.map(x => x * px), fieldUm: p.fieldUm, height: p.truth.height, comp: p.truth.comp } };
+}
+function separate(q, P) {
+  const n = N, [A, B, Cq, D] = q.map(c => c.grid), comp = new Float32Array(n*n), sx = new Float32Array(n*n), sy = new Float32Array(n*n);
+  for (let k = 0; k < n*n; k++) { comp[k] = (A[k]+B[k]+Cq[k]+D[k]) / 4; sx[k] = (A[k]-Cq[k]) / ((A[k]+Cq[k]) || 1e-9); sy[k] = (B[k]-D[k]) / ((B[k]+D[k]) || 1e-9); }
+  const mx = C.stats(sx).mean, my = C.stats(sy).mean; for (let k = 0; k < n*n; k++) { sx[k] -= mx; sy[k] -= my; }
+  const fx = P.slopeBlur ? C.blur(sx, P.slopeBlur) : sx, fy = P.slopeBlur ? C.blur(sy, P.slopeBlur) : sy;
+  return { comp, height: C.planeLevel(C.frankotChellappa(fx, fy, n), n) };
+}
+// The workbench analysis with every tuned setting exposed in P ({} = the settings before tuning).
+function run(set, P) {
+  const { chans, truth } = set; const by = r => chans.filter(c => c.role === r);
+  const q = ['A','B','C','D'].map(k => by('BSD_' + k)[0]); const px = (truth.fieldUm || 60) / N;
+  let comp, height = null;
+  if (q.every(Boolean)) { const s = separate(q, P); comp = s.comp; height = s.height; }
+  else { const alt = by('BSD')[0] || by('SE')[0] || chans.find(c => !['AFM','EDS','TRUE_HEIGHT','TRUE_COMP','ignore'].includes(c.role)); comp = alt.grid; }
+  const reg = {}, aligned = {}, se = by('SE')[0]?.grid;
+  for (const role of ['AFM', 'EDS']) { const c = by(role)[0]; if (!c) continue;
+    const src = role === 'AFM' ? C.planeLevel(c.grid) : c.grid, o = { blur: P[role + 'Blur'] ?? 1, whiten: P[role + 'Whiten'] ?? 0.5, refineHighpass: P[role + 'Hp'] ?? 6 };
+    let pc;
+    if (role === 'AFM' && !height) { pc = C.phaseCorrelate(se || comp, src, N, o);
+      if (P.afmSlopeSE && se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.phaseCorrelate(se, m, N, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
+    else pc = C.phaseCorrelate(role === 'AFM' ? height : comp, src, N, o);
+    if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
+    reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src, pc.dx, pc.dy); }
+  const trueHeight = truth.height || by('TRUE_HEIGHT')[0]?.grid || null, trueComp = truth.comp || by('TRUE_COMP')[0]?.grid || null;
+  const acc = C.compareTruth({ px, truth, afm: reg.AFM ? [reg.AFM.dx*px, reg.AFM.dy*px] : null, eds: reg.EDS ? [reg.EDS.dx*px, reg.EDS.dy*px] : null,
+    bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null,
+    comp: q.every(Boolean) || by('BSD')[0] ? comp : null, trueHeight, trueComp, phaseSmooth: P.phaseBlur ?? 0 });
+  const out = { acc: acc.accuracy, passed: acc.passed, total: acc.total }; for (const c of acc.checks) out[c.name] = c.score; return out;
+}
+function withBsdSum(p, seed) { // no-quadrant sets carry a single BSD image, as the published no_quadrants set does
+  const q = phantomSet(seed, {}).chans.filter(c => c.role.startsWith('BSD_')), s = new Float32Array(N * N);
+  for (const c of q) for (let i = 0; i < s.length; i++) s[i] += c.grid[i] / 4;
+  p.chans.push({ name: 'BSD', role: 'BSD', grid: s }); return p;
+}
+function surpriseSet(seed, v) { // conditions outside the tuning range; never used to choose settings
+  const p = phantomSet(seed, v), r = C.rng(seed * 13 + 5);
+  const g = () => { let u = 0; while (!u) u = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * r()); };
+  for (const c of p.chans) {
+    if (v.gain && c.role.startsWith('BSD_')) { const k = 1 + (r() - 0.5) * v.gain; for (let i = 0; i < c.grid.length; i++) c.grid[i] *= k; }
+    if (v.speckle && c.role === 'SE') for (let i = 0; i < c.grid.length; i++) c.grid[i] *= 1 + v.speckle * g();
+    if (v.afmTilt && c.role === 'AFM') for (let i = 0; i < c.grid.length; i++) c.grid[i] += v.afmTilt * ((i % N) - N / 2) / (N / 2) + v.afmTilt * 0.5 * Math.sin(i / N / 20);
+    if (v.coarse && c.role === 'EDS') { const f = v.coarse, o = new Float32Array(N * N); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) o[y*N+x] = c.grid[Math.floor(y/f)*f*N + Math.floor(x/f)*f]; c.grid = o; }
+  }
+  return v.dropQuads ? withBsdSum(p, seed) : p;
+}
+const TUNE_V = [{}, {qnoise:0.02}, {qnoise:0.05, edsScale:0.25}, {contrast:0.4, qnoise:0.02}, {contrast:0.25, qnoise:0.03, edsScale:0.4}, {zLeak:0.15}, {afmNoise:1.5, edsScale:0.15}, {dropQuads:true}, {dropQuads:true, afmNoise:1}, {contrast:0.5, qnoise:0.04, afmNoise:0.8}];
+const SURP_V = [{qnoise:0.08, edsScale:0.1}, {contrast:0.15, qnoise:0.03}, {gain:0.3, qnoise:0.02}, {afmTilt:8, afmNoise:2.5}, {coarse:2, edsScale:0.3}, {zLeak:0.3, qnoise:0.03}, {dropQuads:true, speckle:0.3, afmNoise:2}, {contrast:0.3, qnoise:0.06, edsScale:0.2, afmNoise:1.5}];
+const BEFORE = { phaseBlur: 0, slopeBlur: 0, EDSBlur: 1, EDSWhiten: 0.5, AFMBlur: 1, AFMWhiten: 0.5, afmSlopeSE: false };
+const AFTER = { phaseBlur: 1, slopeBlur: 1, EDSBlur: 2, EDSWhiten: 0.35, AFMBlur: 2, AFMWhiten: 0.5, afmSlopeSE: true };
+function score(sets, P) {
+  const rs = sets.map(s => run(s, P)), m = a => a.reduce((x, y) => x + y, 0) / a.length, per = {};
+  for (const r of rs) for (const [k, v] of Object.entries(r)) if (!['acc','passed','total'].includes(k)) (per[k] ||= []).push(v);
+  return { acc: m(rs.map(r => r.acc)), min: Math.min(...rs.map(r => r.acc)), passed: rs.reduce((s, r) => s + r.passed, 0), total: rs.reduce((s, r) => s + r.total, 0),
+    per: Object.fromEntries(Object.entries(per).map(([k, a]) => [k, m(a)])) };
+}
+window.C = C; window.run = run; window.score = score; window.cache = {};
+const out = document.getElementById('out');
+(async () => {
+  for (const k of SETS) cache[k] = await loadSet(k);
+  cache.brass_512_correlative.chans.push(...(await loadSet('brass_512_correlative_truth')).chans);
+  const TUNE = [], SURP = [];
+  for (let s = 0; s < 30; s++) { const v = TUNE_V[s % TUNE_V.length]; TUNE.push(v.dropQuads ? withBsdSum(phantomSet(200 + s, v), 200 + s) : phantomSet(200 + s, v)); }
+  for (let s = 0; s < 16; s++) SURP.push(surpriseSet(900 + s, SURP_V[s % SURP_V.length]));
+  Object.assign(window, { TUNE, SURP, TEST: SETS.map(k => cache[k]) });
+  const lines = ['group        settings  mean    worst   checks'];
+  for (const [g, S] of [['tuning', TUNE], ['published', SETS.map(k => cache[k])], ['surprise', SURP]])
+    for (const [n, P] of [['before', BEFORE], ['after', AFTER]]) { await new Promise(r => setTimeout(r, 0)); const r = score(S, P);
+      lines.push(`${g.padEnd(12)} ${n.padEnd(9)} ${r.acc.toFixed(4)}  ${r.min.toFixed(4)}  ${r.passed}/${r.total}`); out.textContent = lines.join('\n') + '\n(running)'; }
+  out.textContent = lines.join('\n');
+})();
+</script></body></html>
