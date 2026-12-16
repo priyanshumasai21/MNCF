@@ -308,17 +308,22 @@ def _write_rpl(path: Path, cube: np.ndarray, disp_eV: float, pix_um: float) -> N
     cube.astype("<u2").tofile(path.with_suffix(".raw"))
 
 
-def write_brass(out: Path, seed: int = 0, errors: dict | None = None) -> Path:
+def write_brass(out: Path, seed: int = 0, errors: dict | None = None, *,
+                phantom: Phantom | None = None, stage_c: tuple[float, float] = (1250.0, -340.0),
+                scale: float = 1.0, folder: str = "brass_CuZn") -> Path:
+    """Brass export. ``phantom``/``stage_c``/``scale`` render the same layout from another
+    surface (``scale`` shrinks every field and offset, pixel counts stay): used by
+    :mod:`src.twin_loop` to build a survey on the SPM twin's surface."""
     errors = errors or {}
     rng = np.random.default_rng(seed)
-    ph = brass_phantom(seed)
-    root = out / "brass_CuZn"
+    ph = phantom or brass_phantom(seed)
+    root = out / folder
     for d in ("SEM", "AFM", "EDS"):
         (root / d).mkdir(parents=True, exist_ok=True)
     _write_json(root / "sample.json", {"sample": "Cu-Zn brass (alpha/beta)", "operator": "synthetic",
                                        "instrument": "FusionScope-like (synthetic)"})
-    stage_c = (1250.0, -340.0)  # µm
-    sem = Window(stage_c[0] - 20, stage_c[1] - 20, 40, 40, 256, 256)
+    S = scale
+    sem = Window(stage_c[0] - 20 * S, stage_c[1] - 20 * S, 40 * S, 40 * S, 256, 256)  # µm
     r = ph.render(sem)
     common = {"pixel_size": {"value": 1e3 * sem.w / sem.nx, "unit": "nm"},
               "stage": {"center": {"x": stage_c[0], "y": stage_c[1], "unit": "µm"}},
@@ -341,20 +346,22 @@ def write_brass(out: Path, seed: int = 0, errors: dict | None = None) -> Path:
     _write_json(root / "SEM" / "Brass_BSD_height.json",
                 {**common, "signal": "BSD 3D height reconstruction", "z_unit": "nm"})
     # AFM 20 µm inside the SEM field, exported as Gwyddion-style ASCII in metres
-    afm = Window(sem.x + 12.0, sem.y + 8.0, 20, 20, 200, 200)
+    afm = Window(sem.x + 12.0 * S, sem.y + 8.0 * S, 20 * S, 20 * S, 200, 200)
     ra = ph.render(_shift(afm, errors.get("AFM")))  # metadata says `afm`; truth is shifted
     h_m = (ra["height_nm"] + 0.3 * rng.standard_normal(ra["height_nm"].shape)) * 1e-9
-    hdr = "# Channel: Height\n# Width: 20.000 µm\n# Height: 20.000 µm\n# Value units: m\n"
+    hdr = (f"# Channel: Height\n# Width: {afm.w:.3f} µm\n# Height: {afm.h:.3f} µm\n"
+           "# Value units: m\n")
     with open(root / "AFM" / "Brass_AFM_Height.txt", "w", encoding="utf-8") as fh:
         fh.write(hdr)
         np.savetxt(fh, h_m, fmt="%.6e", delimiter="\t")
     _write_json(root / "AFM" / "Brass_AFM_Height.json",
-                {"scan_size": "20 x 20 µm", "x_offset_um": afm.x, "y_offset_um": afm.y,
+                {"scan_size": f"{afm.w:g} x {afm.h:g} µm", "x_offset_um": afm.x, "y_offset_um": afm.y,
                  "z_unit": "m", "mode": "AFM topography"})
     # EDS: maps (TIFF, coarser grid), spectrum image (RPL/RAW), point spectrum (EMSA)
     eds = Window(sem.x, sem.y, sem.w, sem.h, 64, 64)
     re_ = ph.render(_shift(eds, errors.get("EDS")))
-    eds_meta = {"field_of_view": {"value": 40, "unit": "um"},
+    eds_meta = {"field_of_view": {"value": int(sem.w) if float(sem.w).is_integer() else sem.w,
+                                  "unit": "um"},
                 "stage": {"center": {"x": stage_c[0], "y": stage_c[1], "unit": "µm"}},
                 "units": "counts"}
     for el, line in (("Cu", "Ka"), ("Zn", "Ka")):

@@ -24,6 +24,14 @@ Run ``python -m src.learn_values`` (train on seeds 0-3, test on 4-7) to write
 ``reports/learned_action_values.json``; ``--fit <that file>`` re-tests a saved fit
 without refitting.
 
+Several phantom families
+------------------------
+``--families brass ps_ldpe nb3sn`` trains one set of scales on all three families
+(seeds 0-3 of each) and tests on held-out seeds 4-7 of each; ``--leave-one-family-out``
+also fits on two families and tests on the third, which asks whether the values
+transfer to a material the fit has never seen. Results go to
+``reports/learned_action_values_families.json``.
+
 Result (README): the learned values help the *budget-aware* planner, which ranks by
 gain per minute, and hurt the stop-early planner, whose fixed cost penalty per
 minute was tuned to the hand-set gain sizes. They are therefore opt-in.
@@ -52,8 +60,7 @@ from pathlib import Path
 import numpy as np
 
 from . import feature_planner as fp
-from .closed_loop import PhantomInstrument, run_loop, setup_seed, summarize
-from .synthetic import brass_phantom
+from .closed_loop import FAMILIES, run_loop, setup_family, summarize
 
 __all__ = ["collect_records", "fit_action_scales", "load_action_scales", "evaluate"]
 
@@ -65,25 +72,28 @@ CLIP = (0.25, 4.0)
 
 
 def collect_records(data: Path, seeds, *, budget: float = 90.0, n_rois: int = 8,
-                    random_runs: int = 8, verbose: bool = True) -> list[dict]:
+                    random_runs: int = 8, verbose: bool = True,
+                    families=("brass",)) -> list[dict]:
     """Closed-loop step records on each training phantom (hand-set priors only)."""
     recs: list[dict] = []
     saved = dict(fp.LEARNED_ACTION_SCALE)
     fp.LEARNED_ACTION_SCALE.clear()
     try:
-        for seed in seeds:
-            stack, rois, has, ps = setup_seed(data, seed, n_rois)
-            inst = lambda: PhantomInstrument(brass_phantom(ps), ps)  # noqa: E731
-            for pol in TRAIN_POLICIES:
-                for r in range(random_runs if pol == "random" else 1):
-                    tr: list[dict] = []
-                    run_loop(stack, rois, inst(), policy=pol, budget_min=budget,
-                             sample_has=has, sample_type="brass", seed=1000 * ps + r, trace=tr)
-                    for t in tr:
-                        t["phantom_seed"] = ps
-                    recs += tr
-            if verbose:
-                print(f"phantom {ps}: {len(recs)} records so far")
+        for fam in families:
+            for seed in seeds:
+                su = setup_family(data, fam, seed, n_rois)
+                ps = su.seed
+                for pol in TRAIN_POLICIES:
+                    for r in range(random_runs if pol == "random" else 1):
+                        tr: list[dict] = []
+                        run_loop(su.stack, su.rois, su.instrument(), policy=pol,
+                                 budget_min=budget, sample_has=su.has, sample_type=fam,
+                                 seed=1000 * ps + r, trace=tr)
+                        for t in tr:
+                            t["phantom_seed"], t["family"] = ps, fam
+                        recs += tr
+                if verbose:
+                    print(f"{fam} phantom {ps}: {len(recs)} records so far")
     finally:
         fp.LEARNED_ACTION_SCALE.clear()
         fp.LEARNED_ACTION_SCALE.update(saved)
@@ -127,22 +137,24 @@ def load_action_scales(path: Path | str) -> dict[str, float]:
 
 
 def evaluate(data: Path, seeds, scales: dict[str, float], *, budget: float = 90.0,
-             n_rois: int = 8) -> dict:
-    """Overall error of the planners with hand-set vs learned values, per phantom."""
+             n_rois: int = 8, families=("brass",)) -> dict:
+    """Overall error of the planners with hand-set vs learned values, per phantom.
+
+    Keys are phantom seeds for one family, ``"<family>:<seed>"`` for several."""
     out = {}
     saved = dict(fp.LEARNED_ACTION_SCALE)
     try:
-        for seed in seeds:
-            stack, rois, has, ps = setup_seed(data, seed, n_rois)
+        for fam, seed in [(f, s) for f in families for s in seeds]:
+            su = setup_family(data, fam, seed, n_rois)
+            stack, rois, has, ps = su.stack, su.rois, su.has, su.seed
             row = {}
             for tag, sc in (("hand_set", {}), ("learned", scales)):
                 fp.LEARNED_ACTION_SCALE.clear()
                 fp.LEARNED_ACTION_SCALE.update(sc)
                 res = {}
                 for pol in ("planner", "planner_budget"):
-                    res[pol] = run_loop(stack, rois, PhantomInstrument(brass_phantom(ps), ps),
-                                        policy=pol, budget_min=budget, sample_has=has,
-                                        sample_type="brass")
+                    res[pol] = run_loop(stack, rois, su.instrument(), policy=pol,
+                                        budget_min=budget, sample_has=has, sample_type=fam)
                 summ = summarize(res, budget)
                 for pol, r in res.items():
                     row[f"{pol}:{tag}"] = {
@@ -152,16 +164,29 @@ def evaluate(data: Path, seeds, scales: dict[str, float], *, budget: float = 90.
             fp.LEARNED_ACTION_SCALE.clear()
             fp.LEARNED_ACTION_SCALE.update(saved)
             # point EDS on every ROI is the strongest fixed policy: keep it as the yardstick
-            r = run_loop(stack, rois, PhantomInstrument(brass_phantom(ps), ps),
-                         policy="point_eds_all", budget_min=budget, sample_has=has,
-                         sample_type="brass")
+            r = run_loop(stack, rois, su.instrument(), policy="point_eds_all",
+                         budget_min=budget, sample_has=has, sample_type=fam)
             row["point_eds_all"] = {"overall": summarize({"p": r}, budget)["p"]
                                     ["mean_truth_error_overall"]}
-            out[ps] = row
+            out[ps if len(families) == 1 else f"{fam}:{ps}"] = row
     finally:
         fp.LEARNED_ACTION_SCALE.clear()
         fp.LEARNED_ACTION_SCALE.update(saved)
     return out
+
+
+def _means(ev: dict) -> dict:
+    keys = list(next(iter(ev.values())).keys())
+    return {k: round(float(np.mean([row[k]["overall"] for row in ev.values()])), 4) for k in keys}
+
+
+def _print_eval(ev: dict, title: str) -> dict:
+    print(title)
+    for ps, row in ev.items():
+        print(f"  {str(ps):10s} " + "  ".join(f"{k} {v['overall']:.3f}" for k, v in row.items()))
+    means = _means(ev)
+    print(f"  {'mean':10s} " + "  ".join(f"{k} {v:.3f}" for k, v in means.items()))
+    return means
 
 
 def main() -> None:
@@ -173,36 +198,55 @@ def main() -> None:
     ap.add_argument("--budget", type=float, default=90.0)
     ap.add_argument("--rois", type=int, default=8)
     ap.add_argument("--random-runs", type=int, default=8)
-    ap.add_argument("--out", default="reports/learned_action_values.json")
+    ap.add_argument("--families", nargs="+", default=["brass"], choices=list(FAMILIES),
+                    help="phantom families to train and test on (default: brass)")
+    ap.add_argument("--leave-one-family-out", action="store_true",
+                    help="also fit on all but one family and test on the one left out")
+    ap.add_argument("--out", default=None)
     a = ap.parse_args()
-    data = Path(a.data)
+    data, fams = Path(a.data), tuple(a.families)
+    multi = len(fams) > 1
+    out_path = Path(a.out or ("reports/learned_action_values_families.json" if multi
+                              else "reports/learned_action_values.json"))
+    recs = None
     if a.fit:
         saved = json.loads(Path(a.fit).read_text())
         fit, a.train = saved["fit"], saved["train_seeds"]
     else:
         recs = collect_records(data, a.train, budget=a.budget, n_rois=a.rois,
-                               random_runs=a.random_runs)
+                               random_runs=a.random_runs, families=fams)
         fit = fit_action_scales(recs)
     scales = {k: v["scale"] for k, v in fit["actions"].items()}
-    print(f"fit on phantoms {a.train}: {fit['n_records']} records, "
+    print(f"fit on {', '.join(fams)} phantoms {a.train}: {fit['n_records']} records, "
           f"r(expected, realised) = {fit['pearson_r_expected_vs_realised']}")
     for k, v in fit["actions"].items():
         print(f"  {k:10s} n={v['n']:3d}  raw {v['raw_scale']:6.3f}  scale {v['scale']:5.2f}")
-    ev = evaluate(data, a.test, scales, budget=a.budget, n_rois=a.rois)
-    print("held-out phantoms (overall error, lower is better):")
-    for ps, row in ev.items():
-        print(f"  seed {ps}: " + "  ".join(f"{k} {v['overall']:.3f}" for k, v in row.items()))
-    keys = list(next(iter(ev.values())).keys())
-    means = {k: round(float(np.mean([row[k]["overall"] for row in ev.values()])), 4)
-             for k in keys}
-    print("  mean:   " + "  ".join(f"{k} {v:.3f}" for k, v in means.items()))
-    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(json.dumps(
-        {"train_seeds": a.train, "test_seeds": a.test, "budget_min": a.budget,
-         "train_policies": list(TRAIN_POLICIES), "random_runs": a.random_runs,
-         "fit": fit, "test": {str(k): v for k, v in ev.items()}, "test_mean": means},
-        indent=1))
-    print(f"wrote {a.out}")
+    ev = evaluate(data, a.test, scales, budget=a.budget, n_rois=a.rois, families=fams)
+    means = _print_eval(ev, "held-out phantoms (overall error, lower is better):")
+    payload = {"families": list(fams), "train_seeds": a.train, "test_seeds": a.test,
+               "budget_min": a.budget, "train_policies": list(TRAIN_POLICIES),
+               "random_runs": a.random_runs, "fit": fit,
+               "test": {str(k): v for k, v in ev.items()}, "test_mean": means}
+    if multi:
+        payload["test_mean_by_family"] = {
+            f: _means({k: v for k, v in ev.items() if str(k).startswith(f + ":")}) for f in fams}
+    if a.leave_one_family_out and multi:
+        if recs is None:
+            raise SystemExit("--leave-one-family-out needs training records: drop --fit")
+        lofo = {}
+        for held in fams:
+            sub = fit_action_scales([r for r in recs if r["family"] != held])
+            sc = {k: v["scale"] for k, v in sub["actions"].items()}
+            ev_h = evaluate(data, a.test, sc, budget=a.budget, n_rois=a.rois, families=(held,))
+            m = _print_eval(ev_h, f"fit without {held}, tested on {held}:")
+            lofo[held] = {"scales": sc, "test": {str(k): v for k, v in ev_h.items()},
+                          "test_mean": m}
+        payload["leave_one_family_out"] = lofo
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if not multi:  # keep the brass-only file in its original layout
+        payload.pop("families")
+    out_path.write_text(json.dumps(payload, indent=1))
+    print(f"wrote {out_path}")
 
 
 if __name__ == "__main__":
