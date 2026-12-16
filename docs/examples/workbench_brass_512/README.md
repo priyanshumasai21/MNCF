@@ -16,37 +16,47 @@ The workbench was run with its default settings:
 - time budget 60 min
 - 4 × 4 regions
 
-This run used the workbench as updated on 16 December 2026 (sub-pixel Gauss-Newton registration and scoring against the correct answer). The set was opened with its Load button, so `truth.json` and the truth maps came in with the images. Analysis took 247 ms in the browser.
+This run used the workbench as tuned on 17 December 2026 (smoother EDS and AFM registration, 1 px slope and phase smoothing; see [WORKBENCH_TUNING.md](../../WORKBENCH_TUNING.md)). Its accuracy score here is 0.991, against 0.992 with the 16 December version. The set was opened with its Load button, so `truth.json` and the truth maps came in with the images.
 
 ## Results against the known answer
 
-| | Found | Truth (`truth.json`) |
-|---|---|---|
-| AFM offset (µm) | (2.183, −1.308) | (2.18, −1.31) |
-| EDS offset (µm) | (−0.753, 0.554) | (−0.75, 0.56) |
-| SE offset (µm) | (−0.003, −0.013) | (0, 0) |
+| | Found | Truth (`truth.json`) | Confidence |
+|---|---|---|---|
+| AFM offset (µm) | (2.184, −1.309) | (2.18, −1.31) | 0.55 |
+| EDS offset (µm) | (−0.750, 0.553) | (−0.75, 0.56) | 1.00, contrast inverted |
+| SE offset (µm) | (−0.003, −0.013) | (0, 0) | 1.00 |
 
-- **BSD-derived height vs AFM:** r 0.991, RMSE 1.44.
-- **Cross-validated, with the composition leak corrected:** r 0.983, RMSE 2.71. Without the correction the RMSE is 3.23.
+- **BSD-derived height vs AFM:**
+  - r 0.992, RMSE 1.41, on 54.3 units of relief.
+  - Calibrated on one half and scored on the other: r 0.984, RMSE 2.60.
+  - The composition leak correction was applied; it cut that RMSE from 3.12 to 2.60.
 - **Pixels the AFM covers:**
-  - BSD and AFM agree on 91%.
+  - BSD and AFM agree on 89%.
   - Z-biased: 1%.
-  - AFM needed: 9%.
-- **Plan:** 10 measurements in 53.0 of the 60 min. The schedule is three AFM frames (R16, R13, R1), then seven point EDS spectra.
+  - AFM needed: 10%.
+- **Plan:**
+  - Composition is the main source of uncertainty in 9 of the 16 regions, which range from 0.49 (R16) down to 0.24 (R3).
+  - The schedule is 6 measurements in 51.4 of the 60 min:
+    - AFM frames on R16, R13 and R1
+    - three point EDS spectra
+
+The AFM confidence is 0.55, lower than on the 256 px sets, but the offset is still within 0.004 µm of the truth.
 
 `report.json` carries the truth in `ground_truth` (from `truth.json`) and the scores in `accuracy`.
 
 ## Accuracy against the correct answer
 
-The workbench scores its own result against the set's truth: 5 of 5 checks correct, accuracy score 0.992 (1 = exact). An offset check passes when it is within 0.234 µm, one grid pixel.
+The workbench scores its own result against the set's truth: 5 of 5 checks correct, accuracy score 0.991 (1 = exact), against 0.992 before the 17 December tuning. An offset check passes when it is within 0.234 µm, one grid pixel.
 
 | Check | Score | Error |
 |---|---|---|
 | AFM offset | 0.991 | 0.004 µm |
-| EDS offset | 0.986 | 0.006 µm |
-| BSD height vs true height | 0.985 | 1.88 nm |
+| EDS offset | 0.985 | 0.007 µm |
+| BSD height vs true height | 0.985 | 1.89 nm |
 | AFM after registration vs true height | 1.000 | 0.23 nm |
-| Heavy phase from BSD vs true phase | 0.998 | — |
+| Heavy phase from BSD vs true phase | 0.997 | — |
+
+The heavy-phase check compares the BSD composition map, smoothed by 1 px before thresholding, with the true phase map: IoU 0.992, precision 0.993, recall 1.000, F1 0.996.
 
 ## Files
 
