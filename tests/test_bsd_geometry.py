@@ -138,3 +138,109 @@ def test_joint_gain_leak_fit_removes_composition_leak():
     assert abs(c + lam / k) / (lam / k) < 0.1
     assert fixed["rmse_rel"] < 0.5 * raw["rmse_rel"]
     assert fixed["pearson_r"] > 0.99
+
+
+# --- held-out reconstruction methods --------------------------------------------------
+
+def _quad_phantom(n=128, k=0.5, lam=0.0, rot_deg=0.0, seed=3):
+    """Quadrant images of a smooth surface; detector azimuths rotated by ``rot_deg``."""
+    from scipy import ndimage
+
+    from src.bsd_geometry import leak_basis
+    rng = np.random.default_rng(seed)
+    z = ndimage.gaussian_filter(rng.standard_normal((n, n)), 5) * 400  # nm
+    Y, X = np.mgrid[:n, :n]
+    comp = ndimage.gaussian_filter(1 + 0.2 * (((X // 32) + (Y // 32)) % 2), 1.5)
+    d = 10.0  # nm / px
+    gy, gx = np.gradient(z, d, d)
+    ly, lx = np.gradient(leak_basis(comp, 0.0), d, d)
+    t = np.deg2rad(rot_deg)
+    qs = []
+    for az in (0, 90, 180, 270):  # Q1 +x, Q2 -y, Q3 -x, Q4 +y (module convention)
+        a = np.deg2rad({0: 0, 90: -90, 180: 180, 270: 90}[az]) + t
+        s = np.cos(a) * (gx + lam * lx) + np.sin(a) * (gy + lam * ly)
+        qs.append(comp * (1 + k * s) + 1e-3 * rng.standard_normal((n, n)))
+    return qs, z, comp, d
+
+
+def test_tikhonov_infinite_cutoff_equals_fc_and_damps_drift():
+    from src.bsd_geometry import frankot_chellappa_tikhonov
+    z, p, q, d = _analytic()
+    assert np.allclose(frankot_chellappa_tikhonov(p, q, d, d), frankot_chellappa(p, q, d, d))
+    zt = frankot_chellappa_tikhonov(p + 0.2, q, d, d, cutoff=2.0)  # biased slope
+    zf = frankot_chellappa(p + 0.2, q, d, d)
+    assert np.std(plane_level(zt) - plane_level(z)) < np.std(plane_level(zf) - plane_level(z)) \
+        or np.ptp(zt) < np.ptp(zf)
+
+
+def test_row_level_removes_line_offsets():
+    from src.bsd_geometry import row_level
+    rng = np.random.default_rng(0)
+    z = np.zeros((40, 50)) + rng.standard_normal((40, 1)) * 5
+    assert np.abs(row_level(z)).max() < 1e-12
+
+
+def test_spatial_folds_are_disjoint_and_balanced():
+    from src.bsd_geometry import spatial_folds
+    m = np.zeros((60, 80), bool)
+    m[10:50, 30:80] = True
+    for axis in (0, 1):
+        (c1, t1), (c2, t2) = spatial_folds(m, axis)
+        assert not (c1 & t1).any() and not (c2 & t2).any()
+        assert ((t1 | t2) == m).all() and (c1 == t2).all()
+        assert abs(t1.sum() - t2.sum()) <= 0.1 * m.sum()
+
+
+def test_heldout_metrics_ignore_per_half_planes():
+    from src.bsd_geometry import heldout_metrics, spatial_folds
+    z, *_ = _analytic(64)
+    m = np.ones_like(z, bool)
+    tests = [t for _, t in spatial_folds(m, 1)]
+    Y, X = np.mgrid[:64, :64]
+    est = z.copy()
+    est[tests[0]] += (0.5 * X + 3)[tests[0]]  # a different plane on each half
+    est[tests[1]] += (-0.2 * Y)[tests[1]]
+    res = heldout_metrics(est, z, tests)
+    assert res["pearson_r"] > 0.999 and res["rmse_nm"] < 1e-6
+
+
+def test_composition_phases_split_dark_and_bright():
+    from src.bsd_geometry import composition_phases
+    rng = np.random.default_rng(1)
+    c = 1 + 0.002 * rng.standard_normal((100, 100))
+    c[:20, :20] = 0.8
+    c[60:80, 60:80] = 1.3
+    ph = composition_phases(c, smooth_px=0)
+    assert (ph[2:18, 2:18] == 1).all() and (ph[62:78, 62:78] == 2).all()
+    assert (ph[40:55, 40:55] == 0).all()
+
+
+@pytest.mark.parametrize("rot", [0.0, 30.0])
+def test_quadrant_model_recovers_slopes_for_rotated_detector(rot):
+    """The per-phase forward model learns any azimuth; inversion returns AFM slopes."""
+    from src.bsd_geometry import _afm_slopes, fit_quadrant_model, invert_quadrant_model
+    qs, z, comp, d = _quad_phantom(rot_deg=rot)
+    gx, gy = _afm_slopes(z, d, d, sigma=0)
+    ph = np.zeros(z.shape, np.int8)
+    cal = np.zeros(z.shape, bool)
+    cal[:, :64] = True
+    model = fit_quadrant_model(qs, gx, gy, ph, cal)
+    p, q = invert_quadrant_model(model, qs, ph)
+    test = ~cal
+    assert np.corrcoef(p[test], gx[test])[0, 1] > 0.95
+    assert np.corrcoef(q[test], gy[test])[0, 1] > 0.95
+
+
+def test_heldout_benchmark_all_methods_on_phantom():
+    from src.bsd_geometry import HEIGHT_METHODS, heldout_benchmark
+    qs, z, comp, d = _quad_phantom(rot_deg=0.0, lam=30.0)
+    dec = decompose(*qs)
+    mask = np.ones(z.shape, bool)
+    res, full = heldout_benchmark(dec, qs, z, mask, d, d)
+    assert set(HEIGHT_METHODS) <= set(res)
+    for m in HEIGHT_METHODS:
+        assert res[m]["pearson_r"] > 0.9, m
+        assert res[m]["runtime_ms_per_mpx"] > 0
+    # the composition term removes the leak the plain gain fit cannot
+    assert res["linear"]["rmse_nm"] < res["fc"]["rmse_nm"]
+    assert full is not None and np.isfinite(full).all()
