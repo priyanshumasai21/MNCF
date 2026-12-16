@@ -340,6 +340,24 @@ and BSD height matches AFM at r 0.99.
 On [the aligned brass control](docs/examples/workbench_brass_aligned/) (no offsets added) no channel moves more than 0.01 µm,
 so the workbench invents no shift.
 
+**Tuned on 17 December 2026** ([docs/WORKBENCH_TUNING.md](docs/WORKBENCH_TUNING.md)). Settings were chosen on 30
+generated phantoms only, then checked on the 8 published sets and on 16 "surprise" phantoms with conditions
+outside the tuning range (4× noise, 15 % contrast, unequal detector gains, AFM bow, speckled SE). Mean accuracy
+score against the truth:
+
+| | Before | After |
+|---|---|---|
+| Published sets (held out) | 0.961, worst 0.871 | **0.983, worst 0.967** (39 of 39 checks) |
+| Surprise phantoms (held out) | 0.925, 69 of 78 checks | **0.948, 74 of 78 checks** |
+
+The no-quadrants set goes from 0.871 to 0.970 (AFM now 0.035 µm off instead of 0.22 µm), the noisy set from
+0.907 to 0.966 (EDS 0.022 µm instead of 0.15 µm) and the polymer set from 0.948 to 0.978. The changes: a 2 px
+pre-blur for EDS and AFM registration (milder whitening for EDS), 1 px smoothing of the BSD slopes before
+integration and of the BSD image before the phase split, and, without quadrants, matching the AFM slope
+magnitude to SE as well as the AFM height and keeping the sharper peak. The phase check now reports precision,
+recall and F1. The example folders above were made before this tuning, so their numbers are the "before" ones.
+Reproduce with `tools/workbench_tune.html`.
+
 What changed in the workbench:
 
 * A 1 px pre-blur plus |R|^0.5 partial whitening, tuned over seeds, and upsampled-DFT
