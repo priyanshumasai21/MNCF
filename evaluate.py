@@ -248,6 +248,11 @@ def main(argv=None) -> int:
             print(f"        BSD vs AFM [{fid}]: RMSE {v['rmse_nm']:.2f} nm "
                   f"(AFM rms {v['afm_rms_nm']:.2f}), r {v['pearson_r']:.3f}, "
                   f"SSIM {v['ssim']:.3f}")
+        for fid, bm in res.benchmarks.items():
+            v = bm.metrics.get("z_leak_corrected_cv")
+            if v and "z_leak" in bm.metrics:
+                print(f"        BSD vs AFM [{fid}] after Z-leak correction (cross-validated): "
+                      f"RMSE {v['rmse_nm']:.2f} nm, r {v['pearson_r']:.3f}")
     summary["passed"] = all_ok and bool(samples)
     (out / "benchmark_summary.json").write_text(json.dumps(jsonable(summary), indent=2))
     print(f"[{'PASS' if summary['passed'] else 'FAIL'}] summary -> {out / 'benchmark_summary.json'}")

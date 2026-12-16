@@ -27,10 +27,21 @@ resamples the result onto ``X_um, Y_um``. :mod:`src.twin_adapter` does this for
 the UTK SPM twin (DTMicroscope); :class:`PhantomInstrument` is the reference
 implementation and the hidden ground truth.
 
+Phantom families
+----------------
+:data:`FAMILIES` lists the three phantom families the loop can run on: brass
+(Zn fraction), the PS/LDPE polymer blend (O fraction, which marks the LDPE matrix)
+and the Nb3Sn wire (Sn fraction among Cu, Nb, Sn and Ta, which separates bronze,
+Nb3Sn and unreacted Nb). The composition error is the mean absolute error of that
+tracer fraction. For the polymer and the wire, the instrument's EDS counts are
+calibrated to the survey maps (:func:`calibrate_eds`), so a re-measured region has
+the same count scale as the rest of the field. Brass keeps its original settings.
+
 Run ``python -m src.closed_loop`` to compare the planner with fixed policies
 on the brass phantom and write ``reports/closed_loop_brass.{json,png}``;
 ``--seeds 0 1 2 3 4 5`` repeats it on held-out phantoms and writes
-``reports/closed_loop_brass_seeds.json``.
+``reports/closed_loop_brass_seeds.json``; ``--family ps_ldpe`` (or ``nb3sn``, or
+``all``) runs the other families and writes ``reports/closed_loop_<family>*``.
 """
 from __future__ import annotations
 
@@ -48,15 +59,40 @@ from .bsd_geometry import run_bsd_benchmark
 from .feature_planner import (ACQUISITIONS, COST_PENALTY_PER_MIN, FEATURE_NAMES, _action_box,
                               _score_roi, compute_feature_maps, plan_field)
 from .registration import AlignedStack
-from .synthetic import QUADRANT_DIRS, Window, brass_phantom, render_bsd_quadrants
+from .synthetic import (QUADRANT_DIRS, Window, brass_phantom, nb3sn_phantom, ps_ldpe_phantom,
+                        render_bsd_quadrants)
 
 __all__ = ["Instrument", "PhantomInstrument", "LoopStep", "LoopResult", "run_loop",
-           "compare_policies", "setup_seed"]
+           "compare_policies", "setup_seed", "setup_family", "FAMILIES", "Family", "LoopSetup",
+           "calibrate_eds"]
 
 _NAME_TO_KEY = {v: k for k, v in FEATURE_NAMES.items()}
 #: below this expected gain an action is not worth taking even in booked time
 MIN_GAIN = 0.05
 _TO_NM = {None: 1.0, "nm": 1.0, "m": 1e9, "um": 1e3, "µm": 1e3, "pm": 1e-3}
+
+
+@dataclass(frozen=True)
+class Family:
+    """A phantom family the closed loop can run on."""
+
+    key: str                     # sample_type, also the synthetic writer key
+    folder: str                  # sample folder written by src.synthetic
+    field: str                   # field the ROIs are planned on
+    phantom: object              # seed -> Phantom
+    tracer: str                  # element whose fraction is scored
+    tracer_of: tuple[str, ...]   # ... as a fraction of these elements
+    calibrate: bool = True       # calibrate instrument EDS counts to the survey maps
+
+
+FAMILIES: dict[str, Family] = {
+    "brass": Family("brass", "brass_CuZn", "SEM+EDS", brass_phantom, "Zn", ("Cu", "Zn"),
+                    calibrate=False),
+    "ps_ldpe": Family("ps_ldpe", "PS_LDPE_polymer", "field_30um", ps_ldpe_phantom, "O",
+                      ("C", "O")),
+    "nb3sn": Family("nb3sn", "Nb3Sn_wire", "correlated_60um", nb3sn_phantom, "Sn",
+                    ("Cu", "Nb", "Sn", "Ta")),
+}
 
 
 class Instrument(Protocol):
@@ -81,6 +117,9 @@ class PhantomInstrument:
     z_leak_um: float = 2.5  # same composition leak as the survey BSD
     afm_noise_nm: float = 0.3
     eds_counts: float = 60.0
+    #: per element (gain, offset) in survey counts: counts = gain * fraction + offset.
+    #: None keeps the brass survey model (``eds_counts`` * fraction + 1, all elements).
+    eds_cal: dict[str, tuple[float, float]] | None = None
     name: str = "phantom"
     _rng: np.random.Generator = field(init=False, repr=False)
 
@@ -105,8 +144,12 @@ class PhantomInstrument:
             # dwell lowers the noise without changing the scale; the collected counts
             # go to "_eds_counts", which sets the planner's counting precision.
             dwell = 8.0 if action_id == "eds_map" else 400.0
-            counts = {e: rng.poisson(dwell * (self.eds_counts * r[f"c_{e}"] + 1.0)).astype(float)
-                      for e in self.phantom.elements}
+            if self.eds_cal is None:
+                counts = {e: rng.poisson(dwell * (self.eds_counts * r[f"c_{e}"] + 1.0)
+                                         ).astype(float) for e in self.phantom.elements}
+            else:
+                counts = {e: rng.poisson(dwell * np.clip(g * r[f"c_{e}"] + b, 0, None)
+                                         ).astype(float) for e, (g, b) in self.eds_cal.items()}
             out = {f"EDS_{e}": c / dwell for e, c in counts.items()}
             out["_eds_counts"] = sum(counts.values())
             return out
@@ -193,6 +236,8 @@ def _prepare(stack: AlignedStack) -> None:
     stack.layers["EDS_total"] = sum(np.nan_to_num(stack.layers[n]) for n in eds)
     stack.layer_pixel_um["EDS_total"] = px
     stack.units["EDS_total"] = "counts"
+    if "EDS_total" not in stack.confidence:
+        stack.confidence["EDS_total"] = stack.confidence.get(eds[0], 1.0)
 
 
 def _ingest(stack: AlignedStack, sl, data: dict[str, np.ndarray]) -> None:
@@ -219,21 +264,45 @@ class _Scorer:
     def __init__(self, stack: AlignedStack, rois: list[dict], inst: PhantomInstrument,
                  sample_has: set[str], sample_type: str):
         self.rois, self.has, self.type = rois, sample_has, sample_type
+        fam = FAMILIES.get(sample_type, FAMILIES["brass"])
+        self.tr, self.tr_of, self.cal = fam.tracer, fam.tracer_of, inst.eds_cal
+        self.tr_of = tuple(e for e in self.tr_of if f"EDS_{e}" in stack.layers)
         self.cands = [_cand_from_roi(stack, r) for r in rois]
         self.sl = [_box_slices(stack, r["box_um"]) for r in rois]
         self.truth = []
         for sl in self.sl:
             X, Y = _coords(stack, sl)
             t = inst.truth(X, Y)
-            self.truth.append((t["height_nm"], t.get("c_Zn")))
+            self.truth.append((t["height_nm"], self._true_frac(t)))
         # feature peak: the 0.5 µm spot a point spectrum would target
         self.peak = []
         for r in rois:
             px, py = r["peak_um"]
             psl = _box_slices(stack, {"x": px - 0.25, "y": py - 0.25, "width": 0.5, "height": 0.5})
             X, Y = _coords(stack, psl)
-            self.peak.append((psl, float(np.mean(inst.truth(X, Y).get("c_Zn", np.nan)))))
+            f = self._true_frac(inst.truth(X, Y))
+            self.peak.append((psl, float(np.nanmean(f)) if f is not None and np.isfinite(f).any()
+                              else float("nan")))
         self.ref = None
+
+    def _true_frac(self, t: dict):
+        """True tracer fraction (NaN where none of the reference elements is present)."""
+        if f"c_{self.tr}" not in t or self.tr not in self.tr_of:
+            return None
+        den = sum(t[f"c_{e}"] for e in self.tr_of)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where(den > 0, t[f"c_{self.tr}"] / np.where(den > 0, den, 1), np.nan)
+
+    def _amounts(self, stack: AlignedStack, sl) -> dict[str, np.ndarray]:
+        """EDS amounts per element: raw counts (brass) or calibrated fractions."""
+        out = {}
+        for e in self.tr_of:
+            v = stack.layers[f"EDS_{e}"][sl]
+            if self.cal is not None and e in self.cal:
+                g, b = self.cal[e]
+                v = np.clip((v - b) / g, 0, None)
+            out[e] = v
+        return out
 
     def score(self, stack: AlignedStack):
         bm = run_bsd_benchmark(stack)
@@ -254,20 +323,23 @@ class _Scorer:
             if m.sum() > 3:
                 d = (est[m] - est[m].mean()) - (h_true[m] - h_true[m].mean())
                 h_err.append(float(np.sqrt(np.mean(d ** 2))))
-            if zn_true is not None and "EDS_Zn" in stack.layers:
-                cu, zn = stack.layers["EDS_Cu"][sl], stack.layers["EDS_Zn"][sl]
-                f = zn / np.where(cu + zn > 0, cu + zn, np.nan)
-                m = np.isfinite(f)
+            if zn_true is not None:
+                a = self._amounts(stack, sl)
+                den = sum(a.values())
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    f = a[self.tr] / np.where(den > 0, den, np.nan)
+                m = np.isfinite(f) & np.isfinite(zn_true)
                 if m.any():
                     z_err.append(float(np.mean(np.abs(f[m] - zn_true[m]))))
         zp_err = []
-        if "EDS_Zn" in stack.layers:
+        if self.tr in self.tr_of:
             for psl, zt in self.peak:
-                cu, zn = stack.layers["EDS_Cu"][psl], stack.layers["EDS_Zn"][psl]
-                tot = np.nansum(cu) + np.nansum(zn)
+                a = self._amounts(stack, psl)
+                tot = sum(float(np.nansum(v)) for v in a.values())
                 if tot > 0 and np.isfinite(zt):
-                    zp_err.append(abs(float(np.nansum(zn) / tot) - zt))
-        h, z = float(np.mean(h_err)), float(np.mean(z_err)) if z_err else float("nan")
+                    zp_err.append(abs(float(np.nansum(a[self.tr])) / tot - zt))
+        h = float(np.mean(h_err)) if h_err else float("nan")
+        z = float(np.mean(z_err)) if z_err else float("nan")
         zp = float(np.mean(zp_err)) if zp_err else float("nan")
         if self.ref is None:
             self.ref = (h, z, zp)
@@ -488,59 +560,123 @@ def plot(res: dict, budget: float, path: Path) -> None:
     plt.close(fig)
 
 
-def setup_seed(data: Path, seed: int | None, n_rois: int = 8):
-    """Brass phantom ``seed``: (stack, ROIs, modalities present, phantom seed).
+def calibrate_eds(stack: AlignedStack, phantom) -> dict[str, tuple[float, float]]:
+    """Fit survey EDS counts = gain * true fraction + offset for each counts layer.
 
-    Writes the synthetic dataset under ``data`` (or ``data/seed<N>``) if it is missing,
-    runs the pipeline and plans ``n_rois`` ROIs on the SEM+EDS field.
+    The survey maps of the polymer and the wire come from a spectrum image or from
+    maps with their own dwell, so their count scale is not the brass one. Fitting it
+    on the survey field (true fractions from the phantom at the pixel centres) gives
+    the instrument the same scale, so new data blend into the stack.
     """
+    g = stack.grid
+    X, Y = np.meshgrid(g.x0 + (np.arange(g.nx) + 0.5) * g.dx, g.y0 + (np.arange(g.ny) + 0.5) * g.dy)
+    truth = phantom.props(X, Y)
+    out, blind = {}, []
+    for e in phantom.elements:
+        name = f"EDS_{e}"
+        if name not in stack.layers or stack.units.get(name) != "counts" or f"c_{e}" not in truth:
+            continue
+        v, c = np.asarray(stack.layers[name], float), np.asarray(truth[f"c_{e}"], float)
+        m = np.isfinite(v) & np.isfinite(c)
+        if m.sum() < 10 or not np.any(v[m] > 0) or not np.any(c[m] > 0):
+            blind.append(e)  # the survey does not see this element at all
+            continue
+        if np.ptp(c[m]) > 1e-6:
+            gain, off = np.polyfit(c[m], v[m], 1)
+        else:  # constant fraction: only the ratio is known
+            gain, off = float(v[m] @ c[m] / (c[m] @ c[m])), 0.0
+        if gain > 0:
+            out[e] = (float(gain), float(max(off, 0.0)))
+        else:
+            blind.append(e)
+    # An element below the survey's detection limit (O in the polymer blend) keeps the
+    # detector's sensitivity: the median gain of the elements the survey does see.
+    if out:
+        g = float(np.median([v[0] for v in out.values()]))
+        for e in blind:
+            out[e] = (g, 0.0)
+    return out
+
+
+@dataclass
+class LoopSetup:
+    """One phantom of one family, planned and ready for the loop."""
+
+    family: Family
+    stack: AlignedStack
+    rois: list[dict]
+    has: set[str]
+    seed: int
+    eds_cal: dict[str, tuple[float, float]] | None
+
+    def instrument(self) -> PhantomInstrument:
+        return PhantomInstrument(self.family.phantom(self.seed), self.seed, eds_cal=self.eds_cal)
+
+
+def setup_family(data: Path, family: str, seed: int | None, n_rois: int = 8) -> LoopSetup:
+    """Phantom ``seed`` of ``family``: writes it under ``data`` (or ``data/seed<N>``) if
+    missing, runs the pipeline and plans ``n_rois`` ROIs on the family's field."""
     from .data_loader import load_sample
     from .pipeline import run_sample
     from .synthetic import write_synthetic_dataset
+    fam = FAMILIES[family]
     root = data
-    if not (root / "brass_CuZn").is_dir():
-        write_synthetic_dataset(root, ("brass",), 0, inject_errors=True)
+    if not (root / fam.folder).is_dir():
+        write_synthetic_dataset(root, (fam.key,), 0, inject_errors=True)
     gt = json.loads((root / "ground_truth.json").read_text())
     if seed is not None and seed != int(gt.get("seed", 0)):
         root = root / f"seed{seed}"
-        if not (root / "brass_CuZn").is_dir():
-            write_synthetic_dataset(root, ("brass",), seed, inject_errors=True)
+        if not (root / fam.folder).is_dir():
+            write_synthetic_dataset(root, (fam.key,), seed, inject_errors=True)
         gt = json.loads((root / "ground_truth.json").read_text())
-    res = run_sample(load_sample(root / "brass_CuZn"))
-    fid = "SEM+EDS"
-    stack = res.stacks[fid]
+    ps = int(gt.get("seed", 0))
+    res = run_sample(load_sample(root / fam.folder))
+    stack = res.stacks[fam.field]
     has = {m.value for st in res.stacks.values() for m in st.modality.values()}
-    rois = plan_field(stack, res.benchmarks.get(fid), max_rois=n_rois, sample_has=has,
-                      sample_type="brass")["rois"]
+    rois = plan_field(stack, res.benchmarks.get(fam.field), max_rois=n_rois, sample_has=has,
+                      sample_type=fam.key)["rois"]
     for i, r in enumerate(rois, 1):
-        r["roi_id"] = f"brass-{i:02d}"
-    return stack, rois, has, int(gt.get("seed", 0))
+        r["roi_id"] = f"{fam.key}-{i:02d}"
+    cal = calibrate_eds(stack, fam.phantom(ps)) if fam.calibrate else None
+    return LoopSetup(fam, stack, rois, has, ps, cal)
+
+
+def setup_seed(data: Path, seed: int | None, n_rois: int = 8):
+    """Brass phantom ``seed``: (stack, ROIs, modalities present, phantom seed).
+
+    Kept for the brass-only callers; :func:`setup_family` handles every family.
+    """
+    su = setup_family(data, "brass", seed, n_rois)
+    return su.stack, su.rois, su.has, su.seed
 
 
 def run_seed(data: Path, seed: int | None, *, budget: float, n_rois: int, out: Path,
-             penalties: tuple[float, ...] = (), verbose: bool = True) -> dict:
-    """Closed-loop comparison on one brass phantom; writes JSON + PNG, returns the summary."""
-    stack, rois, has, ps = setup_seed(data, seed, n_rois)
-    fid = "SEM+EDS"
-    cmp_ = compare_policies(stack, rois, lambda: PhantomInstrument(brass_phantom(ps), ps),
-                            budget_min=budget, sample_has=has, sample_type="brass",
-                            penalties=penalties)
+             penalties: tuple[float, ...] = (), verbose: bool = True,
+             family: str = "brass") -> dict:
+    """Closed-loop comparison on one phantom; writes JSON + PNG, returns the summary."""
+    su = setup_family(data, family, seed, n_rois)
+    stack, rois, has, ps, fid = su.stack, su.rois, su.has, su.seed, su.family.field
+    cmp_ = compare_policies(stack, rois, su.instrument, budget_min=budget, sample_has=has,
+                            sample_type=family, penalties=penalties)
     summ = summarize(cmp_, budget)
     out.mkdir(parents=True, exist_ok=True)
-    payload = {"sample": "brass (synthetic phantom)", "phantom_seed": ps, "field": fid,
+    payload = {"sample": f"{family} (synthetic phantom)", "phantom_seed": ps, "field": fid,
                "budget_min": budget, "n_rois": len(rois),
+               "composition_tracer": f"{su.family.tracer} / ({' + '.join(su.family.tracer_of)})",
+               "eds_calibration": su.eds_cal,
                "instrument": "PhantomInstrument (hidden ground truth)",
                "cost_penalty_per_min": COST_PENALTY_PER_MIN, "summary": summ,
                "runs": {k: ([x.to_dict() for x in v] if isinstance(v, list) else v.to_dict())
                         for k, v in cmp_.items()}}
     tag = "" if ps == 0 else f"_seed{ps}"
-    (out / f"closed_loop_brass{tag}.json").write_text(json.dumps(payload, indent=1))
-    plot(cmp_, budget, out / f"closed_loop_brass{tag}.png")
+    (out / f"closed_loop_{family}{tag}.json").write_text(json.dumps(payload, indent=1))
+    plot(cmp_, budget, out / f"closed_loop_{family}{tag}.png")
     if verbose:
         w = max(len(k) for k in summ)
-        print(f"phantom seed {ps}; overall = mean of the time-averaged map and peak errors")
-        print(f"{'policy':{w}s}  overall  map avg/end      peak avg/end     height nm  Zn map"
-              "  Zn peak  min")
+        print(f"{family} phantom seed {ps}; overall = mean of the time-averaged map and peak"
+              " errors")
+        print(f"{'policy':{w}s}  overall  map avg/end      peak avg/end     height nm  comp  "
+              " comp pk  min")
         for k, v in summ.items():
             print(f"{k:{w}s}  {v['mean_truth_error_overall']:7.3f}"
                   f"  {v['mean_truth_error_over_budget']:7.3f} {v['final_truth_error']:7.3f}"
@@ -564,10 +700,17 @@ def main() -> None:
                          "<data>/seed<N> as held-out phantoms")
     ap.add_argument("--penalties", type=float, nargs="*", default=[],
                     help="extra planner runs with these cost penalties per minute")
+    ap.add_argument("--family", default="brass", choices=[*FAMILIES, "all"],
+                    help="phantom family (default brass)")
     a = ap.parse_args()
+    for fam in (FAMILIES if a.family == "all" else [a.family]):
+        _main_family(a, fam)
+
+
+def _main_family(a, family: str) -> None:
     out = Path(a.out)
     per = {s: run_seed(Path(a.data), s, budget=a.budget, n_rois=a.rois, out=out,
-                       penalties=tuple(a.penalties), verbose=len(a.seeds) == 1)
+                       penalties=tuple(a.penalties), verbose=len(a.seeds) == 1, family=family)
            for s in a.seeds}
     if len(per) < 2:
         return
@@ -580,8 +723,9 @@ def main() -> None:
            "mean_minutes_used": {p: round(v, 1) for p, v in mins.items()},
            "planner_budget_beats_point_eds_all": [
                bool(b < p) for b, p in zip(table["planner_budget"], table["point_eds_all"])]}
-    (out / "closed_loop_brass_seeds.json").write_text(json.dumps(agg, indent=1))
-    print(f"overall error by phantom seed ({a.budget:g} min booked; lower is better)")
+    agg["family"] = family
+    (out / f"closed_loop_{family}_seeds.json").write_text(json.dumps(agg, indent=1))
+    print(f"{family}: overall error by phantom seed ({a.budget:g} min booked; lower is better)")
     print(f"{'policy':16s}" + "".join(f"  s{s:<4d}" for s in per) + "   mean   min used")
     for p in pols:
         print(f"{p:16s}" + "".join(f"  {v:.3f}" for v in table[p])

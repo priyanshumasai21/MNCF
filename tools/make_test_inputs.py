@@ -74,18 +74,22 @@ SCENARIOS = [
              seed=11, zn_fraction=0.5, comp_contrast=0.03, relief_nm=6, groove_nm=1.5, slope_gain=0.05,
              eds_counts=12, afm_shift_um=(1.4, 0.9), eds_shift_um=(0.4, -0.3)),
     Scenario("noisy", "Brass with five times the detector noise and a noisy AFM.",
-             "Lower confidences; check the 'weak peak' notes and the wipe view.",
+             "AFM still found within ~0.05 µm; EDS is the channel that suffers, about 0.15 µm off, "
+             "yet its confidence stays near 1 because even noise does not lower the peak-to-sidelobe ratio: "
+             "check the EDS wipe view by eye.",
              seed=3, noise=0.10, afm_noise_nm=3.0, eds_counts=8, afm_shift_um=(-1.9, 2.2)),
     Scenario("zn_map_large_shift", "EDS is a Zn map (bright on the heavy phase) and the AFM is 6 µm off.",
              "EDS registers without the 'contrast inverted' note; AFM offset about (+5.2, -3.1) µm.",
              seed=21, eds_element="Zn", afm_shift_um=(5.2, -3.1), eds_shift_um=(1.0, 0.7)),
-    Scenario("mixed_formats_sizes", "Mixed formats and sizes: 8-bit PNG, 16-bit PNG and TIFF, float32 TIFF, CSV; non-square SE; 300 px AFM.",
+    Scenario("mixed_formats_sizes", "Mixed formats and sizes: 8-bit PNG, 16-bit TIFF, float32 TIFF, CSV; non-square SE; 300 px AFM.",
              "All files load; the non-square note appears; offsets still recovered.",
              seed=5, size=400, afm_size=300, se_shape=(400, 520),
              formats={"SE": "png8", "BSD_A": "tif16", "BSD_B": "tif16", "BSD_C": "tif16", "BSD_D": "tif16",
                       "EDS": "csv", "AFM": "tif32"}),
     Scenario("no_quadrants", "Only SE, one combined BSD image, EDS and AFM, all as NumPy .npy: no quadrants.",
-             "No BSD height; AFM registered to SE, a weaker match, so expect ~0.4 µm error and a 'check by eye' note; the planner warns that topography scores are rough.",
+             "No BSD height; AFM is registered to SE, a weaker match: expect ~0.2 µm error, match r near 0 and a 'check by eye' note "
+             "even though the confidence reads high. The planner takes slope from the AFM map, so there is no 'rough topography' warning "
+             "(that appears only when there is no AFM either).",
              channels=("SE", "BSD", "EDS", "AFM"), formats={"SE": "npy", "BSD": "npy", "EDS": "npy", "AFM": "npy"}),
 ]
 

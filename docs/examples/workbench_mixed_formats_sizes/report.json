@@ -1,0 +1,557 @@
+{
+  "tool": "Find It, Measure It workbench (browser)",
+  "created": "2026-12-16T02:36:22.509Z",
+  "grid": {
+    "size_px": 256,
+    "field_um": 60,
+    "pixel_um": 0.234375
+  },
+  "composition_source": "BSD A+B+C+D",
+  "channels": [
+    {
+      "file": "SE.png",
+      "role": "SE",
+      "size": [
+        520,
+        400
+      ]
+    },
+    {
+      "file": "BSD_A.tif",
+      "role": "BSD_A",
+      "size": [
+        400,
+        400
+      ]
+    },
+    {
+      "file": "BSD_B.tif",
+      "role": "BSD_B",
+      "size": [
+        400,
+        400
+      ]
+    },
+    {
+      "file": "BSD_C.tif",
+      "role": "BSD_C",
+      "size": [
+        400,
+        400
+      ]
+    },
+    {
+      "file": "BSD_D.tif",
+      "role": "BSD_D",
+      "size": [
+        400,
+        400
+      ]
+    },
+    {
+      "file": "EDS_Cu.csv",
+      "role": "EDS",
+      "size": [
+        400,
+        400
+      ]
+    },
+    {
+      "file": "AFM.tif",
+      "role": "AFM",
+      "size": [
+        300,
+        300
+      ]
+    }
+  ],
+  "registration": [
+    {
+      "channel": "SE.png",
+      "role": "SE",
+      "reference": "BSD slope |∇h|",
+      "offset_px": [
+        0,
+        0.006
+      ],
+      "offset_um": [
+        0,
+        0.0015
+      ],
+      "confidence": 1,
+      "match_r": 0.953,
+      "note": ""
+    },
+    {
+      "channel": "BSD_A.tif",
+      "role": "BSD_A",
+      "reference": "—",
+      "offset_px": [
+        0,
+        0
+      ],
+      "offset_um": [
+        0,
+        0
+      ],
+      "confidence": null,
+      "match_r": null,
+      "note": "same scan as the reference"
+    },
+    {
+      "channel": "BSD_B.tif",
+      "role": "BSD_B",
+      "reference": "—",
+      "offset_px": [
+        0,
+        0
+      ],
+      "offset_um": [
+        0,
+        0
+      ],
+      "confidence": null,
+      "match_r": null,
+      "note": "same scan as the reference"
+    },
+    {
+      "channel": "BSD_C.tif",
+      "role": "BSD_C",
+      "reference": "—",
+      "offset_px": [
+        0,
+        0
+      ],
+      "offset_um": [
+        0,
+        0
+      ],
+      "confidence": null,
+      "match_r": null,
+      "note": "same scan as the reference"
+    },
+    {
+      "channel": "BSD_D.tif",
+      "role": "BSD_D",
+      "reference": "—",
+      "offset_px": [
+        0,
+        0
+      ],
+      "offset_um": [
+        0,
+        0
+      ],
+      "confidence": null,
+      "match_r": null,
+      "note": "same scan as the reference"
+    },
+    {
+      "channel": "EDS_Cu.csv",
+      "role": "EDS",
+      "reference": "BSD sum",
+      "offset_px": [
+        -3.063,
+        2.419
+      ],
+      "offset_um": [
+        -0.7178,
+        0.5669
+      ],
+      "confidence": 1,
+      "match_r": 0.902,
+      "note": "contrast inverted vs reference"
+    },
+    {
+      "channel": "AFM.tif",
+      "role": "AFM",
+      "reference": "BSD-derived height",
+      "offset_px": [
+        9.287,
+        -5.581
+      ],
+      "offset_um": [
+        2.1768,
+        -1.3081
+      ],
+      "confidence": 1,
+      "match_r": 0.97,
+      "note": ""
+    }
+  ],
+  "height_check": {
+    "pearson_r": 0.988,
+    "rmse": 0.6478,
+    "pearson_r_cross_validated": 0.9861,
+    "rmse_cross_validated": 0.7,
+    "composition_leak_corrected": true,
+    "composition_leak_coeff": 3.08608,
+    "relief": 25.39,
+    "fraction_agree": 0.8677,
+    "fraction_z_biased": 0.0237,
+    "fraction_afm_needed": 0.1086
+  },
+  "planner": {
+    "lambda_per_min": 0.012,
+    "budget_min": 60,
+    "minutes": {
+      "point_eds": 0.42,
+      "eds_map": 67.5,
+      "afm": 16.7,
+      "fire": 33.3,
+      "zoom_bsd": 1
+    },
+    "regions": [
+      {
+        "rank": 1,
+        "id": "R14",
+        "box_px": [
+          64,
+          192,
+          64,
+          64
+        ],
+        "uncertainty": 0.3908,
+        "driver": "composition",
+        "next": "AFM frame",
+        "why": "39% uncertainty, mostly composition. AFM frame buys 0.42 gain for 16.7 min; next best is Point EDS spectrum (0.11 vs 0.22)."
+      },
+      {
+        "rank": 2,
+        "id": "R15",
+        "box_px": [
+          128,
+          192,
+          64,
+          64
+        ],
+        "uncertainty": 0.343,
+        "driver": "BSD-vs-height ambiguity",
+        "next": "AFM frame",
+        "why": "34% uncertainty, mostly BSD-vs-height ambiguity. AFM frame buys 0.41 gain for 16.7 min; next best is Point EDS spectrum (0.14 vs 0.21)."
+      },
+      {
+        "rank": 3,
+        "id": "R11",
+        "box_px": [
+          128,
+          128,
+          64,
+          64
+        ],
+        "uncertainty": 0.3317,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "33% uncertainty, mostly composition. Point EDS spectrum buys 0.13 gain for 0.42 min; next best is AFM frame (0.10 vs 0.12)."
+      },
+      {
+        "rank": 4,
+        "id": "R10",
+        "box_px": [
+          64,
+          128,
+          64,
+          64
+        ],
+        "uncertainty": 0.309,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "31% uncertainty, mostly composition. Point EDS spectrum buys 0.12 gain for 0.42 min; next best is AFM frame (0.04 vs 0.12)."
+      },
+      {
+        "rank": 5,
+        "id": "R8",
+        "box_px": [
+          192,
+          64,
+          64,
+          64
+        ],
+        "uncertainty": 0.2974,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "30% uncertainty, mostly composition. Point EDS spectrum buys 0.13 gain for 0.42 min; next best is AFM frame (0.03 vs 0.13)."
+      },
+      {
+        "rank": 6,
+        "id": "R13",
+        "box_px": [
+          0,
+          192,
+          64,
+          64
+        ],
+        "uncertainty": 0.2875,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "29% uncertainty, mostly composition. Point EDS spectrum buys 0.13 gain for 0.42 min; next best is Zoomed BSD (0.03 vs 0.12)."
+      },
+      {
+        "rank": 7,
+        "id": "R4",
+        "box_px": [
+          192,
+          0,
+          64,
+          64
+        ],
+        "uncertainty": 0.2783,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "28% uncertainty, mostly composition. Point EDS spectrum buys 0.14 gain for 0.42 min; next best is AFM frame (0.04 vs 0.14)."
+      },
+      {
+        "rank": 8,
+        "id": "R9",
+        "box_px": [
+          0,
+          128,
+          64,
+          64
+        ],
+        "uncertainty": 0.2519,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "25% uncertainty, mostly composition. Point EDS spectrum buys 0.13 gain for 0.42 min; next best is Zoomed BSD (0.02 vs 0.12)."
+      },
+      {
+        "rank": 9,
+        "id": "R7",
+        "box_px": [
+          128,
+          64,
+          64,
+          64
+        ],
+        "uncertainty": 0.2513,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "25% uncertainty, mostly composition. Point EDS spectrum buys 0.14 gain for 0.42 min; next best is AFM frame (0.07 vs 0.14)."
+      },
+      {
+        "rank": 10,
+        "id": "R12",
+        "box_px": [
+          192,
+          128,
+          64,
+          64
+        ],
+        "uncertainty": 0.2424,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "24% uncertainty, mostly composition. Point EDS spectrum buys 0.14 gain for 0.42 min; next best is Zoomed BSD (0.02 vs 0.13)."
+      },
+      {
+        "rank": 11,
+        "id": "R6",
+        "box_px": [
+          64,
+          64,
+          64,
+          64
+        ],
+        "uncertainty": 0.235,
+        "driver": "composition",
+        "next": "Point EDS spectrum",
+        "why": "23% uncertainty, mostly composition. Point EDS spectrum buys 0.14 gain for 0.42 min; next best is Zoomed BSD (0.04 vs 0.14)."
+      },
+      {
+        "rank": 12,
+        "id": "R5",
+        "box_px": [
+          0,
+          64,
+          64,
+          64
+        ],
+        "uncertainty": 0.1541,
+        "driver": "topography",
+        "next": "Point EDS spectrum",
+        "why": "15% uncertainty, mostly topography. Point EDS spectrum buys 0.07 gain for 0.42 min; next best is Zoomed BSD (0.03 vs 0.07)."
+      },
+      {
+        "rank": 13,
+        "id": "R16",
+        "box_px": [
+          192,
+          192,
+          64,
+          64
+        ],
+        "uncertainty": 0.1209,
+        "driver": "BSD-vs-height ambiguity",
+        "next": "AFM frame",
+        "why": "12% uncertainty, mostly BSD-vs-height ambiguity. AFM frame buys 0.24 gain for 16.7 min; next best is Zoomed BSD (0.02 vs 0.04)."
+      },
+      {
+        "rank": 14,
+        "id": "R1",
+        "box_px": [
+          0,
+          0,
+          64,
+          64
+        ],
+        "uncertainty": 0.1168,
+        "driver": "topography",
+        "next": "AFM frame",
+        "why": "12% uncertainty, mostly topography. AFM frame buys 0.24 gain for 16.7 min; next best is Zoomed BSD (0.04 vs 0.04)."
+      },
+      {
+        "rank": 15,
+        "id": "R3",
+        "box_px": [
+          128,
+          0,
+          64,
+          64
+        ],
+        "uncertainty": 0.1095,
+        "driver": "topography",
+        "next": "Zoomed BSD",
+        "why": "11% uncertainty, mostly topography. Zoomed BSD buys 0.05 gain for 1 min; next best is AFM frame (0.02 vs 0.04)."
+      },
+      {
+        "rank": 16,
+        "id": "R2",
+        "box_px": [
+          64,
+          0,
+          64,
+          64
+        ],
+        "uncertainty": 0.0705,
+        "driver": "topography",
+        "next": "Zoomed BSD",
+        "why": "7% uncertainty, mostly topography. Zoomed BSD buys 0.03 gain for 1 min; next best is Point EDS spectrum (0.01 vs 0.02)."
+      }
+    ],
+    "schedule": [
+      {
+        "roi": "R14",
+        "action": "AFM frame",
+        "minutes": 16.7,
+        "score": 0.21577072334188865,
+        "perMin": 0.024920402595322674,
+        "cumulative": 16.7
+      },
+      {
+        "roi": "R15",
+        "action": "AFM frame",
+        "minutes": 16.7,
+        "score": 0.20547347462866591,
+        "perMin": 0.02430380087596802,
+        "cumulative": 33.4
+      },
+      {
+        "roi": "R4",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.13964268529054913,
+        "perMin": 0.34448258402511694,
+        "cumulative": 33.82
+      },
+      {
+        "roi": "R6",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.13939869457382165,
+        "perMin": 0.3439016537471944,
+        "cumulative": 34.24
+      },
+      {
+        "roi": "R7",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.1367033717768645,
+        "perMin": 0.337484218516344,
+        "cumulative": 34.66
+      },
+      {
+        "roi": "R12",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.13100068952813154,
+        "perMin": 0.32390640363840845,
+        "cumulative": 35.08
+      },
+      {
+        "roi": "R8",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.12761348258645444,
+        "perMin": 0.3158416252058439,
+        "cumulative": 35.5
+      },
+      {
+        "roi": "R9",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.12365059537662727,
+        "perMin": 0.3064061794681602,
+        "cumulative": 35.92
+      },
+      {
+        "roi": "R13",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.12092347508975694,
+        "perMin": 0.29991303592799273,
+        "cumulative": 36.34
+      },
+      {
+        "roi": "R11",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.12066359646758236,
+        "perMin": 0.29929427730376756,
+        "cumulative": 36.76
+      },
+      {
+        "roi": "R10",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.11766703044241793,
+        "perMin": 0.29215959629147126,
+        "cumulative": 37.18
+      },
+      {
+        "roi": "R5",
+        "action": "Point EDS spectrum",
+        "minutes": 0.42,
+        "score": 0.06861403017031542,
+        "perMin": 0.17536673850075102,
+        "cumulative": 37.6
+      },
+      {
+        "roi": "R1",
+        "action": "AFM frame",
+        "minutes": 16.7,
+        "score": 0.03759615050659065,
+        "perMin": 0.014251266497400638,
+        "cumulative": 54.3
+      },
+      {
+        "roi": "R3",
+        "action": "Zoomed BSD",
+        "minutes": 1,
+        "score": 0.03668247274998905,
+        "perMin": 0.048682472749989054,
+        "cumulative": 55.3
+      },
+      {
+        "roi": "R2",
+        "action": "Zoomed BSD",
+        "minutes": 1,
+        "score": 0.019046845756633447,
+        "perMin": 0.031046845756633447,
+        "cumulative": 56.3
+      }
+    ]
+  },
+  "ground_truth": null,
+  "notes": [
+    "Composition leak corrected: heavier-atom brightness was being read as slope. Fitting AFM ≈ gain·BSD + 3.086·ln(BSD sum) + plane cut the cross-validated RMSE from 1.23 to 0.70."
+  ]
+}

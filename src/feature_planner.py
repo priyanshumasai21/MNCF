@@ -627,7 +627,14 @@ def _native_pixels(stack: AlignedStack, box: dict) -> float:
 
 
 def _round(b: dict) -> dict:
-    return {k: round(float(v), 4) for k, v in b.items()}
+    """Round a box to 0.1 nm *inwards*, so rounding never pushes it past the field edge."""
+    out = {k: round(float(v), 4) for k, v in b.items()}
+    for o, w in (("x", "width"), ("y", "height")):
+        if o in b and w in b:
+            lo = math.ceil(float(b[o]) * 1e4 - 1e-6) / 1e4
+            hi = math.floor((float(b[o]) + float(b[w])) * 1e4 + 1e-6) / 1e4
+            out[o], out[w] = lo, round(max(hi - lo, 0.0), 4)
+    return out
 
 
 def _action_box(a: Acquisition, peak: tuple[float, float], roi: dict, stack: AlignedStack) -> dict:

@@ -3,7 +3,7 @@
 Submission for **Challenge 1.22** (Quantum Design USA), *Machine Learning for Microscopy
 Hackathon 3*, Dec 15–17 2026.
 
-**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md)
+**Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md) · **Example outputs:** workbench runs on [the 512 px brass set](docs/examples/workbench_brass_512/), [the standard shifted brass set](docs/examples/workbench_brass_shifted/), [the aligned brass control](docs/examples/workbench_brass_aligned/), [the low-contrast polymer set](docs/examples/workbench_polymer_low_contrast/), [the noisy set](docs/examples/workbench_noisy/), [the Zn-map large-shift set](docs/examples/workbench_zn_map_large_shift/), [the mixed formats and sizes set](docs/examples/workbench_mixed_formats_sizes/) and [the no-quadrants set](docs/examples/workbench_no_quadrants/) (report, region plan, figures and the full results bundle for each)
 
 The aim is an evidence-based correlative workflow for SE, 4-quadrant BSD, EDS and
 AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (137 tests), and the
+> Status: **all three steps are implemented and tested** (148 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -43,6 +43,7 @@ MNCF/
 │   ├── closed_loop.py          # plan → acquire → re-plan against hidden ground truth
 │   ├── learn_values.py         # fit action values from closed-loop runs (opt-in)
 │   ├── twin_adapter.py         # DTMicroscope AFM + EDMORE SEM twins for the loop; routing
+│   ├── twin_loop.py            # whole closed loop scored against the SPM twin's surface
 │   └── viz.py                  # palette + static figures
 ├── tests/                      # loader, registration, BSD, planner, co-pilot, evaluate
 ├── models/                     # learned_action_values.json
@@ -56,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 137 tests
+pytest                                       # 148 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -146,7 +147,9 @@ metadata was off by this much".
 1. **Metadata initialisation** from `ScanRegion`. Parent-relative offsets are composed
    and fields without a position are located by template matching (`locate_in_parent`).
 2. **Coarse translation** by phase correlation. It is partially whitened, finds a
-   sub-pixel peak and reports a peak-to-sidelobe ratio (PSR). Four representations are
+   sub-pixel peak by upsampled-DFT refinement (Guizar-Sicairos et al. 2008; no
+   pull towards whole pixels, unlike a 3-point parabola) and reports a
+   peak-to-sidelobe ratio (PSR). Four representations are
    tried (intensity/gradient pairs), because SE and AFM height relate through slope
    rather than intensity.
 3. **Affine refinement** maximises normalised mutual information (Powell, bounded). It is
@@ -167,7 +170,13 @@ contrast and brass SE does not.
   AFM slopes, so a mislabelled detector is detected and reported.
 * Gain is calibrated in the *height* domain, `z_AFM ≈ g·z_unit`, with 2-fold left/right
   cross-validation. A slope-domain fit is biased low by quadrant noise.
-* Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver.
+* **Composition-leak correction.** A Z change adds `λ·∇ln C` to the normalised quadrant
+  asymmetry, which integrates to `λ·ln C`. So the calibration also fits
+  `z_AFM ≈ g·z_unit + c·ln C + plane`, with the plane fitted jointly. The term is kept
+  only if it lowers the 2-fold cross-validated RMSE by more than 5 %. The corrected
+  height is `z_bsd_corrected_nm`, and its metrics are `z_leak_corrected(_cv)`.
+* Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver
+  (Simchony, Chellappa & Shao 1990; compared in Quéau, Durou & Aujol 2018).
 * Metrics against AFM: plane-levelled RMSE, MAE, bias, RMSE/AFM rms, Pearson r, SSIM.
   The saved vendor BSD height reconstruction is benchmarked the same way.
 * **Geometry vs composition:** `z_BSD − z_AFM` is regressed jointly on a plane and the
@@ -267,17 +276,86 @@ From `python evaluate.py --offline` (seed 0). Stage metadata was made wrong on p
 | Sample | Registration (injected → recovered, µm) | Error |
 |---|---|---|
 | Brass AFM field | (0.70, −1.10) → (0.68, −1.09) | 0.03 µm |
-| Brass EDS (0.625 µm pixels) | (0.45, 0.30) → (0.40, 0.37) | 0.09 µm |
+| Brass EDS (0.625 µm pixels) | (0.45, 0.30) → (0.41, 0.26) | 0.06 µm |
 | PS/LDPE SPM | (0.60, −0.45) → (0.57, −0.45) | 0.03 µm |
-| Nb3Sn nested 20 µm AFM | (0.50, −0.40) → (0.49, −0.43) | 0.03 µm |
+| Nb3Sn nested 20 µm AFM | (0.50, −0.40) → (0.49, −0.42) | 0.02 µm |
 
 | Field | BSD height vs AFM (Frankot-Chellappa) |
 |---|---|
 | Brass AFM (rms 3.95 nm) | RMSE 0.87 nm, r 0.976, SSIM 0.76 |
+| Brass AFM, composition leak corrected (held-out half) | RMSE 0.46 nm, r 0.993 |
 | PS/LDPE (rms 13.0 nm) | RMSE 2.45 nm, r 0.982, SSIM 0.63 |
 
 Brass Z-bias: composition explains 41–48 % of the BSD-vs-AFM residual, and 8–20 % of
 pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
+
+### Model upgrades, before vs after (`tools/benchmark_models.py`, seeds 0–2)
+
+| Metric (mean over seeds) | Before | After |
+|---|---|---|
+| Brass AFM registration error | 0.022 µm | 0.017 µm |
+| Brass EDS registration error | 0.061 µm | 0.053 µm |
+| Nb3Sn nested AFM registration error | 0.036 µm | 0.025 µm |
+| PS/LDPE SPM registration error | 0.027 µm | 0.026 µm |
+| Brass BSD height vs AFM, cross-validated r | 0.974 | **0.995** |
+| Brass BSD height vs AFM, cross-validated RMSE / AFM rms | 0.22 | **0.097** |
+| PS/LDPE BSD height (no leak present, so no correction is applied) | r 0.981 | r 0.981 |
+
+Browser workbench (`site/workbench/core.js`), phantom seeds 1–6, pixel errors:
+
+| | Before | After |
+|---|---|---|
+| AFM offset error, mean / max | 0.096 / 0.133 px | 0.024–0.032 / 0.049 px |
+| EDS offset error, mean / max | 0.54 / 1.37 px | 0.15 / 0.22 px |
+| SE on the 512 px brass TIFF set | weak peak, wrong 7.7 px shift | PSR 157, 0.05 px |
+| Confidence on unrelated image pairs | 0.02–0.06 | 0.01–0.03 |
+
+A full workbench run on the 512 px brass set, with every output file, is in
+[docs/examples/workbench_brass_512](docs/examples/workbench_brass_512/): AFM found at
+(2.181, −1.307) µm against a true (2.18, −1.31), EDS at (−0.740, 0.548) against (−0.75, 0.56).
+The same run on the low-contrast polymer set is in
+[docs/examples/workbench_polymer_low_contrast](docs/examples/workbench_polymer_low_contrast/): AFM found at
+(1.403, 0.899) µm against a true (1.4, 0.9), EDS at (0.422, −0.374) against (0.4, −0.3); BSD height
+agrees with AFM at r 0.89 (0.99 on brass) because the relief is small.
+On [the noisy set](docs/examples/workbench_noisy/) (five times the detector noise) AFM is still found within
+0.02 µm, but EDS is 0.14 µm out while its confidence reads 1.00: even noise does not lower the
+peak-to-sidelobe ratio, so check EDS by eye on noisy data.
+On [the Zn-map large-shift set](docs/examples/workbench_zn_map_large_shift/) a 6 µm AFM offset is found
+within 0.02 µm, and the Zn map (bright on the heavy phase) registers without a "contrast inverted" note.
+On [the mixed formats and sizes set](docs/examples/workbench_mixed_formats_sizes/) (8-bit PNG SE at 520 × 400,
+16-bit TIFF BSD, CSV EDS, 300 px float TIFF AFM) every file loads and AFM is found within 0.004 µm.
+On [the no-quadrants set](docs/examples/workbench_no_quadrants/) (one combined BSD image) there is no BSD height,
+so AFM is matched to SE and lands about 0.22 µm off with a "check by eye" note.
+On [the standard shifted brass set](docs/examples/workbench_brass_shifted/) AFM and EDS both land within 0.01 µm
+and BSD height matches AFM at r 0.99.
+On [the aligned brass control](docs/examples/workbench_brass_aligned/) (no offsets added) no channel moves more than 0.01 µm,
+so the workbench invents no shift.
+
+What changed in the workbench:
+
+* A 1 px pre-blur plus |R|^0.5 partial whitening, tuned over seeds, and upsampled-DFT
+  sub-pixel refinement.
+* Confidence now comes from the PSR. On the phantom it is 19–55 for true pairs and 4–10
+  for unrelated ones; the old peak ratio separated these poorly.
+* SE is registered to the BSD slope magnitude |∇h|, not the BSD sum, because SE
+  contrast is slope.
+* A shift with no reliable peak is not applied.
+* The AFM height fit is `g·BSD + c·ln C + plane`, with the same 2-fold cross-validated
+  keep/drop rule. Cross-validated r and RMSE are reported next to the in-sample values.
+
+Methods considered and not adopted (yet):
+
+* Principal-image decomposition of the detector stack (Neggers et al. 2021,
+  *Ultramicroscopy* 227:113200). The reported 10–35 nm RMS is above our 3–13 nm
+  relief.
+* Gradient-orientation correlation (Tzimiropoulos et al. 2010, *IEEE TPAMI*
+  32:1899). This is a candidate for EDS on very low-count maps.
+* Anscombe-domain EDS denoising (Mäkitalo & Foi 2011, *IEEE TIP* 20:99). The 1 px
+  pre-blur already recovers most of the gain at ~40 counts/px.
+
+BSD alone cannot quantify α/β brass phases: Δη/η ≈ 0.4 % (Reuter's η(Z) fit), which is
+below detector gain and channelling contrast. Use it as an edge prior and leave the
+phase assignment to EDS.
 
 **Limitations:**
 
@@ -285,6 +363,8 @@ pixels are flagged Z-biased, as injected by the forward model's Z-leak term.
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
   ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
 * Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in.
+* The composition-leak correction needs AFM overlap to calibrate. Without AFM, BSD height
+  stays relative and uncorrected.
 * The curated references must be checked before citing.
 
 ## Results on the real Quantum Design data
@@ -387,7 +467,21 @@ Run it:
 ```
 python -m src.closed_loop             # reports/closed_loop_brass.{json,png}
 python -m src.closed_loop --seeds 0 1 2 3 4 5   # six phantoms, reports/closed_loop_brass_seeds.json (~3 min)
+python -m src.closed_loop --family all          # brass, PS/LDPE and Nb3Sn: reports/closed_loop_<family>.{json,png}
 ```
+
+**Other phantom families.** The loop also runs on the PS/LDPE blend and the Nb3Sn wire (`--family ps_ldpe|nb3sn|all`). Composition is scored as the fraction of one tracer element: O / (C + O) on the polymer (it marks the LDPE matrix), Sn / (Cu + Nb + Sn + Ta) on the wire (it separates bronze, Nb3Sn and unreacted Nb). The simulated EDS is calibrated to each survey's own count scale (`calibrate_eds`). The polymer survey spectrum image does not detect O at all (3% of the matrix); there the detector gain of C is used, so a long point spectrum can find O that the survey missed. Seed 0, 90 minutes, overall error (lower is better):
+
+| Policy | Brass | PS/LDPE | Nb3Sn |
+|---|---|---|---|
+| Planner, budget-aware | **0.794** | 0.968 | 0.789 |
+| Planner (stops when net utility ≤ 0) | 0.797 | 0.887 | **0.787** |
+| Point EDS on every ROI | 0.804 | **0.782** | 0.796 |
+| EDS map on every ROI | 0.896 | 0.872 | 0.936 |
+| AFM on every ROI | 0.944 | 0.858 | 0.995 |
+| Random actions (mean of 5) | 0.923 | 0.866 | 0.925 |
+
+On the wire the planner beats every fixed policy, as on brass. On the polymer the hand-set planner does not: it books zoom BSD on every ROI first, because the survey says EDS cannot separate the phases, while a 400× longer point spectrum can. Learned action values close part of this gap (below).
 
 **Learned action values (`src/learn_values.py`).** The planner's expected gains come from hand-set priors. `python -m src.learn_values` runs the closed loop on training phantoms (seeds 0–3: random, fixed and planner policies, 445 steps), records each action's expected gain and the realised drop in error against the hidden truth, and fits one multiplier per action (least squares, shrunk towards 1 for few records). The fit is in `models/learned_action_values.json`:
 
@@ -410,9 +504,34 @@ Tested on four phantoms not used in the fit (seeds 4–7), overall error (lower 
 
 The learned values help the budget-aware planner on all four (it ranks by gain per minute, so it still does the 2-minute point spectra first, then adds AFM where it pays). They hurt the stop-early planner: its fixed cost penalty per minute was tuned to the hand-set gains, so with AFM worth ~4× more it books 20-minute AFM scans first. The learned values are therefore **opt-in** (`learn_values.load_action_scales(...)`); the defaults, reports and tests use the hand-set priors. Expected and realised gains correlate only weakly step by step (r = 0.30), and all of this is on one synthetic brass phantom family.
 
+**Learned across families.** `python -m src.learn_values --families brass ps_ldpe nb3sn --leave-one-family-out` fits one set of values on seeds 0–3 of all three families (1225 steps) and tests on held-out seeds 4–7 of each (`reports/learned_action_values_families.json`). Scales: AFM 2.94, EDS map 1.00, point EDS 0.68, zoom BSD 0.25 (the realised gain of a zoom BSD frame is about zero on average). Budget-aware planner, overall error on held-out phantoms:
+
+| Tested on | Hand-set values | Learned on all three | Learned without this family |
+|---|---|---|---|
+| Brass, seeds 4–7 | 0.791 | **0.755** (better on 4/4) | 0.768 (better on 2/4, within 0.005 on 2) |
+| PS/LDPE, seeds 4–7 | 0.918 | 0.852 (better on 4/4) | **0.843** (better on 4/4) |
+| Nb3Sn, seeds 4–7 | 0.763 | 0.764 (tie: within 0.006) | 0.763 (tie) |
+
+So the values transfer to a material the fit never saw: they help brass and the polymer and leave the wire unchanged. On the polymer the learned planner (0.843) is still behind point EDS on every ROI (0.808). As on brass, the stop-early planner gets worse with learned values (0.819 → 0.881 over all twelve), so the values stay opt-in.
+
 Re-tuning the stop-early planner's penalty for the learned values does not fix this. The best penalty on the training phantoms (0.06 per minute) scores 0.799 there, against 0.811 for hand-set values, but **0.871 vs 0.796 on the held-out phantoms**. The optimum is a knife edge (0.045 gives 0.874, 0.07 stops after 21 min), so the stop-early planner keeps hand-set values (table in `src/learn_values.py`).
 
-**Digital twins (`src/twin_adapter.py`).** An instrument only needs `acquire(action_id, X_um, Y_um) -> {layer: values}`. `DTMicroscopeAFM` serves the planner's AFM action from the University of Tennessee SPM twin ([DTMicroscope](https://github.com/pycroscopy/DTMicroscope)), through its Pyro5 server or its Python class, with optional tip/PID artefacts. It maps our stage µm onto the twin's field, scans the height channel and resamples it; points outside the twin's field are left unwritten. `RoutedInstrument` sends AFM to the twin and everything else to the phantom. It is tested against stand-ins with the twin's interface; the live check is `python -m src.twin_adapter --pyro PYRO:microscope.server@localhost:9092 ...` (steps in `docs/MANUAL_STEPS.md`). Not done yet: rendering the survey from the twin's surface so the whole loop is scored against the twin. The INL Virtual SEM Simulator has no public API we could find, so it has no adapter.
+**Digital twins (`src/twin_adapter.py`).** An instrument only needs `acquire(action_id, X_um, Y_um) -> {layer: values}`. `DTMicroscopeAFM` serves the planner's AFM action from the University of Tennessee SPM twin ([DTMicroscope](https://github.com/pycroscopy/DTMicroscope)), through its Pyro5 server or its Python class, with optional tip/PID artefacts. It maps our stage µm onto the twin's field, scans the height channel and resamples it; points outside the twin's field are left unwritten. `RoutedInstrument` sends AFM to the twin and everything else to the phantom. It is tested against stand-ins with the twin's interface, and it has been run against the live twin server (DTMicroscope 0.0.1, `run_server_afm`, `dset_spm1.h5`): `python -m src.twin_adapter --pyro PYRO:microscope.server@localhost:9092 ...` reads the 5 × 5 µm field and ends with `OK: the closed loop can use this twin as its AFM.` (steps in `docs/MANUAL_STEPS.md`).
+
+**Whole loop scored against the twin (`src/twin_loop.py`).** The twin's artefact-free height scan (256 × 256 px, 5 µm, 105 nm range) becomes the hidden truth. A brass composition is laid on it (the twin has no chemistry), and the brass survey (SE, 4-quadrant BSD with the composition leak, EDS maps, a partial AFM survey) is rendered on that surface at the brass layout scaled to 5 µm. The pipeline registers it and plans 8 ROIs. Then every AFM action is a live twin scan with its feedback-lag artefact on (`real_PID`, 1.08 nm RMSE against the clean surface); the other actions measure the same surface. With the twin server running: `python -m src.twin_loop --data-path dset_spm1.h5`. Result (90 min, overall error, lower is better; 15 live twin scans):
+
+| Policy | Overall | Height RMSE at the end (nm) |
+|---|---|---|
+| Planner (stops when net utility ≤ 0) | **0.621** | 0.48 |
+| AFM on every ROI | 0.652 | 0.48 |
+| Planner, budget-aware | 0.658 | 0.48 |
+| Point EDS on every ROI | 0.778 | 4.48 |
+| EDS map on every ROI | 0.849 | 4.48 |
+| Random actions (mean of 5) | 0.599 | 0.48 |
+
+On this surface relief is large (105 nm) and one AFM scan covers the whole 5 µm field, so whichever policy books AFM early wins most of the height error back; random actions do so by chance. The planner books AFM itself, where on brass it books none, and it beats every fixed policy.
+
+The INL Virtual SEM Simulator still has no public API we could find (checked 16 Dec 2026), so it has no adapter; the EDMORE SEM twin covers the SEM side.
 
 ## Hackathon submission
 
@@ -435,12 +554,12 @@ Re-tuning the stop-early planner's penalty for the learned values does not fix t
 - [x] **Step 3:** `feature_planner.py`, `agent_copilot.py`, `pipeline.py`, `evaluate.py`, `app.py`
 - [x] **Closed loop:** `closed_loop.py` runs plan → acquire → re-plan against hidden ground truth
 - [x] **Digital twin:** `twin_adapter.py` serves the AFM action from the UTK SPM twin (DTMicroscope)
-- [ ] Run the adapter against a live twin server, and score a whole loop against the twin's surface (steps in `docs/MANUAL_STEPS.md`)
+- [x] **Live SPM twin:** the adapter runs against the live DTMicroscope server, and `twin_loop.py` scores a whole loop against the twin's artefact-free surface, with AFM served by live twin scans (feedback-lag artefact)
 - [x] **SEM twin:** `EdmoreSEM` drives the EDMORE GeminiSEM twin (SmartSEM-style API) for SE + ESB zooms; tested on a fake API, run it against the app with `python -m src.twin_adapter --edmore 127.0.0.1:8300`
-- [ ] INL Virtual SEM adapter: needs its API from the INL team
+- [ ] INL Virtual SEM adapter: still no public API (checked 16 Dec 2026); needs it from the INL team
 - [x] **Learned action values:** `learn_values.py` fits them from closed-loop runs; better on 4 of 4 held-out phantoms for the budget-aware planner
 - [x] Re-tune the stop-early planner's penalty for learned values: tried, does not transfer to held-out phantoms (0.871 vs 0.796), so it keeps hand-set values
-- [ ] Learn action values on more than one phantom family (the closed loop's simulated instrument is brass-only)
+- [x] **Three phantom families:** the closed loop runs on brass, PS/LDPE and Nb3Sn; values learned on all three beat hand-set values on 9 of 12 held-out phantoms (within 0.006 on the other 3), and help on a family left out of the fit
 - [x] **Real data:** package reader + wide-search registration; all three samples pass
 - [x] **Real-data follow-ups:** AFM cross-check against BSD height (polymer fine 0.17 → 0.54; broad flagged contested); planner charges acquisition times measured from the metadata; live Valency literature in the reports
 - [x] Polymer broad-area AFM: the height references disagree by 0.73 µm. Same-scan FIRE maps break the tie 2–0 for the placement used

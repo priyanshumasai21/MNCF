@@ -101,14 +101,21 @@ header `Authorization`, prefix **Bearer**, value = the token only (without the w
 
 ---
 
-## 2. SPM digital twin (University of Tennessee, DTMicroscope)
+## 2. SPM digital twin (University of Tennessee, DTMicroscope): DONE, run live
+
+Status (16 Dec 2026): run against the live twin server on macOS (DTMicroscope 0.0.1;
+it also needs `pip install numba`). The adapter check printed the 5 × 5 µm field and
+`OK: the closed loop can use this twin as its AFM.`, and `python -m src.twin_loop
+--data-path dset_spm1.h5` scored a whole closed loop against the twin's surface (15
+live AFM scans with the feedback-lag artefact; results in the README). The steps
+below repeat it on your computer.
 
 The adapter is ready: `src/twin_adapter.py` makes the twin act as our AFM.
 You run the twin's server; our code connects to it.
 
 1. Install the twin (in the same environment, or a separate one):
    ```
-   pip install pyro5 scifireaders sidpy pynsid
+   pip install pyro5 scifireaders sidpy pynsid numba
    pip install git+https://github.com/pycroscopy/DTMicroscope.git
    ```
 2. Download its example AFM dataset into the folder where you will start the server:
@@ -134,10 +141,17 @@ You run the twin's server; our code connects to it.
    (`!git clone https://github.com/priyanshumasai21/MNCF.git` first).
 6. Take a screenshot of step 4's output for the video and summary.
 
+7. Score a whole loop against the twin's surface (server still running):
+   ```
+   python -m src.twin_loop --data-path dset_spm1.h5
+   ```
+   **Worked if:** it prints the twin field (5.0 µm), the artefact's RMSE, a policy
+   table and `live twin AFM scans during the loop: 15`. It writes
+   `reports/closed_loop_twin.{json,png}`.
+
 What this proves: our planner's "AFM" action can be served by an independent
-digital twin with real-instrument artefacts (tip shape, PID lag). Next step (not done
-yet): render the survey BSD/EDS from the twin's surface, so the whole closed loop is
-scored against the twin rather than our phantom.
+digital twin with real-instrument artefacts (tip shape, PID lag), and the whole loop
+can be scored against the twin's own surface rather than our phantom.
 
 ---
 

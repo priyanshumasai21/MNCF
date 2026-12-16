@@ -40,11 +40,11 @@ Stage metadata is off by about a micrometre, so we measure the error
 
 11
 00:00:47,000 --> 00:00:51,000
-and recover injected offsets to within 0.09 µm, with a confidence for every channel.
+and recover injected offsets to within 0.06 µm, with a confidence for every channel.
 
 12
 00:00:51,000 --> 00:00:56,000
-The four BSD quadrants rebuild the AFM height: 0.87 nm error on brass, r = 0.976.
+BSD quadrants rebuild AFM height: 0.87 nm error on brass, 0.46 nm after the Z-leak fix.
 
 13
 00:00:56,000 --> 00:01:02,000
@@ -88,13 +88,20 @@ Claude writes the explanation and cites only literature retrieved through Valenc
 
 23
 00:01:52,000 --> 00:01:58,000
-On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 136 tests pass.
+On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 148 tests pass.
 
 24
-00:01:58,000 --> 00:02:01,000
-Find the feature. Measure it once. Know why.
+00:01:58,000 --> 00:02:01,500
+Next: an INL Virtual SEM adapter, and closing the gap on the polymer.
 
 25
-00:02:01,000 --> 00:02:04,000
-The code is on GitHub. Thank you!
+00:02:01,500 --> 00:02:05,000
+Then run the closed loop on the real FusionScope.
 
+26
+00:02:05,000 --> 00:02:08,000
+Find the feature. Measure it once. Know why.
+
+27
+00:02:08,000 --> 00:02:11,000
+The code is on GitHub. Thank you!

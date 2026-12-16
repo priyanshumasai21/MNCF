@@ -240,11 +240,11 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
 
 <section class="band" id="validation"><div class="wrap">
  <div class="kicker">Validation on synthetic phantoms with known ground truth</div>
- <h2>Four BSD quadrants rebuild AFM height to 0.87 nm</h2>
+ <h2>Four BSD quadrants rebuild AFM height to 0.46 nm</h2>
  <div class="grid g2" style="margin-top:20px;align-items:start">
   <figure style="margin:0" class="card">
    <img src="img/bsd-vs-afm.webp" width="1800" height="480" loading="lazy" alt="Four panels: AFM height, BSD-derived height, their residual, and a per-pixel class map of agree, Z-biased and AFM needed">
-   <figcaption class="cap">AFM height, BSD height (Frankot–Chellappa), residual and the per-pixel class map: agrees, Z-biased (needs EDS) or AFM needed. Brass RMSE 0.87 nm on 3.95 nm relief, r = 0.976; PS/LDPE r = 0.982.</figcaption>
+   <figcaption class="cap">AFM height, BSD height (Frankot–Chellappa), residual and the per-pixel class map: agrees, Z-biased (needs EDS) or AFM needed. Brass RMSE 0.87 nm on 3.95 nm relief, r = 0.976, as shown. Fitting the composition leak (heavier atoms read as slope, a ln C term) jointly with gain and tilt brings it to 0.46 nm, r = 0.993, scored on a held-out half. PS/LDPE r = 0.982 needs no correction.</figcaption>
   </figure>
   <div class="card">
    <h3>Injected stage errors recovered</h3>
@@ -287,7 +287,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
   <h2>Two minutes, start to finish</h2>
   <p class="lead">The dashboard (<code>streamlit run app.py</code>) shows every layer on one grid, the BSD-vs-AFM benchmark in 2D and 3D, the planner with evidence for each region, and one-click reports.</p>
   <video controls preload="metadata" aria-label="Captioned demo video"><source src="demo.mp4" type="video/mp4"><source src="../docs/video/MOBLANDS_demo_captioned.mp4" type="video/mp4"></video>
-  <p class="cap">Captioned demo. If it does not play here, it is in the repository at <code>docs/video/</code>.</p>
+  <p class="cap">Captioned demo, 2:11, no audio. If it does not play here, <a href="https://github.com/priyanshumasai21/MNCF/raw/claude/sweet-keller-uwv4zj/docs/video/MOBLANDS_demo_captioned.mp4">download it</a>.</p>
  </div>
  <figure style="margin:0" class="card">
   <img src="img/dashboard.webp" width="1500" height="1100" loading="lazy" alt="Streamlit dashboard: AI Measurement Planner tab with a clickable ROI map, next-measurement panel, channel evidence bars and ROI table">
@@ -333,16 +333,16 @@ const stats = [
   ['<em>12</em> µm', 'AFM misplacement found in the real brass data'],
   ['0.18→<em>0.69</em>', 'BSD-vs-AFM correlation on real brass after the fix'],
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
-  ['0.87 nm', 'BSD-derived height error vs AFM on 3.95 nm relief'],
+  ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['137', 'unit tests; 14 output checks per real sample']
+  ['148', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
 const steps = [
   ['Load', 'One data model', 'Images, spectra, HDF5 and the FusionScope package, in physical units, with the field hierarchy.'],
-  ['Register', 'One µm grid', 'Phase correlation, a wide masked-NCC search, affine + thin-plate refinement, a confidence per channel.'],
-  ['Separate', 'Z vs shape', 'BSD photometric stereo against AFM; each pixel classed agree, Z-biased or AFM needed.'],
+  ['Register', 'One µm grid', 'Phase correlation with upsampled-DFT sub-pixel peaks, a wide masked-NCC search, affine + thin-plate refinement, a confidence per channel.'],
+  ['Separate', 'Z vs shape', 'BSD photometric stereo calibrated on AFM with a composition-leak term; each pixel classed agree, Z-biased or AFM needed.'],
   ['Plan', 'Next measurement', 'Uncertainty per ROI, expected gain minus measured instrument time.'],
   ['Explain', 'Grounded report', 'Claude + live Valency literature; deterministic offline fallback.']
 ];
@@ -355,7 +355,7 @@ const bars = (id, rows, max, fmt = v => v) => {
 bars('placement', [['Saved coordinates', -0.34], ['Package landmark anchor', 0.22], ['Our registration', 0.86, 'hi']], 1,
   v => (v < 0 ? '−' : '+') + Math.abs(v).toFixed(2));
 bars('conf', [['Brass AFM', 0.91, 'hi'], ['Polymer fine, before', 0.17], ['Polymer fine, cross-checked', 0.54, 'hi'], ['Polymer broad, contested', 0.25], ['Polymer broad, FIRE vote 2–0', 0.40, 'hi']], 1, v => v.toFixed(2));
-bars('regerr', [['Brass AFM', 0.026, 'hi'], ['Brass EDS (0.625 µm px)', 0.089], ['PS/LDPE AFM', 0.033, 'hi'], ['Nb₃Sn nested AFM', 0.035, 'hi']], 0.1, v => v.toFixed(3));
+bars('regerr', [['Brass AFM', 0.026, 'hi'], ['Brass EDS (0.625 µm px)', 0.057, 'hi'], ['PS/LDPE AFM', 0.030, 'hi'], ['Nb₃Sn nested AFM', 0.024, 'hi']], 0.1, v => v.toFixed(3));
 bars('loop', [['Budget-aware planner', 0.793, 'hi'], ['Point EDS on every ROI', 0.807], ['Random actions', 0.911], ['AFM on every ROI', 0.971]], 1, v => v.toFixed(3));
 
 const reg = [
@@ -419,17 +419,25 @@ const lim = [
   ['Weak polymer relief', 'The real PS/LDPE relief is only 13 nm, so BSD height reaches r = 0.26–0.51', 'Longer BSD dwell or a lower kV for the fine area'],
   ['One placement by vote', 'Polymer broad-area AFM: height references disagree by 0.73 µm; FIRE maps settle it 2–0 (confidence 0.4)', 'Landmark check with the instrument team'],
   ['SEM times unrecorded', 'The package times AFM and EDS but not SEM zooms, so those stay estimates', 'Log dwell times at acquisition'],
-  ['Twins on stand-ins', 'SPM and EDMORE SEM twin adapters are tested on stand-ins only', 'Run the full loop on the live twins'],
-  ['One phantom family for learning', 'Action values are learned on brass phantoms only', 'Extend the simulated instrument to polymer and wire']
+  ['SEM twin not live', 'The whole loop now runs on the live SPM twin; the EDMORE SEM adapter is tested on a fake API only', 'Run it against the EDMORE app'],
+  ['Polymer planning gap', 'Action values are now learned on brass, polymer and wire; on the polymer the learned planner scores 0.843, still worse than point EDS on every ROI (0.808; lower is better)', 'Teach the planner when a long point spectrum beats the survey']
 ];
 $('limtable').innerHTML = lim.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' class="k"'}>${esc(c)}</td>`).join('')}</tr>`).join('');
 
 const links = [
   ['Workbench', 'Upload your own data, get registration, BSD height and a measurement plan back', 'https://claude.ai/artifact/Mt9A1KbhcLyFAbCYkT8wnS'],
+  ['Example output: brass', 'Workbench run on the 512 px brass set: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_brass_512'],
+  ['Example output: brass shifted', 'Workbench run on the standard shifted brass set: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_brass_shifted'],
+  ['Example output: brass aligned', 'Workbench run on the aligned brass control: no offsets found, plus report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_brass_aligned'],
+  ['Example output: polymer', 'Workbench run on the low-contrast polymer set: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_polymer_low_contrast'],
+  ['Example output: noisy', 'Workbench run on the noisy set: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_noisy'],
+  ['Example output: Zn map', 'Workbench run on the Zn-map set with a 6 µm AFM shift: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_zn_map_large_shift'],
+  ['Example output: mixed formats', 'Workbench run on PNG, TIFF and CSV inputs of different sizes: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_mixed_formats_sizes'],
+  ['Example output: no quadrants', 'Workbench run with one combined BSD image and no quadrants: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_no_quadrants'],
   ['Public website', 'This site and the workbench on GitHub Pages, open to anyone', 'https://priyanshumasai21.github.io/MNCF/'],
   ['Code', 'GitHub repository, README and tests', 'https://github.com/priyanshumasai21/MNCF'],
   ['Summary', 'Two-page project write-up (Google Docs)', 'https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit'],
-  ['Slides', 'The 15-slide presentation', 'https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa'],
+  ['Slides', 'The 16-slide presentation', 'https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa'],
   ['Demo video', 'Captioned demo in the repository', 'https://github.com/priyanshumasai21/MNCF/blob/claude/sweet-keller-uwv4zj/docs/video/MOBLANDS_demo_captioned.mp4'],
   ['Hackathon', 'ML for Microscopy Hackathon 3', 'https://kaliningroup.github.io/mic_hackathon_3/'],
   ['Challenges', 'Challenge list and data (Challenge 1.22)', 'https://github.com/KalininGroup/mic_hackathon_3'],
@@ -442,7 +450,7 @@ $('linkgrid').innerHTML = links.map(([b, s, u]) => `<a class="lk" href="${esc(u)
 }
 // On GitHub Pages the workbench sits next to this page: link to that copy instead of the claude.ai one.
 if (location.hostname.endsWith('github.io')) {
-  document.querySelectorAll('a[href^="https://claude.ai/artifact/Mt9A1KbhcLyFAbCYkT8wnS"]').forEach(a => { a.href = 'workbench/'; a.removeAttribute('target'); });
+  document.querySelectorAll('a[href^="https://claude.ai/artifact/Mt9A1KbhcLyFAbCYkT8wnS"]').forEach(a => { a.href = 'workbench/'; a.removeAttribute('target'); const sm = a.querySelector('small'); if (sm) sm.textContent = 'priyanshumasai21.github.io/MNCF/workbench/'; });
   document.querySelectorAll('a[href="https://priyanshumasai21.github.io/MNCF/"]').forEach(a => a.closest('.lnk, a')?.remove());
 }
 </script>

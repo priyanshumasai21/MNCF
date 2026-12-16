@@ -208,7 +208,7 @@ footer a{color:#C9D3E3}
  </div>
  <div class="card" style="margin-top:18px">
   <h3>More test inputs, each with known answers</h3>
-  <p>Drop a set's zip straight into the box above (or press <b>Load</b> where shown). Each zip has a <code>truth.json</code> with the correct offsets plus the true height and phase maps, so the workbench scores its own results against them. All synthetic.</p>
+  <p>Drop a set's zip straight into the box above (or press <b>Load</b> where shown). Each set has a <code>truth.json</code> with the correct offsets, and the generated sets also carry the true height and phase maps, so the workbench scores its own results against them. All synthetic.</p>
   <div class="tscroll"><table class="tbl"><thead><tr><th>Set</th><th>What it tests</th><th>Files</th></tr></thead><tbody id="testSets"></tbody></table></div>
   <p class="cap">Make more, or turn your own picture into a channel set, with <code>python tools/make_test_inputs.py</code>; prompts for making test pictures are in <code>docs/TEST_INPUT_PROMPTS.md</code>.</p>
  </div>
@@ -240,7 +240,7 @@ footer a{color:#C9D3E3}
   <div id="accBody"></div>
  </section>
  <h3 style="margin-top:28px">Registration: where each channel really sits</h3>
- <p>Windowed phase correlation against the reference layer. Offsets are how far each channel must move to line up. Confidence comes from how far the correlation peak stands above the next one.</p>
+ <p>Windowed phase correlation against the reference layer. Offsets are how far each channel must move to line up. Confidence comes from the peak-to-sidelobe ratio (how far the correlation peak stands above the rest of the surface); sub-pixel offsets are refined by upsampled DFT.</p>
  <div class="tscroll"><table class="tbl"><thead><tr><th>Channel</th><th>Registered to</th><th>Offset (px)</th><th>Offset (µm)</th><th>Confidence</th><th>Match r</th><th>Note</th></tr></thead><tbody id="regBody"></tbody></table></div>
  <div class="msg" id="truthMsg"></div>
 
@@ -519,11 +519,13 @@ $('clearAll').onclick = () => { channels = []; result = null; truth = null; rend
 const TEST_SETS = [
   ['brass_shifted', 'Brass, every channel, AFM and EDS off by 2.5 and 0.9 µm', 'TIFF'],
   ['brass_aligned', 'Control: no offsets, everything should read (0, 0)', 'TIFF'],
-  ['polymer_low_contrast', 'Phases almost the same brightness, 6 nm relief: weak EDS peak', 'TIFF'],
-  ['noisy', 'Five times the noise: watch the confidences drop', 'TIFF'],
+  ['polymer_low_contrast', 'Phases almost the same brightness, 6 nm relief: registration holds, BSD height weaker, composition drives the plan', 'TIFF'],
+  ['noisy', 'Five times the noise: EDS drifts ~0.15 µm while its confidence stays high, so check it by eye', 'TIFF'],
   ['zn_map_large_shift', 'Zn map (no inversion note) and a 6 µm AFM offset', 'TIFF'],
   ['mixed_formats_sizes', 'PNG, 16-bit and float TIFF, CSV; non-square SE; 300 px AFM', 'mixed'],
   ['no_quadrants', 'SE + one BSD + EDS + AFM, no quadrants, all .npy', '.npy'],
+  ['brass_512_correlative', 'Full-size brass: 512 px, 16-bit and float TIFF, 36 grains, 40 % Zn; AFM (+2.18, −1.31) µm, EDS (−0.75, +0.56) µm', 'TIFF'],
+  ['brass_512_correlative_truth', 'Answer key for the set above: true height and Zn mask. Drop it after the set and the workbench scores against it (grain labels are skipped)', 'TIFF'],
 ];
 // Served next to this page on GitHub Pages (and locally); the claude.ai copy cannot serve zips, so it links to GitHub.
 const localSets = /github\.io$|^localhost$|^127\.0\.0\.1$/.test(location.hostname);
@@ -537,7 +539,7 @@ for (const [k, d, f] of TEST_SETS) {
     const b = document.createElement('button'); b.className = 'sm'; b.textContent = 'Load'; b.style.marginLeft = '8px'; b.setAttribute('aria-label', 'Load ' + k);
     b.onclick = async () => {
       b.disabled = true;
-      try { const r = await fetch(a.href); if (!r.ok) throw new Error('HTTP ' + r.status); channels = []; truth = null; await handleFiles([new File([await r.blob()], k + '.zip')]); $('run').focus(); }
+      try { const r = await fetch(a.href); if (!r.ok) throw new Error('HTTP ' + r.status); if (!k.endsWith('_truth')) { channels = []; truth = null; } await handleFiles([new File([await r.blob()], k + '.zip')]); $('run').focus(); }
       catch (e) { setMsg('loadMsg', `Could not load ${k}: ${e.message}`, true); }
       b.disabled = false;
     };
@@ -577,8 +579,13 @@ function analyse() {
   }
   const reg = [];
   const aligned = {};
+  // SE contrast is mostly slope (and edges), not composition: match it to the slope magnitude
+  // of the BSD height when there is one (on brass: PSR 157 vs 8 against the BSD sum).
+  let slopeMag = null;
+  if (height) { const g = C.gradient(height); slopeMag = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); }
   const refFor = c => {
     if (c.role === 'AFM') return height ? ['BSD-derived height', height] : (by('SE')[0] ? ['SE', by('SE')[0].grid] : [refName, comp]);
+    if (c.role === 'SE' && slopeMag) return ['BSD slope |∇h|', slopeMag];
     return [refName, comp];
   };
   for (const c of use) {
@@ -586,6 +593,10 @@ function analyse() {
     const src = c.role === 'AFM' ? C.planeLevel(c.grid) : c.grid;
     const [rn, ref] = refFor(c);
     const pc = C.phaseCorrelate(ref, src);
+    if (pc.confidence < 0.05) { // no peak above the side lobes: a shift would be a guess
+      reg.push({ name: c.name, role: c.role, ref: rn, dx: 0, dy: 0, confidence: pc.confidence, r: null, note: 'no reliable match: left where it was loaded; check by eye' });
+      aligned[c.name] = src; continue;
+    }
     const note = [pc.inverted ? 'contrast inverted vs reference' : '', pc.confidence < 0.25 ? 'weak peak: check by eye' : pc.r < 0.2 ? 'images look different: check by eye' : ''].filter(Boolean).join('; ');
     reg.push({ name: c.name, role: c.role, ref: rn, dx: pc.dx, dy: pc.dy, confidence: pc.confidence, r: pc.r, note, inverted: pc.inverted });
     aligned[c.name] = C.shiftImage(src, pc.dx, pc.dy);
@@ -595,7 +606,8 @@ function analyse() {
   let hfit = null, cls = null;
   if (afmC && height) {
     const mask = C.interiorMask(afmReg.dx, afmReg.dy);
-    hfit = C.fitHeight(height, aligned[afmC.name], mask);
+    hfit = C.fitHeight(height, aligned[afmC.name], mask, C.N, comp);
+    if (hfit.leakUsed) notes.push(`Composition leak corrected: heavier-atom brightness was being read as slope. Fitting AFM ≈ gain·BSD + ${fmt(hfit.leak, 3)}·ln(BSD sum) + plane cut the cross-validated RMSE from ${fmt(hfit.rmsePlainCV)} to ${fmt(hfit.rmseCV)}.`);
     cls = C.classify(hfit.fit, aligned[afmC.name], comp, mask);
   }
   const planHeight = height || (afmC ? aligned[afmC.name] : C.blur(comp, 2));
@@ -678,10 +690,10 @@ function renderResults() {
   const hb = $('heightBody'); hb.replaceChildren();
   const p = document.createElement('p');
   if (R.hfit) {
-    p.textContent = `After registration, the height reconstructed from the four BSD detectors matches AFM with r = ${fmt(R.hfit.r)} and RMSE ${fmt(R.hfit.rmse)} (AFM units) on ${fmt(R.hfit.relief, 1)} of relief. ${fmt(R.cls.frac[0] * 100, 0)}% of pixels agree; ${fmt(R.cls.frac[1] * 100, 0)}% disagree on composition edges (BSD brightness from heavier atoms read as slope) and ${fmt(R.cls.frac[2] * 100, 0)}% elsewhere (AFM needed).`;
+    p.textContent = `After registration, the height reconstructed from the four BSD detectors matches AFM with r = ${fmt(R.hfit.r)} and RMSE ${fmt(R.hfit.rmse)} (AFM units) on ${fmt(R.hfit.relief, 1)} of relief (cross-validated, i.e. calibrated on one half and scored on the other: r = ${fmt(R.hfit.rCV)}, RMSE ${fmt(R.hfit.rmseCV)})${R.hfit.leakUsed ? ', after correcting the composition leak' : ''}. ${fmt(R.cls.frac[0] * 100, 0)}% of pixels agree; ${fmt(R.cls.frac[1] * 100, 0)}% disagree on composition edges (BSD brightness from heavier atoms read as slope) and ${fmt(R.cls.frac[2] * 100, 0)}% elsewhere (AFM needed).`;
     hb.appendChild(p);
     const tbl = document.createElement('table'); tbl.className = 'tbl';
-    [['Scale (AFM units per BSD unit)', fmt(R.hfit.scale, 3)], ['Offset', fmt(R.hfit.offset, 3)], ['Residual threshold for "agree"', fmt(R.cls.thr, 3)]].forEach(([a, b]) => { const tr = tbl.insertRow(); tr.insertCell().textContent = a; const td = tr.insertCell(); td.className = 'n'; td.textContent = b; });
+    [['Scale (AFM units per BSD unit)', fmt(R.hfit.scale, 3)], ['Offset', fmt(R.hfit.offset, 3)], ['Composition-leak term (× ln C)', R.hfit.leakUsed ? fmt(R.hfit.leak, 3) : 'not needed'], ['Cross-validated r / RMSE', fmt(R.hfit.rCV, 3) + ' / ' + fmt(R.hfit.rmseCV, 3)], ['Residual threshold for "agree"', fmt(R.cls.thr, 3)]].forEach(([a, b]) => { const tr = tbl.insertRow(); tr.insertCell().textContent = a; const td = tr.insertCell(); td.className = 'n'; td.textContent = b; });
     hb.appendChild(tbl);
   } else {
     p.textContent = R.height ? 'Load an AFM height map (role AFM) to check the BSD-derived height against it.' : 'Needs all four BSD quadrants and an AFM height map.';
@@ -868,7 +880,7 @@ function report() {
     grid: { size_px: N, field_um: R.fieldUm, pixel_um: R.px }, composition_source: R.compSrc,
     channels: channels.map(c => ({ file: c.name, role: c.role, size: [c.w, c.h] })),
     registration: R.reg.map(r => ({ channel: r.name, role: r.role, reference: r.ref, offset_px: [+fmt(r.dx, 3), +fmt(r.dy, 3)], offset_um: [+fmt(r.dx * R.px, 4), +fmt(r.dy * R.px, 4)], confidence: r.confidence == null ? null : +fmt(r.confidence, 3), match_r: r.r == null ? null : +fmt(r.r, 3), note: r.note || '' })),
-    height_check: R.hfit ? { pearson_r: +fmt(R.hfit.r, 4), rmse: +fmt(R.hfit.rmse, 4), relief: +fmt(R.hfit.relief, 3), fraction_agree: +fmt(R.cls.frac[0], 4), fraction_z_biased: +fmt(R.cls.frac[1], 4), fraction_afm_needed: +fmt(R.cls.frac[2], 4) } : null,
+    height_check: R.hfit ? { pearson_r: +fmt(R.hfit.r, 4), rmse: +fmt(R.hfit.rmse, 4), pearson_r_cross_validated: +fmt(R.hfit.rCV, 4), rmse_cross_validated: +fmt(R.hfit.rmseCV, 4), composition_leak_corrected: R.hfit.leakUsed, composition_leak_coeff: +fmt(R.hfit.leak, 5), relief: +fmt(R.hfit.relief, 3), fraction_agree: +fmt(R.cls.frac[0], 4), fraction_z_biased: +fmt(R.cls.frac[1], 4), fraction_afm_needed: +fmt(R.cls.frac[2], 4) } : null,
     planner: { lambda_per_min: P.lambda, budget_min: P.budget, minutes: P.costs,
       regions: P.rois.map(r => ({ rank: r.rank, id: r.id, box_px: [r.x0, r.y0, r.size, r.size], uncertainty: +fmt(r.uncertainty, 4), driver: r.driver, next: r.next.score > 0 ? r.next.name : null, why: r.why })),
       schedule: P.schedule },
