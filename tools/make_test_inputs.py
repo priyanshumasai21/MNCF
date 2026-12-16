@@ -87,7 +87,9 @@ SCENARIOS = [
              formats={"SE": "png8", "BSD_A": "tif16", "BSD_B": "tif16", "BSD_C": "tif16", "BSD_D": "tif16",
                       "EDS": "csv", "AFM": "tif32"}),
     Scenario("no_quadrants", "Only SE, one combined BSD image, EDS and AFM, all as NumPy .npy: no quadrants.",
-             "No BSD height; AFM registered to SE, a weaker match, so expect ~0.4 µm error and a 'check by eye' note; the planner warns that topography scores are rough.",
+             "No BSD height; AFM is registered to SE, a weaker match: expect ~0.2 µm error, match r near 0 and a 'check by eye' note "
+             "even though the confidence reads high. The planner takes slope from the AFM map, so there is no 'rough topography' warning "
+             "(that appears only when there is no AFM either).",
              channels=("SE", "BSD", "EDS", "AFM"), formats={"SE": "npy", "BSD": "npy", "EDS": "npy", "AFM": "npy"}),
 ]
 
