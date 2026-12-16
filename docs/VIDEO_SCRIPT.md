@@ -39,9 +39,9 @@ Team MOBLANDS · Priyanshu Bhatia · Challenge 1.22, "Find It, Measure It"
 | 1:33–1:40 | App: AI Measurement Planner (brass-01, then brass-02 selected) | "Each recommendation comes with a µm box, its evidence and an uncertainty breakdown." |
 | 1:40–1:46 | App: Report tab (Generate report) | "One click writes the report. Every number comes from the pipeline." |
 | 1:46–1:52 | App: Report tab (Generate report) | "Claude writes the explanation and cites only literature retrieved through Valency MCP." |
-| 1:52–1:58 | Deck: validation | "On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 143 tests pass." |
-| 1:58–2:01 | Deck: roadmap | "Next: run the full loop on a live SPM twin and add the INL Virtual SEM." |
-| 2:01–2:05 | Deck: roadmap | "Then learn action values on more than one phantom family." |
+| 1:52–1:58 | Deck: validation | "On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 148 tests pass." |
+| 1:58–2:01 | Deck: roadmap | "Next: an INL Virtual SEM adapter, and closing the gap on the polymer." |
+| 2:01–2:05 | Deck: roadmap | "Then run the closed loop on the real FusionScope." |
 | 2:05–2:08 | Deck: close | "Find the feature. Measure it once. Know why." |
 | 2:08–2:11 | Deck: close | "The code is on GitHub. Thank you!" |
 

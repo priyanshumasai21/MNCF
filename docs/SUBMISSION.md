@@ -31,7 +31,7 @@ Ready to paste:
 | Confirmations | tick both. The Quantum Design data package is the organizers' own and is not redistributed in the repository |
 
 ## Required deliverables
-- [ ] Video, about 2 minutes: the captioned visuals in `docs/video/MOBLANDS_demo_captioned.mp4` are up to date (16 Dec: captions at 0:47, 0:51 and the validation slide at 1:52 carry the improved numbers: 0.06 µm registration, 0.46 nm BSD height, 143 tests). The dashboard footage is from the previous build, so its on-screen metrics show the uncorrected 0.87 nm, which the 0:51 caption names. Still to do: record the voice-over from `docs/VIDEO_SCRIPT.md`; it matches the captions word for word.
+- [ ] Video, about 2 minutes (2:11): `docs/video/MOBLANDS_demo_captioned.mp4` (captions burned in) and `docs/video/MOBLANDS_demo_clean.mp4` (no captions) are up to date (16 Dec: re-recorded dashboard, roadmap slide, 0.06 µm registration, 0.46 nm BSD height, 148 tests). The website plays the captioned one. Still to do: record the voice-over from `docs/VIDEO_SCRIPT.md`; it matches the captions word for word.
 - [x] Summary, 1–2 pages: "MOBLANDS – Find It, Measure It – Summary (final, 15 Dec)" in Drive, 2 pages, with real-data and live-Valency results (text also in `docs/SUMMARY.md`). Still to do: turn on link sharing, and paste the 16 Dec model-upgrade numbers from `docs/SUMMARY.md` (Registration, BSD height, Reproducibility bullets) into the Google Doc.
 - [x] Code: https://github.com/priyanshumasai21/MNCF (public, with a README; checked 15 Dec)
 - [x] Deck: https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa, updated with the real-data, measured-cost and live-Valency results
