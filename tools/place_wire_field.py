@@ -23,7 +23,19 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.overview_placement import place_field  # noqa: E402
+from src.overview_placement import KNOWN, file_sha256, place_field, save_pose  # noqa: E402
+
+
+def pose_entry(d: Path, s: dict) -> dict:
+    """Cache entry for the loader (``src.fusionscope_package``)."""
+    return {"sample": "nb3sn", "overview_file": "se_700um_1000px.tif",
+            "field_file": "se_60um_4000px.tif",
+            "overview_sha256": file_sha256(d / "se_700um_1000px.tif"),
+            "field_sha256": file_sha256(d / "se_60um_4000px.tif"),
+            "pose": {k: s[k] for k in ("y_px", "x_px", "angle_deg", "mirror", "scale")},
+            "overview_pixel_um": 0.7,
+            "checks": {k: s[k] for k in ("score", "runner_up", "z", "quarters_agree")},
+            "method": "src.overview_placement.place_field (SE filament fingerprint)"}
 
 
 def _read(d: Path, stem: str):
@@ -37,6 +49,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("data_dir")
     ap.add_argument("--out", default=str(ROOT / "reports" / "wire_placement"))
+    ap.add_argument("--save", action="store_true",
+                    help="record a verified pose in src/known_placements.json for the loader")
     a = ap.parse_args(argv)
     d, out = Path(a.data_dir), Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -61,6 +75,9 @@ def main(argv=None) -> int:
     print(json.dumps({k: s[k] for k in ("status", "x_um", "y_um", "angle_deg", "mirror", "scale",
                                         "score", "runner_up", "z", "quarters_agree", "runtime_s")},
                      default=float))
+    if r.status == "placed" and a.save:
+        save_pose(pose_entry(d, s))
+        print("saved to", KNOWN)
     if r.status == "placed":
         _figure(ov, ov_px, fl, fl_px, r, out / "placement_overlay.png")
     return 0
