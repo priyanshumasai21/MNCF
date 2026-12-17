@@ -88,3 +88,28 @@ def test_budget_planner_uses_booked_time_without_repeats(brass_setup):
     assert r.steps[-1].cum_minutes <= 40
     # cheap point spectra come first: best expected gain per minute
     assert acts[0][1] == "point_eds"
+
+
+def test_stop_early_planner_takes_best_gain_per_minute_with_learned_values(brass_setup):
+    """Cost-benefit greedy: with AFM gains scaled up 4x (as the learned values do), the
+    stop-early planner must still start with the action of best gain per minute among
+    those worth their time, not book the slowest, largest-gain action first."""
+    import src.feature_planner as fp
+    st, rois, has = brass_setup
+    saved = dict(fp.LEARNED_ACTION_SCALE)
+    try:
+        fp.LEARNED_ACTION_SCALE.clear()
+        fp.LEARNED_ACTION_SCALE.update({"afm": 4.0})
+        trace = []
+        r = run_loop(st, rois, _inst(), policy="planner", budget_min=60, sample_has=has,
+                     sample_type="brass", trace=trace)
+        b = run_loop(st, rois, _inst(), policy="planner_budget", budget_min=60,
+                     sample_has=has, sample_type="brass")
+    finally:
+        fp.LEARNED_ACTION_SCALE.clear()
+        fp.LEARNED_ACTION_SCALE.update(saved)
+    first = r.steps[1].action_id
+    assert ACQUISITIONS[first].cost_min < ACQUISITIONS["afm"].cost_min
+    # while both run, the two planners take the same, best-per-minute steps
+    n = min(len(r.steps), len(b.steps))
+    assert [s.action_id for s in r.steps[:n]] == [s.action_id for s in b.steps[:n]]
