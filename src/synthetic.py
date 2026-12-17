@@ -230,6 +230,50 @@ def render_bsd_quadrants(r: dict, win: Window, rng: np.random.Generator, k: floa
     return out
 
 
+#: detector effects :func:`add_detector_artefacts` can add (all off in the default phantoms)
+DETECTOR_ARTEFACTS = ("gain", "vignetting", "channelling", "charging")
+
+
+def add_detector_artefacts(quads: dict[int, np.ndarray], kinds=DETECTOR_ARTEFACTS,
+                           seed: int = 1234) -> dict[int, np.ndarray]:
+    """Real-detector effects on rendered BSD quadrants (stress tests, not defaults).
+
+    * ``gain``: quadrant gains differ by up to 8 %.
+    * ``vignetting``: each off-axis segment sees its own side of the field 10 % brighter
+      (``1 + 0.1·(x·u_x + y·u_y)`` over a field spanning -1..1).
+    * ``channelling``: grain-dependent yield, ±5 %, the same in all quadrants.
+    * ``charging``: a line-to-line random-walk offset (3 % of the mean) plus a slow
+      5 % rise down the frame, added to every quadrant.
+    """
+    rng = np.random.default_rng(seed)
+    ny, nx = next(iter(quads.values())).shape
+    y, x = np.mgrid[-1:1:ny * 1j, -1:1:nx * 1j]
+    mean = float(np.mean([q.mean() for q in quads.values()]))
+    grains = 0.0
+    if "channelling" in kinds:
+        n = 60
+        py, px = rng.uniform(0, ny, n), rng.uniform(0, nx, n)
+        val = rng.normal(0, 1, n)
+        yy, xx = np.mgrid[0:ny, 0:nx]
+        grains = val[np.argmin((yy[..., None] - py) ** 2 + (xx[..., None] - px) ** 2, -1)]
+    line = np.cumsum(rng.normal(0, 1, ny))
+    line = (line - line.mean()) / max(line.std(), 1e-9)
+    gains = (0.08, -0.05, 0.03, -0.06)
+    out = {}
+    for i, (ux, uy) in QUADRANT_DIRS.items():
+        s = np.asarray(quads[i], float)
+        if "gain" in kinds:
+            s = s * (1 + gains[i - 1])
+        if "vignetting" in kinds:
+            s = s * (1 + 0.10 * (x * ux + y * uy))
+        if "channelling" in kinds:
+            s = s * (1 + 0.05 * grains)
+        if "charging" in kinds:
+            s = s + mean * (0.03 * line[:, None] + 0.05 * (y + 1) / 2)
+        out[i] = s
+    return out
+
+
 def render_se(r: dict, win: Window, rng: np.random.Generator) -> np.ndarray:
     gx, gy = slopes(r["height_nm"], win)
     edge = np.hypot(gx, gy)
