@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (197 tests), and the
+> Status: **all three steps are implemented and tested** (198 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 197 tests
+pytest                                       # 198 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -433,7 +433,7 @@ phase assignment to EDS.
 * The default phantoms have ideal detectors. `src.synthetic.add_detector_artefacts` adds quadrant gain, vignetting, channelling and charging for stress tests (`tools/detector_artefacts.py`, below).
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
   ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
-* Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in.
+* Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in; since the stop-early planner now ranks by gain per minute they help both planners.
 * The composition-leak correction needs AFM overlap to calibrate. Without AFM, BSD height
   stays relative and uncorrected.
 * The curated references must be checked before citing.
@@ -703,6 +703,16 @@ So the values transfer to a material the fit never saw: they help brass and the 
 
 Re-tuning the stop-early planner's penalty for the learned values does not fix this. The best penalty on the training phantoms (0.06 per minute) scores 0.799 there, against 0.811 for hand-set values, but **0.871 vs 0.796 on the held-out phantoms**. The optimum is a knife edge (0.045 gives 0.874, 0.07 stops after 21 min), so the stop-early planner keeps hand-set values (table in `src/learn_values.py`).
 
+**Fix: rank by gain per minute, stop on net utility.** The failure was in how the stop-early planner chose, not in its penalty. It took the action with the largest net utility (gain − 0.012/min × minutes), so once learned values made AFM worth ~4× more it booked a 20-minute AFM scan first. It now uses cost-benefit greedy selection, the standard rule for budgeted sensor selection (Krause & Guestrin, UAI 2005; Leskovec et al., KDD 2007): among the actions worth their time (net utility > 0) it takes the best gain per minute, and it stops when none is left. Held-out phantoms (seeds 4–7), overall error, lower is better (minutes used in brackets):
+
+| Family | Stop-early, learned, before | **Stop-early, learned, now** | Stop-early, hand-set, before | Stop-early, hand-set, now |
+|---|---|---|---|---|
+| Brass | 0.889 (80) | **0.745** (78) | 0.794 (22) | 0.790 (84) |
+| PS/LDPE | 0.840 (80) | **0.681** (76) | 0.792 (16) | 0.727 (84) |
+| Nb3Sn | 0.979 (80) | **0.767** (76) | 0.763 (68) | 0.764 (76) |
+
+With learned values it is better on 12 of 12 phantoms and now equals the budget-aware planner. With hand-set values it is equal or better, but it stops later: cheap point spectra no longer lower the bar for AFM, so it keeps going while actions still pay (16–22 → 84 min on brass and polymer). The learned values stay opt-in only because they were fitted on synthetic phantoms; nothing about the planners blocks them any more. Test: `tests/test_closed_loop.py::test_stop_early_planner_takes_best_gain_per_minute_with_learned_values`.
+
 **Digital twins (`src/twin_adapter.py`).** An instrument only needs `acquire(action_id, X_um, Y_um) -> {layer: values}`. `DTMicroscopeAFM` serves the planner's AFM action from the University of Tennessee SPM twin ([DTMicroscope](https://github.com/pycroscopy/DTMicroscope)), through its Pyro5 server or its Python class, with optional tip/PID artefacts. It maps our stage µm onto the twin's field, scans the height channel and resamples it; points outside the twin's field are left unwritten. `RoutedInstrument` sends AFM to the twin and everything else to the phantom. It is tested against stand-ins with the twin's interface, and it has been run against the live twin server (DTMicroscope 0.0.1, `run_server_afm`, `dset_spm1.h5`): `python -m src.twin_adapter --pyro PYRO:microscope.server@localhost:9092 ...` reads the 5 × 5 µm field and ends with `OK: the closed loop can use this twin as its AFM.` (steps in `docs/MANUAL_STEPS.md`).
 
 **Whole loop scored against the twin (`src/twin_loop.py`).** The twin's artefact-free height scan (256 × 256 px, 5 µm, 105 nm range) becomes the hidden truth. A brass composition is laid on it (the twin has no chemistry), and the brass survey (SE, 4-quadrant BSD with the composition leak, EDS maps, a partial AFM survey) is rendered on that surface at the brass layout scaled to 5 µm. The pipeline registers it and plans 8 ROIs. Then every AFM action is a live twin scan with its feedback-lag artefact on (`real_PID`, 1.08 nm RMSE against the clean surface); the other actions measure the same surface. With the twin server running: `python -m src.twin_loop --data-path dset_spm1.h5`. Result (90 min, overall error, lower is better; 15 live twin scans):
@@ -745,7 +755,7 @@ The INL Virtual SEM Simulator still has no public API we could find (checked 16 
 - [x] **SEM twin:** `EdmoreSEM` drives the EDMORE GeminiSEM twin (SmartSEM-style API) for SE + ESB zooms; tested on a fake API, run it against the app with `python -m src.twin_adapter --edmore 127.0.0.1:8300`
 - [ ] INL Virtual SEM adapter: still no public API (checked 16 Dec 2026); needs it from the INL team
 - [x] **Learned action values:** `learn_values.py` fits them from closed-loop runs; better on 4 of 4 held-out phantoms for the budget-aware planner
-- [x] Re-tune the stop-early planner's penalty for learned values: tried, does not transfer to held-out phantoms (0.871 vs 0.796), so it keeps hand-set values
+- [x] **Stop-early planner with learned values (fixed):** re-tuning its penalty did not transfer (0.871 vs 0.796); ranking by gain per minute among the actions worth their time (cost-benefit greedy) does, on all three families
 - [x] **Three phantom families:** the closed loop runs on brass, PS/LDPE and Nb3Sn; values learned on all three beat hand-set values on 9 of 12 held-out phantoms (within 0.006 on the other 3), and help on a family left out of the fit
 - [x] **Real data:** package reader + wide-search registration; all three samples pass
 - [x] **Real-data follow-ups:** AFM cross-check against BSD height (polymer fine 0.17 → 0.54; broad flagged contested); planner charges acquisition times measured from the metadata; live Valency literature in the reports
