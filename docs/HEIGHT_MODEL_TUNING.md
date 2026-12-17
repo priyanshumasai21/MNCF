@@ -289,3 +289,26 @@ Requiring the cutoff to win by 0.01 in r removes the fine-field gain, so no marg
 In the pipeline's own 2-fold check (`evaluate.py --data`): brass 0.749 -> 0.756, broad
 0.784 -> 0.788 (RMSE 28.7 -> 27.3 nm), fine 0.253 -> 0.252; all 14 checks pass per sample.
 The extra quadrant fits roughly double the real-data runtime (polymer 160 -> 350 s).
+
+
+## Tried and rejected: σ on the default height (18 Dec 2026)
+
+The σ tool calibrates error bars for its ensemble reference height, not for `physics_lnC`.
+Held-out halves of the real fields (`SIGMA_HEIGHT` switch, 4 folds; interval score at
+68 % / 95 %, coverage of the worst fold):
+
+| Field | Height r ensemble -> physics | Interval score 68 % | 95 % | Worst fold 68 % / 95 % |
+|---|---|---|---|---|
+| brass | 0.630 -> 0.760 | 95.6 -> 80.5 | 190.5 -> 194.2 | 0.71 / 0.90 -> 0.58 / 0.76 |
+| polymer broad | 0.701 -> 0.692 (RMSE 30.2 -> 26.5 nm) | 112.4 -> 97.4 | 224.1 -> 191.3 | 0.60 / 0.84 -> 0.58 / 0.83 |
+| polymer fine | 0.229 -> 0.371 | 38.1 -> 38.0 | 94.7 -> 98.0 | 0.55 / 0.88 -> 0.51 / 0.86 |
+
+Taking the relief scale from the worst cross-fit split instead of the geometric mean made
+it worse everywhere (fine 95 % interval score 98 -> 223). On the synthetic phantoms (2 seeds,
+96 and 192 px) the physics-height σ was unstable: RMSE / RMS σ 0.19-0.24 on one polymer
+case (4-5× too wide) and 2.3-3.1 on one brass and one Nb3Sn case, against 0.42-1.62 for
+the ensemble σ; the physics height itself was worse on two phantoms (brass 96 px seed 0:
+RMSE 0.59 -> 1.83 nm). The per-phase quadrant model is fitted on cross-fit quarters of the
+AFM area, where it is more data-hungry than the 3-number ensemble fit, so cross-fit errors
+misstate its final error. The ensemble height stays the reference for σ; the gap is listed
+in the README limitations.
