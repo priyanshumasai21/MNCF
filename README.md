@@ -16,7 +16,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (206 tests), and the
+> Status: **all three steps are implemented and tested** (208 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -59,7 +59,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 206 tests
+pytest                                       # 208 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -178,6 +178,13 @@ contrast and brass SE does not.
 * Composition is `ΣQ / median`. Slopes are `(Q1−Q3)/ΣQ` and `(Q4−Q2)/ΣQ`.
 * The quadrant-to-axis assignment is chosen as the best of 8 dihedral options against
   AFM slopes, so a mislabelled detector is detected and reported.
+* **No AFM in the field:** the orientation cannot be chosen there, and the default one
+  turns the real polymer height upside down (held-out r −0.48 broad, −0.26 fine). The
+  orientation is a property of the detector, so the pipeline takes it from the sample's
+  best AFM-matched field, or for package data from the FusionScope detector
+  (`FUSIONSCOPE_QUADRANT_ORIENTATION = (False, −1, −1)`, the same signs on all three
+  package fields with AFM). Polymer fields with their AFM removed then score +0.48 and
+  +0.26. The gain stays unknown, so that height is relative.
 * Gain is calibrated in the *height* domain, `z_AFM ≈ g·z_unit`, with 2-fold left/right
   cross-validation. A slope-domain fit is biased low by quadrant noise.
 * **Composition-leak correction.** A Z change adds `λ·∇ln C` to the normalised quadrant
