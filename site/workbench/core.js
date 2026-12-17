@@ -408,6 +408,79 @@ export const REG_OPTS = { EDS: { blur: 2, whiten: 0.35 }, AFM: { blur: 2, whiten
 // (stress dev sets: mean error 31 px worst / 1.2 px typical -> 0.8 px, max 1.1 px). Its confidence
 // is taken from the same settings: true pairs PSR 9-14, unrelated pairs 5-8.
 export const REG_OPTS_AFM_COMP = { blur: 1, whiten: 1 };
+
+/* ---------- masked normalised cross-correlation (Padfield, IEEE TIP 2012) ---------- */
+// Correlation over the true overlap of the two images at every shift, with no taper window: the
+// Hann window of phaseCorrelate throws away structure near the border, which broke the EDS offset
+// when only a few grains carry the contrast (stress "few Zn": 5 of 20 dev sets off by 1-29 px).
+// Images are band-passed first (blur `blur`, minus a `highpass` box blur), so slow shading and AFM
+// relief do not dominate. Several reference features can be combined: the score is sum_k ncc_k^2
+// (a multi-template matched filter), used for AFM vs a composition-only image, where the AFM sees
+// both the phase step and the relief at phase boundaries.
+export function bandpass(a, b = 1, hp = 16, n = N) {
+  const f = b ? blur(a, b, n) : a; if (!hp) return f;
+  const l = blur(f, hp, n), o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = f[i] - l[i]; return o;
+}
+export function edgeMap(a, b = 1, n = N) { const { gx, gy } = gradient(blur(a, b, n), n); return gx.map((v, i) => Math.hypot(v, gy[i])); }
+const _nccPad = (a, n) => { const M = 2 * n, re = new Float64Array(M * M), im = new Float64Array(M * M);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) re[y * M + x] = a[y * n + x]; fft2(re, im, false, M); return [re, im]; };
+const _nccX = (A, B, M) => { const re = new Float64Array(M * M), im = new Float64Array(M * M);
+  for (let k = 0; k < M * M; k++) { re[k] = A[0][k] * B[0][k] + A[1][k] * B[1][k]; im[k] = A[1][k] * B[0][k] - A[0][k] * B[1][k]; } fft2(re, im, true, M); return re; };
+// ncc of f against g moved by (sx, sy), |sx|,|sy| <= maxS, NaN where the overlap is < minOv of the image
+export function nccSurface(f, g, maxS = 64, minOv = 0.5, n = N) {
+  const M = 2 * n, one = new Float64Array(n * n).fill(1), sq = a => a.map(v => v * v);
+  const F = _nccPad(f, n), G = _nccPad(g, n), O = _nccPad(one, n);
+  const ov = _nccX(O, O, M), Sf = _nccX(F, O, M), Sg = _nccX(O, G, M), Sff = _nccX(_nccPad(sq(f), n), O, M), Sgg = _nccX(O, _nccPad(sq(g), n), M), Sfg = _nccX(F, G, M);
+  const W = 2 * maxS + 1, out = new Float64Array(W * W).fill(NaN);
+  for (let sy = -maxS; sy <= maxS; sy++) for (let sx = -maxS; sx <= maxS; sx++) {
+    const k = ((sy + M) % M) * M + ((sx + M) % M), o = ov[k]; if (o < minOv * n * n) continue;
+    out[(sy + maxS) * W + sx + maxS] = (Sfg[k] - Sf[k] * Sg[k] / o) / Math.sqrt(Math.max(1e-12, (Sff[k] - Sf[k] ** 2 / o) * (Sgg[k] - Sg[k] ** 2 / o)));
+  }
+  return out;
+}
+// opts: blur, highpass, maxShift, minOverlap, conf: [psr0, span] -> confidence = (PSR - psr0) / span
+export function nccRegister(feats, mov, opts = {}, n = N) {
+  const maxS = opts.maxShift ?? 64, W = 2 * maxS + 1, b = opts.blur ?? 1, hp = opts.highpass ?? 16;
+  const g = bandpass(mov, b, hp, n), S = new Float64Array(W * W); let first = null;
+  for (const f of feats) { const s = nccSurface(bandpass(f, b, hp, n), g, maxS, opts.minOverlap ?? 0.5, n); first ||= s;
+    for (let k = 0; k < W * W; k++) S[k] += Number.isFinite(s[k]) ? s[k] * s[k] : 0; }
+  let best = -1, bk = 0; for (let k = 0; k < W * W; k++) if (S[k] > best) { best = S[k]; bk = k; }
+  const iy = Math.floor(bk / W), ix = bk % W, at = (x, y) => S[y * W + x];
+  const par = (l, c, r) => { const d = l - 2 * c + r; return d < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (l - r) / d)) : 0; };
+  const fx = ix > 0 && ix < W - 1 ? par(at(ix - 1, iy), best, at(ix + 1, iy)) : 0, fy = iy > 0 && iy < W - 1 ? par(at(ix, iy - 1), best, at(ix, iy + 1)) : 0;
+  // peak-to-sidelobe ratio on sqrt(score) (= |ncc| for one feature): on the squared score unrelated
+  // pairs reached PSR 29 against 23 for the weakest true pair
+  let s1 = 0, s2 = 0, c = 0;
+  for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) { if (Math.abs(x - ix) <= 5 && Math.abs(y - iy) <= 5) continue; const v = Math.sqrt(at(x, y)); if (!v) continue; s1 += v; s2 += v * v; c++; }
+  const mu = s1 / c, sd = Math.sqrt(Math.max(1e-30, s2 / c - mu * mu)), psr = (Math.sqrt(best) - mu) / sd;
+  const dx = ix - maxS + fx, dy = iy - maxS + fy, [p0, span] = opts.conf || [0, 1];
+  const r = Math.abs(pearson(feats[0], shiftImage(mov, dx, dy, n), interiorMask(dx, dy, n)));
+  return { dx, dy, psr, peak: best, confidence: Math.max(0, Math.min(1, (psr - p0) / span)), inverted: first[bk] < 0, r, edge: ix === 0 || iy === 0 || ix === W - 1 || iy === W - 1 };
+}
+// EDS map vs BSD composition. Stress dev sets (20 seeds each): few Zn grains 2.44 px mean error
+// (5 failures) -> 0.17 px (0); EDS at 5 % of the counts 0.41 -> 0.24 px; clean 0.05 -> 0.07 px.
+// Confidence (PSR on |ncc|): true pairs PSR >= 8.8 (median 19), unrelated pairs <= 10.2 (95 % below 6.8).
+export const EDS_NCC = { blur: 1, highpass: 16, maxShift: 64, conf: [8, 10] };
+// AFM vs a composition-only image (no BSD height, no SE): features = phase image and its boundary
+// map. Stress dev sets: 0.98 px mean error (8 of 20 > 1 px) -> 0.08 px (0); true pairs PSR >= 28,
+// unrelated pairs <= 7.1.
+export const AFM_COMP_NCC = { blur: 1, highpass: 8, maxShift: 64, conf: [8, 12] };
+// The windowed phase correlation is also run. Unless the signal is very weak (|ncc| < EDS_STRONG)
+// it is the more precise of the two (clean dev sets 0.052 vs 0.067 px; published noisy 0.095 vs
+// 0.145 px, polymer 0.023 vs 0.082 px), so its offset is kept when the two agree within 1 px. On the
+// dev sets any switch-over from 0.35 to 0.5 scored the same (EDS at 5 % counts: |ncc| 0.23-0.31,
+// where masked NCC wins 0.24 vs 0.41 px). It is also kept when it is confident about an offset
+// outside the masked-NCC search window.
+export const EDS_STRONG = 0.4;
+export function registerEDS(comp, eds, n = N) {
+  const a = nccRegister([comp], eds, EDS_NCC, n), old = registerChannel(comp, eds, REG_OPTS.EDS, n);
+  if (old.confidence >= 0.25 && Math.max(Math.abs(old.dx), Math.abs(old.dy)) > EDS_NCC.maxShift - 1) return { ...old, method: 'phase correlation (outside the masked search window)' };
+  if (Math.sqrt(a.peak) >= EDS_STRONG && Math.hypot(a.dx - old.dx, a.dy - old.dy) < 1) return { ...a, dx: old.dx, dy: old.dy, r: old.r, method: 'phase correlation (strong signal, masked NCC agrees)' };
+  return { ...a, method: 'masked NCC' };
+}
+export function registerAFMComp(comp, afm, n = N) {
+  return { ...nccRegister([comp, edgeMap(comp, 1, n)], afm, AFM_COMP_NCC, n), method: 'masked NCC on phase + boundaries' };
+}
 // The quadrant slopes carry detector noise that integration turns into height noise: a 1 px box
 // smoothing of the slopes raised BSD height r 0.990 -> 0.996 on the tuning phantoms.
 export const SLOPE_SMOOTH = 1;
@@ -507,7 +580,39 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH) {
   const lv = levelHeight(frankotChellappa(gx, gy, n), n), height = lv.height;
   const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(raw.gx, raw.gy, n), n, lv.bowl).height : height;
   const share = (ev[0].value + ev[1].value) / (ev.reduce((s, e) => s + Math.max(0, e.value), 0) || 1);
-  return { comp, sx: gx, sy: gy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, curl: best.r.curl, curlOther: Math.max(opts[0].r.curl, opts[1].r.curl), slopeShare: share, signAmbiguous: true, detectors: K };
+  // each detector's position: regress its log-ratio residual on the recovered slopes (L_k ~ d_k . grad h).
+  // A surface tilted towards a detector looks bright to it, i.e. brightness grows where the height
+  // falls towards the detector: the detector sits at -d_k. Angles in degrees, x right, y down.
+  const azimuths = L.map(o => { let xx = 0, xy = 0, yy = 0, bx = 0, by = 0;
+    for (let i = 0; i < n * n; i++) { xx += gx[i] * gx[i]; xy += gx[i] * gy[i]; yy += gy[i] * gy[i]; bx += gx[i] * o[i]; by += gy[i] * o[i]; }
+    const det = xx * yy - xy * xy || 1e-30; return Math.atan2(-(xx * by - xy * bx) / det, -(yy * bx - xy * by) / det) * 180 / Math.PI; });
+  return { comp, sx: gx, sy: gy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, curl: best.r.curl, curlOther: Math.max(opts[0].r.curl, opts[1].r.curl), slopeShare: share, signAmbiguous: true, detectors: K, azimuths };
+}
+// Up vs down from detectors at unknown positions: turning every detector by 180 degrees and turning
+// the surface upside down give identical images, so the images alone cannot decide it (the
+// sem2surface code leaves it to a manual "flip height" switch). Three ways to fix it, strongest first:
+// an AFM map (the fitted height scale must be positive), the known side of one detector, or a stated
+// guess from the height distribution. flipSep turns the result upside down.
+export function flipSep(sep) {
+  const neg = a => a && a.map(v => -v);
+  return { ...sep, sx: neg(sep.sx), sy: neg(sep.sy), height: neg(sep.height), heightSharp: neg(sep.heightSharp), azimuths: sep.azimuths?.map(a => a > 0 ? a - 180 : a + 180) };
+}
+// side: 'top' | 'right' | 'bottom' | 'left' (image coordinates, y down): flip when detector A's
+// recovered direction points more than 90 degrees away from it.
+export const SIDE_DEG = { right: 0, bottom: 90, left: 180, top: -90 };
+export function orientByDetector(sep, side, k = 0) {
+  if (!sep.azimuths || !(side in SIDE_DEG) || !(k >= 0 && k < sep.azimuths.length)) return { sep, flipped: false };
+  const d = ((sep.azimuths[k] - SIDE_DEG[side]) % 360 + 540) % 360 - 180;
+  return Math.abs(d) > 90 ? { sep: flipSep(sep), flipped: true } : { sep, flipped: false };
+}
+// Skewness of the height (interior). Indents, scratches, pores and grain-boundary grooves are pits,
+// so most prepared surfaces have negative skewness (ISO 25178 Ssk); raised particles give positive.
+// Used only as a labelled guess when |skew| >= SKEW_GUESS (a clearly one-sided surface).
+export const SKEW_GUESS = 0.5;
+export function heightSkew(h, n = N) {
+  let s = 0, c = 0; for (let y = 8; y < n - 8; y++) for (let x = 8; x < n - 8; x++) { s += h[y * n + x]; c++; } const m = s / c;
+  let m2 = 0, m3 = 0; for (let y = 8; y < n - 8; y++) for (let x = 8; x < n - 8; x++) { const d = h[y * n + x] - m; m2 += d * d; m3 += d * d * d; }
+  m2 /= c; m3 /= c; return m3 / Math.pow(m2 || 1e-30, 1.5);
 }
 // Are the four quadrants labelled right? With the right labels (A opposite C, B opposite D) the
 // slopes integrate; swapped labels leave a large curl. Compare with the best layout found from the

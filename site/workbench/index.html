@@ -225,6 +225,7 @@ footer a{color:#C9D3E3}
   <p class="cap">Roles: four BSD quadrants (A opposite C, B opposite D) give composition and height; a single BSD or SE image stands in for composition. Every channel is resampled to 256 × 256 over the same field before registration.</p>
   <div class="row" style="margin-top:14px">
    <button class="primary" id="run">Run analysis</button>
+   <label class="f" style="grid-template-columns:auto 150px;align-items:center;gap:8px" title="Three or more BSD detectors at unknown positions give the height only up to its sign. Say where detector A sits (as seen in the image) to fix it; an AFM map fixes it too.">Detector A is on <select id="detSide"><option value="unknown">not known</option><option value="top">the top</option><option value="right">the right</option><option value="bottom">the bottom</option><option value="left">the left</option><option value="flip">not known: flip height</option></select></label>
    <span class="muted" id="runMsg" role="status"></span>
   </div>
  </div>
@@ -523,7 +524,7 @@ const TEST_SETS = [
   ['brass_shifted', 'Brass, every channel, AFM and EDS off by 2.5 and 0.9 µm', 'TIFF'],
   ['brass_aligned', 'Control: no offsets, everything should read (0, 0)', 'TIFF'],
   ['polymer_low_contrast', 'Phases almost the same brightness, 6 nm relief: registration holds, BSD height weaker, composition drives the plan', 'TIFF'],
-  ['noisy', 'Five times the noise: EDS still lands within about 0.02 µm, but its confidence reads 1.00 whatever the noise, so check it by eye', 'TIFF'],
+  ['noisy', 'Five times the noise: EDS still lands within about 0.02 µm, but its confidence stays near 1 (0.98) whatever the noise, so check it by eye', 'TIFF'],
   ['zn_map_large_shift', 'Zn map (no inversion note) and a 6 µm AFM offset', 'TIFF'],
   ['mixed_formats_sizes', 'PNG, 16-bit and float TIFF, CSV; non-square SE; 300 px AFM', 'mixed'],
   ['no_quadrants', 'SE + one BSD + EDS + AFM, no quadrants, all .npy', '.npy'],
@@ -579,9 +580,17 @@ function analyse() {
     if (lab.swap) { sep = lab.sep; height = sep.height; notes.push(`The quadrant labels do not fit the images (slope field ${fmt(lab.curlLabelled / lab.curlFree, 1)}× less integrable than the best layout), so the detector layout was found from the data instead. Height up vs down is then a guess${by('AFM')[0] ? ', fixed by the AFM fit' : ''}.`); }
     result = { sep };
   } else if (dets.length >= 3) {
-    const sep = C.bsdSeparateN(dets.map(c => c.grid));
+    dets.sort((a, b) => a.role < b.role ? -1 : 1);
+    let sep = C.bsdSeparateN(dets.map(c => c.grid));
+    // Up vs down: turning every detector by 180° and the surface upside down give the same images.
+    // Fixed by the side of detector A when the user knows it, else by the AFM fit further down.
+    const side = $('detSide').value, kA = dets.findIndex(c => c.role === 'BSD_A');
+    let signNote = by('AFM')[0] ? 'Height up vs down: taken from the AFM fit.' : 'Height up vs down cannot be told from the images (set "Detector A is on" or load an AFM to fix it).';
+    if (side === 'flip') { sep = C.flipSep(sep); sep.signFixed = true; signNote = 'Height turned upside down as asked.'; }
+    else if (side !== 'unknown' && kA >= 0) { sep = C.orientByDetector(sep, side, kA).sep; sep.signFixed = true; signNote = `Height up vs down set from detector A being on the ${side}.`; }
     comp = sep.comp; height = sep.height; compSrc = dets.map(c => c.role.slice(4)).join('+') + ' detectors'; refName = 'BSD sum';
-    notes.push(`${dets.length} BSD detectors: the slope directions were found from the data (the layout that makes the slopes integrable; curl ${fmt(100 * sep.curl, 1)} % of the slope energy), as in the published multi-detector method (Neggers et al. 2021). Height up vs down is a guess${by('AFM')[0] ? ', fixed by the AFM fit' : ''}.`);
+    const az = sep.azimuths.map((a, i) => `${dets[i].role.slice(4)} ${fmt(a, 0)}°`).join(', ');
+    notes.push(`${dets.length} BSD detectors: the slope directions were found from the data (the layout that makes the slopes integrable; curl ${fmt(100 * sep.curl, 1)} % of the slope energy), as in the published multi-detector method (Neggers et al. 2021). Detector positions found: ${az} (0° = right, 90° = down${sep.signFixed ? '' : '; or all turned by 180°'}). ${signNote}`);
     if (dets.some(c => c.eightBit)) notes.push('Some BSD detectors were read as 8-bit PNG/JPG: use 16-bit TIFF, .npy or CSV for height.');
     result = { sep };
   } else {
@@ -618,9 +627,10 @@ function analyse() {
       const rs = C.registerRotScale(ref, src, C.REG_OPTS.AFM);
       if (rs.used) { src = rs.warped; rsNote = `rotated ${fmt(rs.angle, 2)}° and scaled ×${fmt(rs.scale, 3)} to match (match r ${fmt(rs.r0, 3)} → ${fmt(rs.r, 3)})`; }
     }
-    // compOnly: confidence from the same settings (true pairs PSR 9-14, unrelated 5-8 on the stress sets)
-    let pc = compOnly ? C.phaseCorrelate(ref, src, C.N, C.REG_OPTS_AFM_COMP) : C.registerChannel(ref, src, C.REG_OPTS[c.role] || {});
-    let via = rn;
+    // compOnly: AFM vs a composition-only image, matched on the phase image and its boundary map
+    // EDS and AFM-vs-composition: masked normalised cross-correlation (Padfield 2012), see core.js
+    let pc = compOnly ? C.registerAFMComp(ref, src) : c.role === 'EDS' ? C.registerEDS(ref, src) : C.registerChannel(ref, src, C.REG_OPTS[c.role] || {});
+    let via = compOnly ? rn + ' (phase + boundaries)' : rn;
     // Without a BSD height, AFM is matched to SE. SE brightness follows surface slope, so also match
     // the AFM slope magnitude to SE and keep the sharper peak (no-quadrant phantoms: 0.77 -> 0.97).
     if (c.role === 'AFM' && !height && by('SE')[0]) {
@@ -642,6 +652,11 @@ function analyse() {
   if (afmC && height) {
     const mask = C.interiorMask(afmReg.dx, afmReg.dy);
     hfit = C.fitHeight(height, aligned[afmC.name], mask, C.N, comp);
+    // detectors at unknown positions: the AFM decides up vs down (the fitted height scale must be positive)
+    if (result.sep?.signAmbiguous && !result.sep.signFixed && hfit.scale < 0) {
+      result.sep = C.flipSep(result.sep); height = result.sep.height; hfit = C.fitHeight(height, aligned[afmC.name], mask, C.N, comp);
+      notes.push('The BSD height came out upside down against the AFM and was turned over (detector positions unknown, so only the AFM can tell).');
+    }
     if (hfit.leakUsed) notes.push(`Composition leak corrected: heavier-atom brightness was being read as slope. Fitting AFM ≈ gain·BSD + ${fmt(hfit.leak, 3)}·ln(BSD sum) + plane cut the cross-validated RMSE from ${fmt(hfit.rmsePlainCV)} to ${fmt(hfit.rmseCV)}.`);
     cls = C.classify(hfit.fit, aligned[afmC.name], comp, mask);
   }
