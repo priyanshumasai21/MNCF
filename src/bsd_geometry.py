@@ -993,11 +993,20 @@ def _joint_gain_poly(z1, z_afm, A, m):
     return float(coef[0]), coef[1:]
 
 
+# Quadrant orientation of the FusionScope BSD detector, learned on every package field with
+# AFM overlap (brass, polymer broad and fine): all three give sign_x = sign_y = -1, and the
+# best-correlated one (brass, slope r 0.31) has no axis swap. Without AFM the default
+# (False, 1, 1) turns the polymer height upside down (held-out r -0.49 broad, -0.28 fine,
+# against +0.49 and +0.28 with this prior, equal to the polymer's own AFM orientation).
+FUSIONSCOPE_QUADRANT_ORIENTATION = (False, -1, -1)
+
+
 def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                       integrator: str = "frankot_chellappa",
                       height_methods: list[str] | tuple | None = ("fc", DEFAULT_METHOD),
                       default_method: str = DEFAULT_METHOD,
-                      ridge_correction: bool = False) -> BSDBenchmark:
+                      ridge_correction: bool = False,
+                      orientation_prior: dict | None = None) -> BSDBenchmark:
     """BSD composition/height reconstruction and AFM benchmark on one aligned stack.
 
     ``height_methods`` are scored on spatially held-out AFM pixels
@@ -1011,6 +1020,11 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
     Tuned on the real package (docs/HEIGHT_MODEL_TUNING.md), it helps the broad PS/LDPE
     polymer field and not brass or the fine polymer field, so the pipeline enables it
     for broad polymer fields only.
+
+    ``orientation_prior`` (``{"orientation": (swap, sx, sy), "source": str}``) sets the
+    quadrant orientation when the field has no AFM to choose it: the orientation is a
+    property of the detector, so one learned on another field of the same instrument
+    keeps the height the right way up. With AFM the field's own choice is used.
     """
     q = _quads(stack)
     bm = BSDBenchmark("ok", stack.field_id, stack.grid.dx, stack.grid.dy)
@@ -1056,6 +1070,14 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
         bm.status = "no AFM overlap: BSD height not benchmarked"
         g = gain if gain is not None else 1.0
         bm.notes.append("gain unknown without AFM: BSD height is relative (shape only)")
+        if orientation_prior is not None:
+            orientation = tuple(orientation_prior["orientation"])
+            src = orientation_prior.get("source", "another field")
+            bm.metrics["quadrant_orientation"] = {
+                "swap_xy": orientation[0], "sign_x": orientation[1], "sign_y": orientation[2],
+                "source": src}
+            bm.notes.append(f"quadrant orientation {orientation} taken from {src}: no AFM "
+                            "here to choose it, and it decides whether the height is up or down")
     else:
         if stack.units.get(afm) is None:
             bm.notes.append(f"{afm} units unknown; assumed nm")

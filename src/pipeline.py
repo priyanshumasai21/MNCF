@@ -12,7 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .bsd_geometry import BSDBenchmark, run_bsd_benchmark
+from .bsd_geometry import (FUSIONSCOPE_QUADRANT_ORIENTATION, BSDBenchmark, _afm_layer,
+                           run_bsd_benchmark)
 from .data_loader import CorrelativeSample
 from .feature_planner import plan_sample
 from .registration import AlignedStack, SampleAlignment, align_sample, build_stack
@@ -93,6 +94,28 @@ def input_hash(sample: CorrelativeSample) -> str:
 RIDGE_CORRECTION_FIELDS = {("ps_ldpe", "broad_area")}
 
 
+def orientation_prior(sample: CorrelativeSample, bms: dict) -> dict | None:
+    """Quadrant orientation for a field without AFM.
+
+    The best AFM-matched orientation among this sample's other fields (highest slope
+    correlation), else the FusionScope detector's own (:data:`FUSIONSCOPE_QUADRANT_
+    ORIENTATION`) for package data, else None (the default orientation).
+    """
+    best = None
+    for fid, bm in bms.items():
+        q = bm.metrics.get("quadrant_orientation") or {}
+        r = q.get("slope_correlation")
+        if r is not None and r > 0 and (best is None or r > best[0]):
+            best = (r, fid, (q["swap_xy"], q["sign_x"], q["sign_y"]))
+    if best is not None:
+        return {"orientation": best[2],
+                "source": f"field {best[1]} of this sample (AFM slope r {best[0]:.2f})"}
+    if str(sample.metadata.get("reader", "")).endswith("fusionscope_package"):
+        return {"orientation": FUSIONSCOPE_QUADRANT_ORIENTATION,
+                "source": "the FusionScope detector (learned on the package fields with AFM)"}
+    return None
+
+
 def use_ridge_correction(sample_type: str, field_id: str) -> bool:
     return (sample_type, field_id) in RIDGE_CORRECTION_FIELDS
 
@@ -119,12 +142,19 @@ def run_sample(sample: CorrelativeSample, *, tps_spm: bool = True,
 
     t0 = time.perf_counter()
     bms = {}
-    for fid, st in stacks.items():
+    # fields with AFM first: their quadrant orientation is the prior for fields without
+    order = sorted(stacks, key=lambda k: _afm_layer(stacks[k]) is None)
+    for fid in order:
+        st = stacks[fid]
+        prior = None
+        if _afm_layer(st) is None:
+            prior = orientation_prior(sample, bms)
         try:
             bms[fid] = run_bsd_benchmark(st, ridge_correction=use_ridge_correction(
-                sample.sample_type, fid))
+                sample.sample_type, fid), orientation_prior=prior)
         except Exception as e:
             errors.append(f"{fid}: BSD benchmark failed: {e}")
+    bms = {k: bms[k] for k in stacks if k in bms}
     t["bsd_benchmark"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
