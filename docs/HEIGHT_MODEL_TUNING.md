@@ -192,8 +192,9 @@ Weighted conformal fails here because it needs calibration errors that resemble 
 the top half has none that look like the bottom. What the data does show, without any AFM
 on the target, is that the target is out of range. `LocalErrorModel` now stores the 99th
 percentile of the regional relief seen in its cross-fit calibration errors
-(`relief_cal_nm`, `EXTRAP_QUANTILE`). Pixels beyond it are marked `extrapolated`, and σ is
-widened there by (relief / limit)^0.5 (`EXTRAP_GAMMA`). `HeightUncertainty.extrapolated`,
+(`relief_cal_nm`, `EXTRAP_QUANTILE`). Pixels beyond it are marked `extrapolated`. (σ was first widened there by
+(relief / limit)^0.5; that over-covered the flagged pixels and was replaced, see the update
+below.) `HeightUncertainty.extrapolated`,
 `summary()["extrapolated_fraction"]` and `roi_height_uncertainty(...)["extrapolated_fraction"]`
 carry the flag, and a note asks for an AFM frame when 5 % or more of the field is flagged.
 
@@ -211,3 +212,29 @@ where 68 % are expected: that area needs AFM, and the tool now says so instead o
 reporting a confident σ. On synthetic phantoms the new map is as good or better on coverage
 and ranking, except Nb3Sn ranking (Spearman 0.45 vs 0.6 for the prior map). The earlier map is still
 available as `self_calibrate="prior"`.
+
+
+### Update: spread σ around the flagged area instead of widening it
+
+Scored on all 12 held-out halves of the three real fields (brass, polymer broad and fine)
+with the interval score (Gneiting & Raftery 2007) at the 68 % and 95 % bands:
+
+* the (relief / limit)^γ widening over-covered the flagged pixels (pixel-weighted 0.83 / 0.97
+  at γ = 0.5, 0.71 / 0.94 at γ = 0); leave-one-field-out chose γ = 0 on every field
+  (`EXTRAP_GAMMA = 0`);
+* the under-covered pixels sit beside the flagged area. 84–89 % of the error variance on the
+  failing folds is above 15 px (low-frequency integration error). Smoothing σ² of *all*
+  pixels (L = 10–150 px) cost interval score on every field and was rejected. Spreading σ² of
+  the *flagged* pixels only over the relief window (1/8 of the field) and taking the larger σ
+  (`spread_from_extrapolated`) improved it:
+
+| Field | interval score | worst fold 68 % / 95 % | ENCE |
+|---|---|---|---|
+| Brass | 316 → 286 | 0.55 / 0.76 → 0.71 / 0.90 | 0.66 → 0.50 |
+| Polymer broad | 380 → 337 | 0.50 / 0.81 → 0.60 / 0.84 | 0.61 → 0.51 |
+| Polymer fine | 134 → 133 | unchanged | 0.48 → 0.47 |
+
+The neighbouring windows (100 and 150 px) give the same picture, so the result does not
+hinge on the exact length. A length estimated from the training half's residual
+correlation was tried too: on the two hardest folds the training half is flat (8–11 px),
+so it misses exactly where it is needed. Synthetic phantoms: under 0.3 % change.
