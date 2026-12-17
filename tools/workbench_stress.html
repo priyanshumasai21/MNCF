@@ -1,0 +1,110 @@
+<!DOCTYPE html><html><body><h3>Workbench stress test: new kinds of input</h3>
+<p>Serve the repository root and open <code>/tools/workbench_stress.html</code>. 19 conditions that the
+tuning (tools/workbench_tune.html) never saw, each on 3 "dev" seeds (500+, used to decide fixes) and
+3 "test" seeds (700+, only reported). See docs/WORKBENCH_STRESS.md.</p><pre id="out">loading</pre>
+<script type="module">
+import * as C from '../site/workbench/core.js';
+const N = C.N;
+const gaussOf = r => () => { let u = 0; while (!u) u = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * r()); };
+function warp(a, f) { // out(x,y) = a(f(x,y)), bilinear, edge clamp
+  const o = new Float32Array(N * N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    let [fx, fy] = f(x, y); fx = Math.min(N - 1, Math.max(0, fx)); fy = Math.min(N - 1, Math.max(0, fy));
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(N - 1, x0 + 1), y1 = Math.min(N - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
+    o[y * N + x] = (a[y0 * N + x0] * (1 - tx) + a[y0 * N + x1] * tx) * (1 - ty) + (a[y1 * N + x0] * (1 - tx) + a[y1 * N + x1] * tx) * ty;
+  }
+  return o;
+}
+// One stress set. v = condition; returns { chans, truth }.
+export function stressSet(seed, v) {
+  const r = C.rng(seed * 7 + 3), g = gaussOf(C.rng(seed * 31 + 11));
+  const big = v.bigShift, ang = r() * 2 * Math.PI, mag = big ? 50 + r() * 20 : 0;
+  const sh = big ? [mag * Math.cos(ang), mag * Math.sin(ang)] : [(r() - 0.5) * 30, (r() - 0.5) * 30], es = [(r() - 0.5) * 12, (r() - 0.5) * 12];
+  const p = C.phantom(seed, { shift: sh, edsShift: es, zLeak: v.zLeak || 0, znFrac: v.znFrac, grains: v.grains, relief: v.relief });
+  const ch = p.channels;
+  if (v.qnoise) for (const q of ['BSD_A', 'BSD_B', 'BSD_C', 'BSD_D']) { const a = ch[q]; for (let i = 0; i < a.length; i++) a[i] += v.qnoise * g(); }
+  if (v.det3) { // 3 detectors 120° apart at an unknown azimuth, unequal gains
+    const h = p.truth.height, { gx, gy } = C.gradient(h), az = r() * 2 * Math.PI;
+    for (const q of ['BSD_A', 'BSD_B', 'BSD_C', 'BSD_D']) delete ch[q];
+    ['A', 'B', 'C'].forEach((k, j) => { const phi = az + j * 2 * Math.PI / 3, gain = 1 + (r() - 0.5) * 0.2, a = new Float32Array(N * N);
+      for (let i = 0; i < N * N; i++) a[i] = gain * (1 + 0.22 * p.truth.comp[i]) * (1 + 0.09 * (Math.cos(phi) * gx[i] + Math.sin(phi) * gy[i])) + 0.02 * g();
+      ch['BSD_' + k] = a; });
+  }
+  if (v.shading) for (const k of Object.keys(ch)) if (k.startsWith('BSD_') || k === 'SE') { const a = ch[k];
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) a[y * N + x] *= 1 + v.shading * ((x / N - 0.5) + 0.6 * (y / N - 0.5) ** 2); }
+  if (v.hot) for (const k of Object.keys(ch)) if (k.startsWith('BSD_') || k === 'EDS_Cu') { const a = ch[k], m = C.stats(a).max;
+    for (let i = 0; i < a.length; i++) if (r() < v.hot) a[i] = r() < 0.5 ? 4 * m : 0; }
+  if (v.quant8) for (const k of Object.keys(ch)) if (k.startsWith('BSD_')) { const a = ch[k], s = C.stats(a);
+    for (let i = 0; i < a.length; i++) a[i] = Math.round((a[i] - s.min) / (s.max - s.min) * 255); }
+  if (v.edsScale) { const a = ch.EDS_Cu; for (let i = 0; i < a.length; i++) { const lam = Math.max(0.2, a[i] * v.edsScale); a[i] = lam + Math.sqrt(lam) * g(); } }
+  let afm = ch.AFM_height;
+  if (v.rot || v.scale) { const t = (v.rot || 0) * Math.PI / 180, s = v.scale || 1, c = (N - 1) / 2;
+    afm = warp(afm, (x, y) => { const X = (x - c) / s, Y = (y - c) / s; return [c + Math.cos(t) * X + Math.sin(t) * Y, c - Math.sin(t) * X + Math.cos(t) * Y]; }); }
+  if (v.afmLines) { let off = 0; for (let y = 0; y < N; y++) { off = 0.3 * off + v.afmLines * g(); for (let x = 0; x < N; x++) afm[y * N + x] += off; }
+    for (let k = 0; k < 3; k++) { const y = Math.floor(r() * N), x0 = Math.floor(r() * N / 2), L = 40 + Math.floor(r() * 80), d = 15 * (r() < 0.5 ? -1 : 1); for (let x = x0; x < Math.min(N, x0 + L); x++) afm[y * N + x] += d; } }
+  if (v.afmSpikes) for (let i = 0; i < afm.length; i++) if (r() < v.afmSpikes) afm[i] += (r() < 0.5 ? -1 : 1) * 40;
+  if (v.afmNaN) for (let i = 0; i < afm.length; i++) if (r() < v.afmNaN) afm[i] = NaN;
+  ch.AFM_height = afm;
+  if (v.swap) { const a = ch.BSD_A; ch.BSD_A = ch.BSD_B; ch.BSD_B = a; }
+  let chans = Object.entries(ch).map(([k, a]) => ({ name: k, role: C.guessRole(k), grid: a }));
+  if (v.bsdOnly) { // single BSD image, no SE, no quadrants
+    const s = new Float32Array(N * N); for (const c of chans.filter(c => c.role.startsWith('BSD_'))) for (let i = 0; i < N * N; i++) s[i] += c.grid[i] / 4;
+    chans = chans.filter(c => !c.role.startsWith('BSD_') && c.role !== 'SE'); chans.push({ name: 'BSD', role: 'BSD', grid: s }); }
+  const px = p.fieldUm / N;
+  return { chans, truth: { afmUm: sh.map(x => x * px), edsUm: es.map(x => x * px), fieldUm: p.fieldUm, height: p.truth.height, comp: p.truth.comp } };
+}
+// The workbench analysis (site/workbench/index.html analyse()), with switches for the changes under test.
+export function run(set, P = {}) {
+  const all = set.chans.map(c => { const truthy = ['TRUE_HEIGHT', 'TRUE_COMP', 'ignore'].includes(c.role); let g = P.prep ? C.prepareImage(c.grid, N, N, { truth: truthy, despike: /^(BSD|EDS$|AFM$)/.test(c.role) }).data : c.grid; if (P.despike && !truthy && c.role !== 'AFM') g = C.despike(g).data; return { ...c, grid: g }; }), truth = set.truth;
+  const chans = all.filter(c => !['TRUE_HEIGHT', 'TRUE_COMP', 'ignore'].includes(c.role));
+  const by = r => chans.filter(c => c.role === r), q = ['A', 'B', 'C', 'D'].map(k => by('BSD_' + k)[0]);
+  const dets = chans.filter(c => /^BSD_[A-D]$/.test(c.role)), px = (truth.fieldUm || 60) / N, info = {};
+  let comp, height = null, sep = null;
+  if (q.every(Boolean)) { sep = C.bsdSeparate(...q.map(c => c.grid)); if (P.labelCheck) { const l = C.labelCheck(sep, q.map(c => c.grid)); info.curl = [l.curlLabelled, l.curlFree]; if (l.swap) { sep = l.sep; info.swapped = true; } } }
+  else if (P.ndet && dets.length >= 3) sep = C.bsdSeparateN(dets.map(c => c.grid));
+  if (sep) { comp = sep.comp; height = sep.height; }
+  else { const alt = by('BSD')[0] || by('SE')[0] || chans.find(c => !['AFM', 'EDS'].includes(c.role)); comp = alt.grid; }
+  const trueHeight = truth.height || all.find(c => c.role === 'TRUE_HEIGHT')?.grid || null, trueComp = truth.comp || all.find(c => c.role === 'TRUE_COMP')?.grid || null;
+  const reg = {}, aligned = {}, se = by('SE')[0]?.grid;
+  for (const role of ['AFM', 'EDS']) { const c = by(role)[0]; if (!c) continue;
+    let src2 = null; const src = role === 'AFM' ? (P.afmClean ? C.afmClean(c.grid).data : C.planeLevel(c.grid)) : c.grid, o = C.REG_OPTS[role];
+    let pc;
+    if (role === 'AFM' && !height) { pc = !se && P.afmComp ? C.phaseCorrelate(comp, src, N, C.REG_OPTS_AFM_COMP) : C.registerChannel(se || comp, src, o);
+      if (se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.registerChannel(se, m, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
+    else if (role === 'AFM' && P.rotScale) { const rs = C.registerRotScale(height, src, o); info.rs = [rs.angle, rs.scale, rs.r0, rs.r]; pc = C.registerChannel(height, rs.warped, o); if (rs.used) { pc = { ...pc }; src2 = rs.warped; } }
+    else pc = C.registerChannel(role === 'AFM' ? height : comp, src, o);
+    info[role] = { conf: pc.confidence, psr: pc.psr };
+    if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
+    reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src2 || src, pc.dx, pc.dy); }
+  const acc = C.compareTruth({ px, truth, afm: reg.AFM ? [reg.AFM.dx * px, reg.AFM.dy * px] : null, eds: reg.EDS ? [reg.EDS.dx * px, reg.EDS.dy * px] : null,
+    bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null,
+    comp: sep || by('BSD')[0] ? comp : null, trueHeight, trueComp, phaseFlatten: P.flatten ?? false });
+  const out = { acc: acc.accuracy, passed: acc.passed, total: acc.total, info };
+  for (const c of acc.checks) out[c.name] = c.score;
+  return out;
+}
+export const CONDS = {
+  clean: {}, det3: { det3: true }, det3_noisy: { det3: true, qnoise: 0.03 }, swap_labels: { swap: true },
+  afm_lines: { afmLines: 3 }, afm_spikes: { afmSpikes: 0.005 }, afm_nan: { afmNaN: 0.02 }, hot_pixels: { hot: 0.003 },
+  big_shift: { bigShift: true }, afm_rot2: { rot: 2 }, afm_scale3: { scale: 1.03 }, shading: { shading: 0.3 },
+  few_zn: { znFrac: 0.08 }, mostly_zn: { znFrac: 0.85 }, fine_grains: { grains: 140 }, low_relief: { relief: 0.25 },
+  bsd_8bit: { quant8: true }, eds_very_low: { edsScale: 0.05 }, bsd_only: { bsdOnly: true },
+  combo: { afmLines: 2, hot: 0.002, shading: 0.2, qnoise: 0.03, edsScale: 0.3 },
+};
+export function cache(seeds) { const S = {}; for (const [k, v] of Object.entries(CONDS)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
+export function table(S, P) {
+  const rows = {};
+  for (const [k, sets] of Object.entries(S)) {
+    const rs = sets.map(s => run(s, P)), m = a => a.reduce((x, y) => x + y, 0) / a.length, per = {};
+    for (const r of rs) for (const [c, v] of Object.entries(r)) if (typeof v === 'number' && !['acc', 'passed', 'total'].includes(c)) (per[c] ||= []).push(v);
+    rows[k] = { acc: m(rs.map(r => r.acc)), min: Math.min(...rs.map(r => r.acc)), passed: rs.reduce((s, r) => s + r.passed, 0), total: rs.reduce((s, r) => s + r.total, 0),
+      per: Object.fromEntries(Object.entries(per).map(([c, a]) => [c, +m(a).toFixed(3)])), info: rs.map(r => r.info) };
+  }
+  return rows;
+}
+import { groups } from './wb_groups.mjs';
+export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
+Object.assign(window, { C, stressSet, run, CONDS, cache, table, groups, BEFORE, AFTER });
+document.getElementById('out').textContent = 'ready: window.cache / table / run';
+window.ready = true;
+</script></body></html>
