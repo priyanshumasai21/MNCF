@@ -457,10 +457,40 @@ def test_physics_cutoff_chosen_only_when_slopes_drift(monkeypatch):
     gy, gx = np.gradient(z, d, d)
     X = np.arange(n)[None, :] * np.ones((n, 1))
     bias = np.abs(gx).std() * np.cos(2 * np.pi * X / n)  # integrates to one long wave
-    ctx = types.SimpleNamespace(afm=z, dx=d, dy=d)
+    noise = rng.standard_normal((n, n))  # a plain FC height with nothing to add
+    ctx = types.SimpleNamespace(afm=z, dx=d, dy=d,
+                                oriented=lambda *a, **k: (0.0, (False, 1, 1), None, None),
+                                z=lambda *a: noise)
     cal = np.zeros((n, n), bool)
     cal[:, : n // 2] = True
     for p, want_cut in ((gx, False), (gx + bias, True)):
         monkeypatch.setattr(B, "_physics_pq", lambda c, m, p=p: ((p, gy), None))
-        f = B._choose_cutoff(ctx, cal)
+        f, stack = B._choose_cutoff(ctx, cal)
         assert np.isfinite(f) == want_cut
+        assert not stack
+
+
+def test_plain_height_stacked_only_when_physics_slopes_are_poor(monkeypatch):
+    """The plain FC height joins the fit only when it predicts held-out AFM better."""
+    import types
+
+    from scipy import ndimage
+
+    import src.bsd_geometry as B
+
+    n, d = 128, 50.0
+    rng = np.random.default_rng(1)
+    z = ndimage.gaussian_filter(rng.standard_normal((n, n)), 4) * 400
+    gy, gx = np.gradient(z, d, d)
+    cal = np.zeros((n, n), bool)
+    cal[:, : n // 2] = True
+    poor = (0.3 * gx + 3 * np.abs(gx).std() * rng.standard_normal((n, n)),
+            0.3 * gy + 3 * np.abs(gy).std() * rng.standard_normal((n, n)))
+    for (p, q), plain, want in (((gx, gy), rng.standard_normal((n, n)), False),
+                                (poor, z, True)):
+        ctx = types.SimpleNamespace(afm=z, dx=d, dy=d,
+                                    oriented=lambda *a, **k: (0.0, (False, 1, 1), None, None),
+                                    z=lambda *a, plain=plain: plain)
+        monkeypatch.setattr(B, "_physics_pq", lambda c, m, p=p, q=q: ((p, q), None))
+        _, stack = B._choose_cutoff(ctx, cal)
+        assert stack == want
