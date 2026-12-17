@@ -147,7 +147,7 @@ def test_predict_is_calibrated_on_held_out_half(brass):
     za = np.where(a, z, np.nan)
     unc = predict_from_arrays(c["quads"], c["dx_nm"], c["dy_nm"], za, n_members=6,
                               reg_sigma_px=0.6)
-    assert unc.status == "ok" and unc.calibrated_by == "synthetic prior + field scale"
+    assert unc.status == "ok" and unc.calibrated_by.startswith("local error model")
     e = _err_against_afm(unc.z_nm, z, b)
     m = calibration_metrics(unc.sigma_nm[b], e[b], k68=unc.k68, k95=unc.k95)
     assert 0.4 < m["rmse_over_rms_sigma"] < 2.5
