@@ -133,7 +133,10 @@ as a separate experiment, as its metadata asks; `tools/place_wire_field.py` then
 60 µm field in it from the images (SE filament fingerprint, not the saved coordinates):
 centre x 242.2, y 319.9 µm from the overview's corner, rotation 19.5°, z 8.9 against other
 sites, all 4 quarters searched separately agree within 0.9 µm. Where the structure is a
-perfect lattice it reports "ambiguous" instead ([docs/WIRE_PLACEMENT.md](docs/WIRE_PLACEMENT.md)).
+perfect lattice it reports "ambiguous" instead. With `--save` the verified pose (keyed by the
+files' SHA-256) is used by the loader: the 60 µm field is nested under the overview, keeps its
+own frame for its own registrations, and stacks pull layers across the link in both
+directions ([docs/WIRE_PLACEMENT.md](docs/WIRE_PLACEMENT.md)).
 The package's derived products
 (`*_feature_aligned_to_sem`, `*_on_sem_grid`, masks) are not used as inputs.
 
