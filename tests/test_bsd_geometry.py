@@ -441,3 +441,26 @@ def test_pipeline_orientation_prior_sources(results):
     assert orientation_prior(S(), {})["orientation"] == FUSIONSCOPE_QUADRANT_ORIENTATION
     S.metadata = {}
     assert orientation_prior(S(), {}) is None
+
+
+def test_physics_cutoff_chosen_only_when_slopes_drift(monkeypatch):
+    """Accurate slopes keep every wavelength; a long-wavelength slope bias gets damped."""
+    import types
+
+    from scipy import ndimage
+
+    import src.bsd_geometry as B
+
+    n, d = 128, 50.0
+    rng = np.random.default_rng(0)
+    z = ndimage.gaussian_filter(rng.standard_normal((n, n)), 4) * 400
+    gy, gx = np.gradient(z, d, d)
+    X = np.arange(n)[None, :] * np.ones((n, 1))
+    bias = np.abs(gx).std() * np.cos(2 * np.pi * X / n)  # integrates to one long wave
+    ctx = types.SimpleNamespace(afm=z, dx=d, dy=d)
+    cal = np.zeros((n, n), bool)
+    cal[:, : n // 2] = True
+    for p, want_cut in ((gx, False), (gx + bias, True)):
+        monkeypatch.setattr(B, "_physics_pq", lambda c, m, p=p: ((p, gy), None))
+        f = B._choose_cutoff(ctx, cal)
+        assert np.isfinite(f) == want_cut
