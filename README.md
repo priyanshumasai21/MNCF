@@ -459,6 +459,16 @@ phase assignment to EDS.
   density check (flag values rare in the AFM area, σ ≥ the AFM height spread) fixes the
   calibration (95 % band 0.35 → 0.94, ENCE 1.55 → 0.50) but worsens the interval score on
   4 of 6 field sets by 0.4–4 %, so it is not used. AFM on each phase in the field avoids it.
+* **σ describes the ensemble height, not the default height.** The σ tool
+  (`src/uncertainty.py`) puts error bars on its own reference height (Frankot-Chellappa +
+  gain + ln C), which on the real held-out halves is less accurate than the pipeline's
+  default `physics_lnC` height (r brass 0.63 vs 0.76, polymer fine 0.23 vs 0.37). Putting σ
+  on the default height was tested: interval score 12 % better at the 68 % level and 5 % at
+  95 % pooled over the real fields, but worst brass fold 95 % coverage 0.90 → 0.76, and on
+  the synthetic phantoms σ became 4-5× too wide on one polymer case and 2-3× too narrow on
+  one brass and one Nb3Sn case. The physics model is fitted on cross-fit quarters of the
+  AFM area, where it is more data-hungry than the ensemble, so its cross-fit errors do not
+  match its final error. Not adopted.
 * The composition-leak correction needs AFM overlap to calibrate. Without AFM, BSD height
   stays relative and uncorrected.
 * The curated references must be checked before citing.
