@@ -312,3 +312,30 @@ RMSE 0.59 -> 1.83 nm). The per-phase quadrant model is fitted on cross-fit quart
 AFM area, where it is more data-hungry than the 3-number ensemble fit, so cross-fit errors
 misstate its final error. The ensemble height stays the reference for σ; the gap is listed
 in the README limitations.
+
+
+## Robustness to other inputs: stacking the plain height (18 Dec 2026)
+
+`tools/stress_inputs.py` renders brass, PS/LDPE and Nb3Sn phantom fields, changes one
+thing about the input and scores the default height on held-out AFM halves (2 seeds each).
+The weak cases were the ones where the quadrant model's AFM-slope fit is poor, while the
+plain Frankot-Chellappa height (which needs only a gain) holds up. Candidates, chosen per
+field by the inner cross-check that already picks the cutoff:
+
+| Candidate | Synthetic mean Δr (46 cases) | better / worse | worst | Real r brass / broad / fine |
+|---|---|---|---|---|
+| before | - | - | - | 0.760 / 0.692 / 0.373 |
+| + slope smoothing (σ 1 or 2 px) | +0.0008 | 14 / 11 | -0.037 | 0.760 / 0.701 / 0.373 |
+| + plain FC + ln C as an alternative | mixed | - | -0.038 | 0.760 / 0.701 / 0.352 |
+| + stack (physics + plain FC), no margin | +0.0051 | 22 / 5 | -0.019 | 0.760 / 0.692 / 0.343 |
+| **+ stack, margin 0.01 (adopted)** | **+0.0044** | **14 / 0** | **-0.001** | **0.760 / 0.692 / 0.373** |
+| + stack, margin 0.02 | +0.0035 | 12 / 0 | -0.001 | 0.760 / 0.692 / 0.373 |
+
+Largest gains with the adopted rule: brass low relief (×0.3) 0.865 -> 0.895, brass 3×
+composition leak 0.894 -> 0.929, brass weak topographic contrast 0.900 -> 0.927, polymer
+AFM on 30 % of the field 0.957 -> 0.989 (RMSE / AFM rms 0.26 -> 0.15), brass AFM 2 px off
+0.926 -> 0.941, Nb3Sn AFM 2 px off 0.889 -> 0.905. Still weakest: polymer BSD with 10× noise
+(r 0.09, the plain height fails too) and brass with all detector artefacts together (0.89).
+A detector-saturation case first scored r 0.19 on Nb3Sn; the cause was the phantom's steep
+edges driving quadrant signals below zero into the saturation formula's pole. With signals
+clipped at zero, as a detector gives, it scores 0.98.
