@@ -443,6 +443,11 @@ What changed in the workbench:
 * A shift with no reliable peak is not applied.
 * The AFM height fit is `g·BSD + c·ln C + plane`, with the same 2-fold cross-validated
   keep/drop rule. Cross-validated r and RMSE are reported next to the in-sample values.
+* File loading (18 Dec): TIFFs are recognised by their content, not their extension, and
+  LZW, Deflate, PackBits, predictor 2/3, tiled, planar and big-endian TIFFs (8/16/32-bit
+  integer and float) now decode in the browser. Any file can be picked; vendor formats
+  the browser cannot read (.h5, .dm4, .sxm, .ibw …) get a message pointing to the desktop
+  pipeline. The page imports a versioned `core.js` so a cached old copy cannot break it.
 
 Methods considered and not adopted (yet):
 
