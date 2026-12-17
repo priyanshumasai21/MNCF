@@ -154,7 +154,7 @@ scored on the other, mean of 4 folds; prior = the earlier default):
 | Field | Method | 68 % band | 95 % band | ENCE | Spearman | RMSE trusted / flagged (nm) |
 |---|---|---|---|---|---|---|
 | polymer broad | prior | 0.51 | 0.84 | 1.09 | 0.06 | 26.1 / 31.8 |
-| polymer broad | **local** | **0.74** | **0.92** | **0.59** | **0.17** | **22.3 / 33.4** |
+| polymer broad | **local** | **0.76** | **0.93** | **0.61** | **0.17** | **22.3 / 33.4** |
 | polymer fine | prior | 0.67 | 0.95 | 0.45 | 0.06 | 10.7 / 13.4 |
 | polymer fine | **local** | **0.71** | **0.96** | 0.47 | **0.32** | **6.9 / 14.7** |
 | broad, AFM shifted 0.25 µm | prior / local | 0.56 / 0.91 | 0.87 / 0.99 | 0.94 / **0.43** | 0.08 / **0.20** | |
@@ -166,9 +166,48 @@ have half the error of the rest (6.9 vs 14.7 nm); before, the split barely separ
 the report: ±6 nm; before: ±3.6 nm, too narrow). With the AFM shifted the broad bands are
 wider than needed (91 % in the 68 % band): the worst-split rule errs on the safe side.
 
-**Still weak:** one broad-field fold (train top, score bottom) has 4× the training error
-on the test half with no change in BSD relief to predict it; there the bands cover 44 %.
-No feature seen on the training half predicts it (training-half error 9 nm, test 37 nm,
-same BSD relief). On synthetic phantoms the new map is as good or better on coverage and ranking,
-except Nb3Sn ranking (Spearman 0.45 vs 0.6 for the prior map). The earlier map is still
+**Shifted area: flag it, widen it, measure it.** One broad-field fold (AFM on the top
+half, scored on the bottom) covered only 45 % at the 68 % band. Diagnosis
+(`python -I` scratch scripts, same folds):
+
+- The bottom half has 4× the BSD relief of the top (24 vs 6 nm) and 4× the error
+  (37 vs 9 nm). The relief term already scales σ by that (mean σ 35 nm on the bottom), but
+  inside the bottom σ ranks the errors poorly (Spearman 0.12), so the band multiplier fitted
+  on the top (k68 0.83) is far below what the bottom needs (1.57).
+- 90 % of the bottom error is smooth (longer than 20 px), and neither a plane nor a refitted
+  gain removes it (36.7 → 36.3 nm): the bottom has height structure that BSD does not see.
+  No σ fitted on the top half alone can cover it.
+
+We tried four published remedies on all 8 polymer folds:
+
+| Remedy | Source | Broad T→B 68 % / 95 % | Effect elsewhere |
+|---|---|---|---|
+| none (worst-split conformal) | normalized split conformal, Lei et al., JASA 2018 | 0.45 / 0.77 | |
+| weighted conformal, classifier density ratio | Tibshirani, Barber, Candès & Ramdas, NeurIPS 2019; GeoConformal, arXiv 2412.08661 | 0.43 / 0.74 (17 % infinite bands) | narrower bands; 68 % band under 0.68 on 4 of 8 folds |
+| + ensemble spread (epistemic + aleatoric) | Lakshminarayanan et al., NeurIPS 2017 | 0.49 / 0.81 | broad B→T band doubles (31 → 62 nm) |
+| Gaussian floor on k | | 0.50 / 0.78 | fine bands 50–60 % wider |
+| **applicability domain (adopted)** | OECD QSAR principle 3; Tropsha 2010 | **0.50 / 0.81, and the area is flagged** | no change on unshifted folds |
+
+Weighted conformal fails here because it needs calibration errors that resemble the target;
+the top half has none that look like the bottom. What the data does show, without any AFM
+on the target, is that the target is out of range. `LocalErrorModel` now stores the 99th
+percentile of the regional relief seen in its cross-fit calibration errors
+(`relief_cal_nm`, `EXTRAP_QUANTILE`). Pixels beyond it are marked `extrapolated`, and σ is
+widened there by (relief / limit)^0.5 (`EXTRAP_GAMMA`). `HeightUncertainty.extrapolated`,
+`summary()["extrapolated_fraction"]` and `roi_height_uncertainty(...)["extrapolated_fraction"]`
+carry the flag, and a note asks for an AFM frame when 5 % or more of the field is flagged.
+
+| Fold | Flagged | RMSE flagged / inside (nm) | 68 % band before → after |
+|---|---|---|---|
+| broad T→B | 53 % | 41.1 / 30.9 | 0.45 → 0.50 |
+| broad R→L | 31 % | 70.9 / 34.4 | 0.64 → 0.66 |
+| fine B→T | 26 % | 15.0 / 9.2 | 0.94 → 0.94 |
+| the other 5 folds | 0 % | | unchanged |
+
+The flag fires only on folds where the test half has more relief than the training half,
+and the flagged pixels carry the larger errors in all three. Means over 4 folds are now
+0.76 / 0.93 (broad) and 0.71 / 0.96 (fine). The T→B band still covers half the points
+where 68 % are expected: that area needs AFM, and the tool now says so instead of
+reporting a confident σ. On synthetic phantoms the new map is as good or better on coverage
+and ranking, except Nb3Sn ranking (Spearman 0.45 vs 0.6 for the prior map). The earlier map is still
 available as `self_calibrate="prior"`.
