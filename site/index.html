@@ -241,6 +241,20 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
   <p class="note" style="margin-top:10px">Ridge is kept only where both r and RMSE improve. Against the earlier gain + ln C model it was higher on polymer broad in all 7 stress tests (noise ×4: 0.580 → 0.614; AFM shifted 1 µm: 0.434 → 0.510).</p>
  </div>
  <div class="card" style="margin-top:24px">
+  <h3>Height error bars that say when they are guessing</h3>
+  <p class="note">Each BSD height pixel gets a σ. We checked it on the real polymer fields by giving it AFM on one half and scoring it on the other half (4 folds). Share of AFM points inside the band:</p>
+  <div class="scroll">
+   <table class="stack">
+    <thead><tr><th>Field</th><th>±1σ (target 0.68)</th><th>±2σ (target 0.95)</th><th>Ranks errors (Spearman)</th></tr></thead>
+    <tbody>
+     <tr><td>Polymer broad</td><td>0.51 → <b>0.76</b></td><td>0.84 → <b>0.93</b></td><td>0.06 → <b>0.17</b></td></tr>
+     <tr><td>Polymer fine</td><td>0.67 → <b>0.71</b></td><td>0.95 → <b>0.96</b></td><td>0.06 → <b>0.32</b></td></tr>
+    </tbody>
+   </table>
+  </div>
+  <p class="note" style="margin-top:10px">In one fold the bottom half has 4× the relief of the top half that was calibrated on, and 4× the error. We tried weighted conformal prediction (Tibshirani et al., 2019) and adding ensemble spread (Lakshminarayanan et al., 2017); neither covered it. Instead, an applicability-domain check now marks pixels whose relief is beyond anything calibrated. It flags 53 % of that bottom half, where the error is 41 nm against 31 nm inside. Those pixels get wider bands and a request for AFM. The flag never fires on folds without a relief shift.</p>
+ </div>
+ <div class="card" style="margin-top:24px">
   <h3>Workbench tuned for data it has not seen</h3>
   <p class="note">Settings were chosen on 30 generated phantoms only, then checked on the 8 published test sets and on 16 "surprise" phantoms with conditions outside the tuning range (4× noise, 15 % contrast, unequal detector gains, AFM bow, speckled SE). Mean accuracy score against the truth:</p>
   <div class="scroll">
@@ -394,7 +408,7 @@ const stats = [
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
   ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['189', 'unit tests; 14 output checks per real sample']
+  ['191', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
@@ -477,6 +491,7 @@ $('filters').addEventListener('click', e => { const b = e.target.closest('button
 showMods('all');
 
 const lim = [
+  ['Error bars beyond the AFM area', 'Where a field has more BSD relief than the AFM-calibrated area, σ is flagged and widened but still covers only half the points on the hardest fold', 'One AFM frame in the flagged area'],
   ['Weak polymer relief', 'The real PS/LDPE relief is only 13 nm, so BSD height reaches r = 0.26–0.51', 'Longer BSD dwell or a lower kV for the fine area'],
   ['One placement by vote', 'Polymer broad-area AFM: height references disagree by 0.73 µm; FIRE maps settle it 2–0 (confidence 0.4)', 'Landmark check with the instrument team'],
   ['SEM times unrecorded', 'The package times AFM and EDS but not SEM zooms, so those stay estimates', 'Log dwell times at acquisition'],
