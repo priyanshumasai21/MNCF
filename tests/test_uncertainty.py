@@ -191,3 +191,35 @@ def test_full_self_calibration_option(brass):
                               self_calibrate="full")
     assert unc.calibrated_by == "field cross-fit"
     assert np.isfinite(unc.sigma_nm).mean() > 0.9 and unc.k95 > unc.k68
+
+
+def test_local_model_flags_relief_outside_the_calibrated_range():
+    """Applicability domain: calibrated on low relief, a high-relief area is flagged and
+    its σ widened; inside the calibrated range nothing changes."""
+    from src.uncertainty import EXTRAP_GAMMA, LocalErrorModel
+    rng = np.random.default_rng(3)
+    n = 4000
+    X = rng.normal(size=(n, 3))
+    relief = rng.uniform(2.0, 6.0, n)
+    e = rng.normal(size=n) * 1.5 * relief
+    lm = LocalErrorModel().fit(X, relief, e, np.arange(n) % 4)
+    assert 5.5 < lm.relief_cal <= 6.0
+    inside = np.full(10, 4.0)
+    far = np.full(10, 24.0)
+    Xq = np.zeros((10, 3))
+    assert not lm.extrapolated(inside).any() and lm.extrapolated(far).all()
+    np.testing.assert_allclose(lm.sigma(Xq, inside), lm._base_sigma(Xq, inside))
+    widen = lm.sigma(Xq, far) / lm._base_sigma(Xq, far)
+    np.testing.assert_allclose(widen, (24.0 / lm.relief_cal) ** EXTRAP_GAMMA)
+    assert "relief_cal_nm" in lm.to_dict()
+
+
+def test_predict_reports_extrapolated_area(brass):
+    unc = predict_from_arrays(brass["quads"], brass["dx_nm"], brass["dy_nm"],
+                              brass["z_afm"], n_members=4)
+    assert unc.extrapolated is not None and unc.extrapolated.shape == unc.z_nm.shape
+    frac = unc.extrapolated_fraction()
+    assert 0.0 <= frac <= 1.0
+    assert unc.summary()["extrapolated_fraction"] == frac
+    roi = roi_height_uncertainty(unc, (slice(10, 40), slice(10, 40)))
+    assert 0.0 <= roi["extrapolated_fraction"] <= 1.0
