@@ -1045,20 +1045,33 @@ export const PHASE_SMOOTH = 1;
 // the Otsu split, and divides out only the trend. Fitting the trend alone (without the label) also
 // took out real large grains (clean phantoms 1.000 -> 0.974), so the label term is required.
 export const PHASE_FLATTEN = true;
+// The fit is iterated from a first split, and a plain Otsu split of strongly shaded brightness follows
+// the shading rather than the phases; the fit can then settle on the wrong answer (stress held-out:
+// phase 0.818 shading, 0.834 combined). So it is also started from splits of the image relative to
+// its 32 px and 64 px neighbourhood, and the start whose joint model leaves the smallest residual is
+// kept (model selection by fit). A high-pass start on its own was worse on clean images (worst
+// 1.000 -> 0.93), which the residual rule avoids: 20 dev seeds, shading 0.984 -> 0.9999 (worst
+// 0.928 -> 1.000), every other condition unchanged.
+export const PHASE_STARTS = [32, 64];
 export function flattenShading(comp, n = N, iters = 3) {
   const s = stats(comp);
   if (!(s.min > 0)) return comp; // not a positive intensity image: leave it
   const L = new Float32Array(n * n); for (let i = 0; i < n * n; i++) L[i] = Math.log(comp[i]);
   const bx = i => (i % n) / n - 0.5, by = i => Math.floor(i / n) / n - 0.5;
   const trend = [bx, by, i => bx(i) ** 2, i => bx(i) * by(i), i => by(i) ** 2];
-  let cur = L;
-  for (let it = 0; it < iters; it++) {
-    const sm = blur(cur, 1, n), t = otsu(sm), lab = new Uint8Array(n * n); for (let i = 0; i < n * n; i++) lab[i] = sm[i] > t ? 1 : 0;
-    const c = lsq([() => 1, i => lab[i], ...trend], L, () => true, n), o = new Float32Array(n * n);
-    for (let i = 0; i < n * n; i++) { let v = 0; for (let j = 0; j < 5; j++) v += c[j + 2] * trend[j](i); o[i] = L[i] - v; }
-    cur = o;
-  }
-  const o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = Math.exp(cur[i]);
+  const split = img => { const sm = blur(img, 1, n), t = otsu(sm), lab = new Uint8Array(n * n); for (let i = 0; i < n * n; i++) lab[i] = sm[i] > t ? 1 : 0; return lab; };
+  const fitFrom = lab => {
+    let cur = L, rss = Infinity;
+    for (let it = 0; it < iters; it++) {
+      const c = lsq([() => 1, i => lab[i], ...trend], L, () => true, n), o = new Float32Array(n * n); rss = 0;
+      for (let i = 0; i < n * n; i++) { let v = 0; for (let j = 0; j < 5; j++) v += c[j + 2] * trend[j](i); o[i] = L[i] - v; const r = o[i] - c[0] - c[1] * lab[i]; rss += r * r; }
+      cur = o; lab = split(cur);
+    }
+    return { cur, rss };
+  };
+  const starts = [L, ...PHASE_STARTS.map(R => { const lo = blur(L, R, n), h = new Float32Array(n * n); for (let i = 0; i < n * n; i++) h[i] = L[i] - lo[i]; return h; })];
+  let best = null; for (const st of starts) { const f = fitFrom(split(st)); if (!best || f.rss < best.rss - 1e-9) best = f; }
+  const o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = Math.exp(best.cur[i]);
   return o;
 }
 export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLATTEN) {
