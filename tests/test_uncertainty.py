@@ -194,9 +194,10 @@ def test_full_self_calibration_option(brass):
 
 
 def test_local_model_flags_relief_outside_the_calibrated_range():
-    """Applicability domain: calibrated on low relief, a high-relief area is flagged and
-    its σ widened; inside the calibrated range nothing changes."""
+    """Applicability domain: calibrated on low relief, a high-relief area is flagged.
+    Its pixel σ is c · relief with no extra factor (that over-covered on real fields)."""
     from src.uncertainty import EXTRAP_GAMMA, LocalErrorModel
+    assert EXTRAP_GAMMA == 0.0
     rng = np.random.default_rng(3)
     n = 4000
     X = rng.normal(size=(n, 3))
@@ -209,9 +210,26 @@ def test_local_model_flags_relief_outside_the_calibrated_range():
     Xq = np.zeros((10, 3))
     assert not lm.extrapolated(inside).any() and lm.extrapolated(far).all()
     np.testing.assert_allclose(lm.sigma(Xq, inside), lm._base_sigma(Xq, inside))
-    widen = lm.sigma(Xq, far) / lm._base_sigma(Xq, far)
-    np.testing.assert_allclose(widen, (24.0 / lm.relief_cal) ** EXTRAP_GAMMA)
+    np.testing.assert_allclose(lm.sigma(Xq, far), lm._base_sigma(Xq, far))
     assert "relief_cal_nm" in lm.to_dict()
+
+
+def test_extrapolated_sigma_spreads_to_its_neighbourhood_only():
+    """Integrated-height error is low-frequency: σ near a flagged high-relief patch rises
+    towards the patch's σ and fades with distance; without a flag nothing changes."""
+    from src.uncertainty import spread_from_extrapolated
+    sig = np.full((200, 200), 2.0)
+    ex = np.zeros_like(sig, bool)
+    ex[80:120, 80:120] = True
+    sig[ex] = 40.0
+    valid = np.ones_like(ex)
+    out = spread_from_extrapolated(sig, ex, valid, 25)
+    assert np.all(out >= sig)
+    np.testing.assert_array_equal(out[ex], sig[ex])  # the flagged σ is not raised
+    near, far = out[100, 130], out[100, 199]
+    assert near > 10.0 and far < near and far >= 2.0
+    np.testing.assert_array_equal(spread_from_extrapolated(sig, np.zeros_like(ex), valid, 25),
+                                  sig)
 
 
 def test_predict_reports_extrapolated_area(brass):
