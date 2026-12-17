@@ -395,3 +395,49 @@ def test_afm_bowl_correction_needs_overlap():
     part[:, 70:] = False
     out = afm_bowl_correction(z1, z_afm, part, mask)
     assert out["overlap_fraction"] < 0.5 and not out["kept"]
+
+
+def _without_afm(st):
+    from src.bsd_geometry import _afm_layer
+    st = copy.copy(st)
+    st.layers = dict(st.layers)
+    z = None
+    while (a := _afm_layer(st)) is not None:
+        z = st.layers.pop(a) if z is None else z
+        st.layers.pop(a, None)
+    return st, z
+
+
+def test_orientation_prior_keeps_height_up_without_afm(results):
+    """A detector with mislabelled quadrants and no AFM: the orientation learned on another
+    field with AFM keeps the height the right way up; without it the x slope flips."""
+    st = copy.copy(results["brass"].stacks["AFM"])
+    st.layers = dict(st.layers)
+    st.layers["BSD_Q1"], st.layers["BSD_Q3"] = st.layers["BSD_Q3"], st.layers["BSD_Q1"]
+    o = run_bsd_benchmark(st).metrics["quadrant_orientation"]
+    learned = (o["swap_xy"], o["sign_x"], o["sign_y"])
+    st, z = _without_afm(st)
+    m = np.isfinite(z)
+    plain = run_bsd_benchmark(st)
+    fixed = run_bsd_benchmark(st, orientation_prior={"orientation": learned, "source": "test"})
+    r_plain = height_metrics(plain.z_bsd_nm, z, m)["pearson_r"]
+    r_fixed = height_metrics(fixed.z_bsd_nm, z, m)["pearson_r"]
+    assert plain.status.startswith("no AFM overlap")
+    assert r_fixed > 0.9 > r_plain + 0.3
+    assert fixed.metrics["quadrant_orientation"]["source"] == "test"
+
+
+def test_pipeline_orientation_prior_sources(results):
+    from src.bsd_geometry import FUSIONSCOPE_QUADRANT_ORIENTATION
+    from src.pipeline import orientation_prior
+
+    res = results["brass"]
+    p = orientation_prior(res.sample, res.benchmarks)
+    o = res.benchmarks["AFM"].metrics["quadrant_orientation"]
+    assert tuple(p["orientation"]) == (o["swap_xy"], o["sign_x"], o["sign_y"])
+
+    class S:
+        metadata = {"reader": "src.fusionscope_package"}
+    assert orientation_prior(S(), {})["orientation"] == FUSIONSCOPE_QUADRANT_ORIENTATION
+    S.metadata = {}
+    assert orientation_prior(S(), {}) is None
