@@ -617,6 +617,7 @@ class Copilot:
             "acquisition_costs_min": res.plan.get("acquisition_costs_min"),
             "acquisition_cost_source": res.plan.get("cost_source"),
             "measured_costs": res.plan.get("measured_costs"),
+            "sem_frame_bounds": res.plan.get("sem_frame_bounds"),
         }
         mpath = out / f"{res.sample_type}_metrics.json"
         mpath.write_text(json.dumps(jsonable(metrics), indent=2, sort_keys=False))
@@ -646,8 +647,17 @@ class Copilot:
             for k, v in costs.items():
                 how = ("measured: " + ", ".join(meas[k]["source"])) if src.get(k) == "measured" \
                     and k in meas else "catalogue estimate"
+                if k == "zoom_bsd" and m.get("sem_frame_bounds"):
+                    how = m["sem_frame_bounds"]["zoom_bsd_source"]
                 L.append(f"| {k} | {v:g} | {how} |")
             L.append("")
+            sb = m.get("sem_frame_bounds")
+            if sb:
+                L += [f"SEM time per pixel sample ≤ {sb['us_per_sample_max']:g} µs (completion-"
+                      "timestamp gaps), so an SEM frame as acquired takes at most "
+                      + ", ".join(sorted({f"{f['frame_minutes_max']:g} min ({f['pixels']}, "
+                                          f"{f['pixel_averages']} avg)" for f in sb["frames"]}))
+                      + ".", ""]
         missing = {fid: v.get("missing") for fid, v in m["completeness"].items()
                    if isinstance(v, dict) and v.get("missing")}
         if missing:

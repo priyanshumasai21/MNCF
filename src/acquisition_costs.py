@@ -9,8 +9,12 @@ sample carries the instrument's timing records, these replace the guesses:
   ``dwellTime`` (µs) times the pixel count;
 * point EDS: the spectrum's ``realTime``.
 
-SEM zoom times are not recorded in the package (pixel averages only, no dwell), so the
-catalogue value stays. Every value is a time for the frame as it was acquired: the
+SEM frame times are not recorded (pixel averages only, no dwell), but every frame carries
+a ``timeStamp`` at completion (checked: the EDS cube's stamp minus its ``realTime`` is its
+first pixel's stamp). A frame cannot take longer than the gap since the instrument's
+previous completed frame, so :func:`sem_frame_bounds` turns those gaps into an upper
+bound on the time per pixel sample, and from it a bound on each SEM frame. The planner
+keeps the catalogue SEM time unless it exceeds that bound. Every value is a time for the frame as it was acquired: the
 planner charges it per recommended step.
 """
 from __future__ import annotations
@@ -102,6 +106,104 @@ def measured_costs(sample: CorrelativeSample) -> dict[str, dict]:
         out[aid] = {"minutes": round(float(median(mins)), 3), "n": len(vals),
                     "source": sorted({w for _, w in vals})}
     return out
+
+
+#: completion stamps closer than this (s) belong to one scan's channels
+SAME_FRAME_S = 5.0
+
+
+def _stamp(meta: dict) -> float | None:
+    """A frame's completion time (s), or None if it has none or a per-pixel array."""
+    for v in _walk(meta, "timeStamp"):
+        if isinstance(v, (list, dict)):
+            return None
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def sem_frame_bounds(sample: CorrelativeSample) -> dict | None:
+    """Upper bounds on SEM frame times from completion timestamps.
+
+    Every frame of the sample (any modality) gives a completion time. An SEM frame
+    completed at ``T`` cannot have taken longer than ``T - T_prev``, the gap since the
+    previous completed frame. Divided by its pixel samples (lines x samples per line x
+    pixel averages) that bounds the time per sample; the tightest bound over all SEM
+    frames then bounds every SEM frame of the sample, as acquired.
+    """
+    events, sem = set(), {}
+    for f in sample.fields.values():
+        for c in f.channels.values():
+            meta = c.metadata or {}
+            t = _stamp(meta)
+            if t is None:
+                continue
+            events.add(t)
+            if c.modality in (Modality.SE, Modality.BSD) and c.kind == "image":
+                lines = _first_number(meta, "num_lines") or _first_number(meta, "actual_num_lines")
+                spl = _first_number(meta, "samplesPerLine")
+                avg = _first_number(meta, "pixelAverages") or 1.0
+                if lines and spl:
+                    sem.setdefault((f.field_id, t), (lines * spl * avg, c.name, lines, spl, avg))
+    if not sem:
+        return None
+    # channels of one scan are stamped up to a second or two apart: merge stamps closer
+    # than SAME_FRAME_S into one completion event
+    ev = []
+    for e in sorted(events):
+        if ev and e - ev[-1][-1] <= SAME_FRAME_S:
+            ev[-1].append(e)
+        else:
+            ev.append([e])
+    starts = [g[0] for g in ev]
+    sem = {(fid, t): v for (fid, t), v in sem.items()}
+    merged = {}
+    for (fid, t), v in sem.items():
+        g = max(i for i, s0 in enumerate(starts) if s0 <= t)
+        merged.setdefault((fid, g), v)
+    sem = {(fid, ev[g][0]): v for (fid, g), v in merged.items()}
+    ev = [(g[0], g[-1]) for g in ev]
+    frames = []
+    for (fid, t), (n, name, lines, spl, avg) in sorted(sem.items(), key=lambda kv: kv[0][1]):
+        prev = [end for start, end in ev if start < t]
+        if not prev:
+            continue
+        gap = t - prev[-1]
+        frames.append({"field": fid, "channel": name, "pixels": f"{int(lines)}x{int(spl)}",
+                       "pixel_averages": int(avg), "gap_s": round(gap, 1),
+                       "us_per_sample_max": round(gap / n * 1e6, 3)})
+    if not frames:
+        return None
+    tau = min(fr["us_per_sample_max"] for fr in frames)
+    for (fid, t), (n, name, lines, spl, avg) in sem.items():
+        for fr in frames:
+            if fr["field"] == fid and fr["channel"] == name:
+                fr["frame_minutes_max"] = round(tau * 1e-6 * n / 60.0, 2)
+    seen, per_frame = set(), []
+    for (fid, t), (n, name, lines, spl, avg) in sorted(sem.items(), key=lambda kv: kv[0][1]):
+        if (fid, t) in seen:
+            continue
+        seen.add((fid, t))
+        per_frame.append({"field": fid, "pixels": f"{int(lines)}x{int(spl)}",
+                          "pixel_averages": int(avg),
+                          "frame_minutes_max": round(tau * 1e-6 * n / 60.0, 2)})
+    return {"us_per_sample_max": tau, "bounding_gaps": frames, "frames": per_frame,
+            "method": "completion-timestamp gaps (a frame ends no earlier than it starts "
+                      "after the previous frame ends)"}
+
+
+def bounded_sem_minutes(catalogue_min: float, bounds: dict | None) -> tuple[float, str]:
+    """The SEM zoom time the planner uses: the catalogue value, capped by the measured
+    bound on the sample's largest SEM frame (pixels x averages). The cap assumes a zoom
+    frame is no larger than the largest frame the sample was actually acquired with."""
+    if not bounds or not bounds.get("frames"):
+        return catalogue_min, "catalogue"
+    cap = max(fr["frame_minutes_max"] for fr in bounds["frames"])
+    if catalogue_min > cap:
+        return cap, "capped by timestamp bound"
+    return catalogue_min, f"catalogue (within the timestamp bound of {cap:g} min)"
 
 
 def cost_table(costs: dict[str, dict]) -> dict[str, float]:

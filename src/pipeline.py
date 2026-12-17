@@ -128,11 +128,21 @@ def run_sample(sample: CorrelativeSample, *, tps_spm: bool = True,
     t["bsd_benchmark"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    from .acquisition_costs import cost_table, measured_costs
+    from .acquisition_costs import (bounded_sem_minutes, cost_table, measured_costs,
+                                    sem_frame_bounds)
+    from .feature_planner import ACQUISITIONS
     measured = measured_costs(sample)
+    costs = cost_table(measured)
+    sem_b = sem_frame_bounds(sample)
+    zoom_min, zoom_src = bounded_sem_minutes(ACQUISITIONS["zoom_bsd"].cost_min, sem_b)
+    if zoom_src.startswith("capped"):
+        costs["zoom_bsd"] = zoom_min
     plan = plan_sample(stacks, bms, sample.sample_type, max_rois_per_field=max_rois_per_field,
-                       max_total=max_total, costs=cost_table(measured))
+                       max_total=max_total, costs=costs)
     plan["measured_costs"] = measured
+    if sem_b is not None:
+        plan["sem_frame_bounds"] = {**sem_b, "zoom_bsd_minutes": zoom_min,
+                                    "zoom_bsd_source": zoom_src}
     t["planning"] = time.perf_counter() - t0
     return SampleResult(sample, al, stacks, bms, plan,
                         {k: round(v, 3) for k, v in t.items()}, errors)
