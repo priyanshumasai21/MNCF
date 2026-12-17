@@ -408,7 +408,7 @@ const stats = [
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
   ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['206', 'unit tests; 14 output checks per real sample']
+  ['208', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
@@ -492,6 +492,7 @@ showMods('all');
 
 const lim = [
   ['Error bars beyond the AFM area (improved)', 'The misses sat beside the flagged high-relief area, not in it: the integrated height error is low-frequency, so it leaks. σ of the flagged area now spreads over its neighbourhood, and the over-wide extra factor inside it is gone. Worst held-out half: brass 0.55 → 0.71 (68 % band), 0.76 → 0.90 (95 %); polymer broad 0.50 → 0.60; interval score 10–11 % better', 'The hardest polymer half still covers 60 %: nothing in the AFM half predicts its error. One AFM frame in the flagged area'],
+  ['Height up or down without AFM (fixed)', 'With no AFM in a field the quadrant orientation fell back to a default that turned the real polymer height upside down (r −0.48 broad, −0.26 fine). It now comes from the sample\'s AFM-matched field or the FusionScope detector: +0.48 and +0.26 with the AFM removed. Found by checking an external held-out report (brass-calibrated physics transfers to polymer in sign)', 'Height there is still relative: the gain needs AFM'],
   ['Error bars on a phase the AFM never saw', 'Nb₃Sn phantoms: when the AFM area misses a small third-phase inclusion, σ there stays under 1 nm while the error reaches 25 nm (worst fold 35 % at the 95 % band). A composition-density flag fixes the calibration (0.35 → 0.94) but worsens the interval score on 4 of 6 field sets, so it is off', 'Put AFM on every phase the BSD composition map shows'],
   ['Weak polymer relief', 'The real PS/LDPE relief is only 13 nm, so BSD height reaches r = 0.35–0.52', 'Longer BSD dwell or a lower kV for the fine area'],
   ['One placement by vote (scored)', 'Polymer broad-area AFM: height references disagree by 0.66 µm; FIRE maps side 2–0 with our placement. Agreement is now scored by an a contrario test checked on 70 deliberately wrong registrations: confidence 0.4 → 0.91', 'Landmark check with the instrument team'],
