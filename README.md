@@ -16,7 +16,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (209 tests), and the
+> Status: **all three steps are implemented and tested** (210 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -59,7 +59,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 209 tests
+pytest                                       # 210 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -209,6 +209,19 @@ contrast and brass SE does not.
   broad 0.688 → 0.692, polymer fine 0.315 → 0.373; RMSE 22.4 → 20.5, 29.2 → 26.5,
   12.34 → 12.34 nm. Synthetic phantoms with accurate slopes keep no cutoff (brass r 0.989
   unchanged). A fixed cutoff was rejected: it cut synthetic brass to 0.934.
+* **Plain height stacked in when the physics slopes are poor.** The per-phase quadrant
+  model is fitted to AFM slopes, so a small or noisy AFM area, AFM a few pixels off,
+  weak topographic contrast or a strong composition leak degrade it. The same inner
+  cross-check now also scores a stack of the physics height and the plain
+  Frankot-Chellappa height (two gains + ln C + plane) and uses it only if it wins by
+  `STACK_MARGIN` = 0.01 in r. Stress sweep on inputs the model was not tuned on
+  (`tools/stress_inputs.py`: 3 families × 16 input changes × 2 seeds): 14 cases better,
+  none worse; brass low relief r 0.865 → 0.895, brass 3× composition leak 0.894 → 0.929,
+  brass weak contrast 0.900 → 0.927, polymer with AFM on 30 % of the field 0.957 → 0.989,
+  Nb3Sn AFM 2 px off 0.889 → 0.905. The real package is unchanged (r 0.760 / 0.692 /
+  0.373): there the margin is not met. Without the margin the stack cut the real fine
+  field to 0.343, and slope smoothing chosen the same way cost Nb3Sn 0.006, so neither is
+  used.
 * Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver
   (Simchony, Chellappa & Shao 1990; compared in Quéau, Durou & Aujol 2018).
 * Metrics against AFM: plane-levelled RMSE, MAE, bias, RMSE/AFM rms, Pearson r, SSIM.
