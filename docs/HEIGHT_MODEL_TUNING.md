@@ -143,7 +143,10 @@ On the broad field the error scale also changed between the two halves (9 nm vs 
   coverage 58 % instead of 65 %).
 - The relief scale c is the RMS error / RMS relief per split, geometric mean over splits,
   so a flat region or one split with a wrong gain does not set the scale.
-- Band multipliers k68 / k95 are split-conformal quantiles of |e|/σ on the same errors.
+- Band multipliers k68 / k95 are split-conformal quantiles of |e|/σ, taken per split and
+  then the largest (`K_MODE = "max"`). A test half far from the training half behaves like
+  the worst split, not the average: pooled quantiles gave 65 % / 89 % (broad) and
+  63 % / 93 % (fine), the mean over splits 66 % / 87 % and 64 % / 93 %.
 
 **Held-out result** (`python tools/sigma_heldout.py <fields>`, AFM on one spatial half,
 scored on the other, mean of 4 folds; prior = the earlier default):
@@ -151,20 +154,21 @@ scored on the other, mean of 4 folds; prior = the earlier default):
 | Field | Method | 68 % band | 95 % band | ENCE | Spearman | RMSE trusted / flagged (nm) |
 |---|---|---|---|---|---|---|
 | polymer broad | prior | 0.51 | 0.84 | 1.09 | 0.06 | 26.1 / 31.8 |
-| polymer broad | **local** | **0.65** | **0.89** | **0.59** | **0.17** | **22.3 / 33.4** |
+| polymer broad | **local** | **0.74** | **0.92** | **0.59** | **0.17** | **22.3 / 33.4** |
 | polymer fine | prior | 0.67 | 0.95 | 0.45 | 0.06 | 10.7 / 13.4 |
-| polymer fine | **local** | 0.63 | 0.93 | 0.47 | **0.32** | **6.9 / 14.7** |
-| broad, AFM shifted 0.25 µm | prior / local | 0.56 / **0.74** | 0.87 / **0.97** | 0.94 / **0.43** | 0.08 / **0.20** | |
-| fine, AFM shifted 0.25 µm | prior / local | 0.63 / 0.64 | 0.94 / 0.93 | 0.48 / **0.43** | 0.10 / **0.32** | |
+| polymer fine | **local** | **0.71** | **0.96** | 0.47 | **0.32** | **6.9 / 14.7** |
+| broad, AFM shifted 0.25 µm | prior / local | 0.56 / 0.91 | 0.87 / 0.99 | 0.94 / **0.43** | 0.08 / **0.20** | |
+| fine, AFM shifted 0.25 µm | prior / local | 0.63 / **0.72** | 0.94 / **0.96** | 0.48 / **0.43** | 0.10 / **0.32** | |
 
 "Trusted" is the third of pixels with the lowest σ. On the fine field those pixels now
 have half the error of the rest (6.9 vs 14.7 nm); before, the split barely separated them
-(10.7 vs 13.4 nm). The 68 % trusted half width is 5.2 nm, close to the realistic ±6 nm the
-report measured.
+(10.7 vs 13.4 nm). The 68 % trusted half width is 7.5 nm on the fine field (realistic, per
+the report: ±6 nm; before: ±3.6 nm, too narrow). With the AFM shifted the broad bands are
+wider than needed (91 % in the 68 % band): the worst-split rule errs on the safe side.
 
 **Still weak:** one broad-field fold (train top, score bottom) has 4× the training error
 on the test half with no change in BSD relief to predict it; there the bands cover 44 %.
-No feature seen on the training half predicts it. The fine-field coverage is 63 % rather
-than 68 %. On synthetic phantoms the new map is as good or better on coverage and ranking,
+No feature seen on the training half predicts it (training-half error 9 nm, test 37 nm,
+same BSD relief). On synthetic phantoms the new map is as good or better on coverage and ranking,
 except Nb3Sn ranking (Spearman 0.45 vs 0.6 for the prior map). The earlier map is still
 available as `self_calibrate="prior"`.
