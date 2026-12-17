@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (202 tests), and the
+> Status: **all three steps are implemented and tested** (205 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 202 tests
+pytest                                       # 205 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -562,8 +562,40 @@ unchanged. On the real package it picks degree 2 for all three fields:
    split), so the real outputs are unchanged. The keep/reject decision uses the same
    folds it reports, a small selection bias shared with the other CV-gated terms.
 
-What is left: the charged EDS maps stay misplaced; they are now flagged by their 0.006
-confidence rather than trusted.
+4. **The EDS maps themselves were misplaced** under charging and channelling (14–29 µm
+   off, flagged at confidence 0.006). The EDS maps are registered against the BSD sum
+   ("composition vs composition"), and two effects corrupt that image:
+   - *Charging* adds a random offset to every scan line, so the gradient image the
+     match uses is dominated by row edges. `registration.destripe` levels the rows by
+     the median of differences between neighbouring lines (the standard "align rows"
+     of SPM/SEM software). It runs only when `stripe_score` (row-to-row over
+     column-to-column jitter) exceeds 3. The real registration images score 0.64–1.84,
+     so it never triggers on them. The full line profile is removed: keeping its slow
+     part left banding that the registration read as a 1-D band and lost the shift
+     along it.
+   - *Channelling* puts grain contrast into every quadrant alike, which no BSD
+     combination can remove and the element maps do not have. When the BSD placement
+     is weak (confidence < 0.3) the EDS group is registered against SE as well, and the
+     more confident route is kept (`registration._eds_second_route`; agreement of the
+     two is scored with the a contrario consensus test).
+
+   EDS placement error (µm) against the injected (0.45, 0.30) µm, seeds 0 / 1 / 2,
+   confidence in brackets:
+
+   | BSD effects | Before | Now |
+   |---|---|---|
+   | None (ideal) | 0.06 / 0.07 / 0.03 | unchanged |
+   | Charging | 29.2 (0.006) / 1.36 (0.26) / 0.45 (0.32) | **0.18 (0.83) / 0.09 (0.80) / 0.17 (0.68)** |
+   | Channelling | 0.54 (0.10) / 15.5 (0.006) / 0.54 (0.10) | **0.16 (0.20) / 0.20 (0.29)** / 0.54 (0.10) |
+   | All four | 20.9 / 22.6 / 14.2 (all 0.006) | **0.16 (0.20) / 0.20 (0.29)** / 0.54 (0.10) |
+
+   With levelling switched off, the SE route alone handles charging too but less
+   precisely (0.16–0.45 µm at confidence ≤ 0.32). All 9 real-package registrations are
+   identical before and after.
+
+What is left: under channelling the SE route is weak (confidence 0.1–0.3). On one seed
+neither route clears the bar, so the metadata placement stands (0.54 µm off, the
+injected error) and is flagged at confidence 0.10.
 
 **Measured acquisition times** (`src/acquisition_costs.py`). The planner charges
 measured minutes, read from the instrument metadata, in place of hand-set guesses
