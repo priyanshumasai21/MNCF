@@ -494,3 +494,20 @@ def test_plain_height_stacked_only_when_physics_slopes_are_poor(monkeypatch):
         monkeypatch.setattr(B, "_physics_pq", lambda c, m, p=p, q=q: ((p, q), None))
         _, stack = B._choose_cutoff(ctx, cal)
         assert stack == want
+
+
+def test_bsd_smoothing_chosen_only_when_it_clearly_helps(monkeypatch):
+    """Smoothing is kept only if it beats no smoothing by SMOOTH_MARGIN inside ``cal``."""
+    import types
+
+    import src.bsd_geometry as B
+
+    m = B.SMOOTH_MARGIN
+    for scores, want in (({0.0: 0.90, 1.5: 0.90 + m / 2, 3.0: 0.80}, 0.0),
+                         ({0.0: 0.10, 1.5: 0.70, 3.0: 0.75}, 3.0),
+                         ({0.0: 0.97, 1.5: 0.93, 3.0: 0.85}, 0.0)):
+        ctx = types.SimpleNamespace(smoothed=lambda s: types.SimpleNamespace(s=s))
+        monkeypatch.setattr(B, "_cutoff_scores",
+                            lambda c, cal, extra, sc=scores: (1.0, False, sc[c.s]))
+        c, f, stack, s = B._choose_smoothing(ctx, None)
+        assert s == want and c.s == want
