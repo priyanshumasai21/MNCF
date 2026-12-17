@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (189 tests), and the
+> Status: **all three steps are implemented and tested** (191 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 189 tests
+pytest                                       # 191 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -519,10 +519,15 @@ slope / boundary-distance model), fitted on cross-fitted errors along x and y
 
 | Field | ±1σ coverage (target 0.68) | ±2σ (0.95) | ENCE | Spearman σ vs error | RMSE trusted / flagged |
 |---|---|---|---|---|---|
-| Broad, before → after | 0.51 → **0.74** | 0.84 → **0.92** | 1.09 → **0.59** | 0.06 → **0.17** | 26 / 32 → **22 / 33 nm** |
+| Broad, before → after | 0.51 → **0.76** | 0.84 → **0.93** | 1.09 → **0.61** | 0.06 → **0.17** | 26 / 32 → **22 / 33 nm** |
 | Fine, before → after | 0.67 → **0.71** | 0.95 → **0.96** | 0.45 → 0.47 | 0.06 → **0.32** | 11 / 13 → **7 / 15 nm** |
 
-Details and the remaining weak fold: [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
+Where the field has more BSD relief than any AFM-calibrated area, σ is marked
+`extrapolated` and widened (an applicability-domain check, after weighted conformal
+prediction and ensemble spread were tried and did not help). On the hardest fold (AFM on
+the top half, scored on the bottom) it flags 53 % of the bottom, where the error is 41 nm
+against 31 nm inside; the flag never fires on folds without a relief shift. That area
+still needs AFM, and the report now says so. Details: [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
 
 **Live literature.** With the Valency Direct API (below), the reports cite
 PubMed/arXiv papers found by `semantic_search_papers`. Example: Neggers et al.,
