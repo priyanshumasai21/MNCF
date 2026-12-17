@@ -345,6 +345,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
   <h2>Claude explains the plan and may only cite what Valency found</h2>
   <p class="lead">Every number in a report comes from the pipeline as JSON. Claude writes the interpretation; the literature for each region is retrieved live through the Valency MCP Direct API, and only those papers may be cited.</p>
   <p>Example: for BSD-vs-AFM regions, Valency returns Neggers et al., <em>Principal image decomposition for multi-detector backscatter electron topography reconstruction</em> (Ultramicroscopy 2021). Without credentials or network, the same report is written deterministically.</p>
+  <p><strong>What Valency MCP Bond changed for us:</strong> references used to come from a hand-curated list marked <em>verify before citing</em>. Now each region gets papers retrieved for its own material system and evidence, Claude may cite only those, and every citation is checked against Bond's list, so a report cannot contain an invented reference. Bond also gave independent published support for our core idea, rebuilding height from multi-segment BSE detectors (Neggers et al. 2021). Each report records whether Bond or the offline fallback supplied its references.</p>
  </div>
  <div class="grid g2" style="gap:14px">
   <div class="card"><div class="kicker">Facts</div><h3>Computed, never generated</h3><p style="margin:0">Registration, BSD metrics, ranked ROIs and caveats.</p></div>
