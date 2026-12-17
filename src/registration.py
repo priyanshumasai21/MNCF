@@ -1375,6 +1375,39 @@ def _second_route(al: SampleAlignment, parent: Field, p_ch: Channel, p_raster: R
     return res
 
 
+# Coarse phase correlation accepts |shift| <= 0.35 of the grid on each axis, so a failed
+# registration lands anywhere in a window 0.7 x 0.7 of the moving frame.
+SEARCH_FRACTION = 0.7
+
+
+def consensus_confidence(points_um, region: ScanRegion, floor_um: float,
+                         n_tests: int = 1) -> float:
+    """Confidence that independent placements agree because they are right.
+
+    A contrario test (Desolneux, Moisan & Morel, IJCV 2000; *From Gestalt Theory to
+    Image Analysis*, 2008): under the null hypothesis that each route failed, its
+    correction is uniform over the search window, so k routes fall within the observed
+    radius r of the first with probability p**(k-1), p = pi r**2 / window area. The
+    number of false alarms is n_tests * p**(k-1), and the confidence 1 - NFA. ``r`` is
+    the largest pairwise distance, at least ``floor_um`` (registration precision).
+
+    Failed routes are not uniform: on the real packages 48 of 70 deliberately wrong
+    registrations (the AFM, FIRE and BSD-height maps flipped or rotated) fell back to
+    the saved stage position. Agreement within ``r`` of zero correction is therefore no
+    evidence and scores 0. Away from zero, 0 of 86 pairs of failed routes agreed within
+    1 µm, where this model predicts 0.3-1.3 % (``tools/consensus_null.py``).
+    """
+    P = np.asarray(points_um, float).reshape(-1, 2)
+    if len(P) < 2:
+        return 0.0
+    r = max(floor_um, float(np.max(np.linalg.norm(P[:, None] - P[None], axis=-1))))
+    if float(np.linalg.norm(P.mean(0))) <= r + floor_um:
+        return 0.0  # where every failed route lands: the saved position
+    area = (SEARCH_FRACTION * region.width_um) * (SEARCH_FRACTION * region.height_um)
+    p = min(1.0, math.pi * r * r / max(area, 1e-12))
+    return float(max(0.0, 1.0 - n_tests * p ** (len(P) - 1)))
+
+
 def _cross_check(res: RegistrationResult, f: Field, moving: Raster, A_F: Warp, model: str,
                  ref_name: str = "BSD_height", tol_um: float = 0.5) -> None:
     """Register the AFM a second time, to an independent height reference.
@@ -1403,18 +1436,29 @@ def _cross_check(res: RegistrationResult, f: Field, moving: Raster, A_F: Warp, m
     before = res.confidence
     tol = max(tol_um, 2 * max(ref.pixel_um))
     tie = None
+    floor = 2 * max(max(ref.pixel_um), max(moving.pixel_um))
+    consensus = None
     if agrees:
-        res.confidence = 1.0 - (1.0 - before) * (1.0 - r2.confidence)
+        # two routes that each look weak still agree only rarely by chance
+        consensus = consensus_confidence([e1, e2], moving.region, floor)
+        res.confidence = max(1.0 - (1.0 - before) * (1.0 - r2.confidence), consensus)
     else:
         res.confidence = min(before, 0.25)
         tie = _tie_break(res, f, A_F, model, e1, e2, (cx, cy), tol, exclude=ref_name)
         if tie and tie["votes_main"] >= 1 and tie["votes_reference"] == 0:
-            res.confidence = max(res.confidence, 0.4)  # resolved by majority, still below agreement
+            # same-scan maps share one scan, so together they are one independent route
+            side = np.mean([v["correction_um"] for v in tie["votes"]
+                            if v["sides_with"] == "main"], axis=0)
+            # three routes were compared (main, reference, same-scan maps): three pairs
+            consensus = consensus_confidence([e1, side], moving.region, floor, n_tests=3)
+            # discounted by the chance that the dissenting reference is the right one
+            res.confidence = max(res.confidence, consensus * (1.0 - r2.confidence))
     res.metrics["cross_check"] = {
         "reference": ref_name, "method": r2.method,
         "correction_um": [round(float(v), 4) for v in e2],
         "difference_um": round(diff, 4), "agrees": bool(agrees),
         "confidence_before": round(before, 4), "reference_confidence": round(r2.confidence, 4),
+        **({"consensus_confidence": round(consensus, 4)} if consensus is not None else {}),
         **({"tie_break": tie} if tie else {})}
 
 
