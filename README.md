@@ -484,6 +484,11 @@ phase assignment to EDS.
   match its final error. Not adopted.
 * The composition-leak correction needs AFM overlap to calibrate. Without AFM, BSD height
   stays relative and uncorrected.
+* **Channelling and charging blunt the leak correction.** Both are common to all four
+  quadrants, so the slopes are unaffected, but they swamp brass's small composition contrast
+  in the BSD composition map, and the ln C term stops helping (stress sweep, brass: r 0.99
+  clean, 0.92 with either). Removing line offsets, and building the term from EDS instead,
+  were tested and rejected (docs/HEIGHT_MODEL_TUNING.md).
 * The curated references must be checked before citing.
 
 ## Results on the real Quantum Design data
@@ -746,6 +751,30 @@ PubMed/arXiv papers found by `semantic_search_papers`. Example: Neggers et al.,
 Ultramicroscopy (2021), for BSD-vs-AFM. `tools/valency_check.py` also calls
 `list_sources` (9 sources) to prove that authenticated tool calls work. Reports and figures are in `reports/real/`
 (git-ignored, regenerate with the command above).
+
+**How Valency MCP Bond helped (Best Use of Valency MCP).** Bond is the literature step
+of the co-pilot, called from our own Python code through its Direct API
+(`https://mcp.valency.io/`, bearer token; `src/agent_copilot.py`, `ValencyMCPProvider`).
+
+* **Where it sits.** After the pipeline has ranked the regions of interest, each ROI
+  gets one query built from its material system and measured evidence (for example
+  BSD Z contrast in Cu-Zn brass, or BSD height against AFM). Bond's
+  `semantic_search_papers` returns papers with PubMed/arXiv links, and those papers are
+  the only ones Claude may cite for that ROI.
+* **No invented references.** Claude writes the interpretation from the pipeline's JSON
+  and the numbered Bond results only, and every citation is checked against that list.
+  Before Bond, references came from a hand-curated list labelled *verify before citing*.
+  With Bond they are retrieved and linkable per region.
+* **The right physics for the right sample.** Retrieval is per material system, so a
+  brass report never cites polymer charging papers, and the reverse.
+* **Independent precedent for our method.** For the BSD-vs-AFM regions Bond returned
+  Neggers et al., *Principal image decomposition for multi-detector backscatter electron
+  topography reconstruction*, Ultramicroscopy (2021): published support for rebuilding
+  surface height from multi-segment BSE detectors, which is the core of our height step.
+* **Traceable.** Each report's metrics JSON records whether Bond or the offline fallback
+  supplied the references. `tools/valency_check.py` proves the connection before a run
+  (`list_sources`: 9 sources, plus one search). If Bond is unreachable, the report still
+  builds offline and says so.
 
 ## Closed loop: plan → acquire → re-plan (`src/closed_loop.py`)
 
