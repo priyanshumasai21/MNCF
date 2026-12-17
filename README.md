@@ -327,7 +327,7 @@ The same run on the low-contrast polymer set is in
 (1.401, 0.910) µm against a true (1.4, 0.9), EDS at (0.404, −0.304) against (0.4, −0.3); BSD height
 agrees with AFM at r 0.93 (0.99 on brass) because the relief is small.
 On [the noisy set](docs/examples/workbench_noisy/) (five times the detector noise) AFM is found within
-0.02 µm and EDS within 0.022 µm. EDS confidence reads 1.00 whatever the noise (even noise does not lower the
+0.02 µm and EDS within 0.022 µm. EDS confidence stays near 1 (0.98) whatever the noise (even noise barely lowers the
 peak-to-sidelobe ratio), so check EDS by eye on noisy data.
 On [the Zn-map large-shift set](docs/examples/workbench_zn_map_large_shift/) a 6 µm AFM offset is found
 within 0.006 µm, and the Zn map (bright on the heavy phase) registers without a "contrast inverted" note.
@@ -370,15 +370,29 @@ quadrants.
 *Stress test.* There are 20 new kinds of input, each run on separate seeds: one group to choose the fixes, one
 only to report. Mean score on the held-out seeds:
 
-| | Before | After |
-|---|---|---|
-| All 20 conditions | 0.870 | **0.973** |
-| Wrong offsets (more than 1 px off), out of 120 | 13 | **3** (all flagged) |
-| Confidently wrong offsets | 0 | **0** |
+| | Before | Round 1 | Round 2 |
+|---|---|---|---|
+| All 20 conditions | 0.870 | 0.973 | **0.987** |
+| Wrong offsets (more than 1 px off), out of 120 | 13 | 3 (all flagged) | **0** |
+| Confidently wrong offsets | 0 | 0 | **0** |
 
 The inputs included 3 detectors, swapped quadrant labels, AFM line artefacts, spikes and missing pixels, hot
-pixels, AFM rotation and scale, and BSD shading. The published sets, tuning phantoms and surprise phantoms
-score the same as before (0.983, 0.985, 0.948).
+pixels, AFM rotation and scale, and BSD shading. The published sets and tuning phantoms score the same as
+before (0.983, 0.985); the surprise phantoms, never used for tuning, rose from 0.948 to 0.967.
+
+*Round 2: the three weak spots, with methods from the literature* (20 new held-out seeds each):
+
+| Weak spot | Before | After | Method |
+|---|---|---|---|
+| EDS offset at 5 % of the counts | 0.51 px, 2 wrong | **0.23 px, 0 wrong** | masked normalised cross-correlation (Padfield 2012) |
+| EDS offset, mostly Zn | 1.15 px, 1 wrong | **0.09 px, 0 wrong** | same |
+| EDS offset, few Zn grains | 4 wrong | **0 wrong** with contrast (2 sets with no Zn at all are flagged "no reliable match") | same |
+| AFM against one BSD image (no SE, no quadrants) | 5.6 px, 7 wrong | **0.073 px, 0 wrong** | matched filter on the phase image and its boundary map |
+| Height up vs down, detectors at unknown positions | undecidable | **fixed** by an AFM, or by saying which side detector A is on | detector positions recovered from the data |
+
+A CNN was also trained for the AFM case (CoMIR-style learned representations, Pielawski et al., NeurIPS 2020;
+`tools/cnn/`). It works (0.127 px, 0 wrong on the same held-out seeds) but is less precise and slower than the
+physics-based matched filter, so the workbench keeps the matched filter.
 
 What changed in the workbench:
 
