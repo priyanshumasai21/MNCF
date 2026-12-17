@@ -178,7 +178,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
 
 <section class="band" aria-label="Key results"><div class="wrap">
  <div class="stats" id="stats"></div>
- <p class="note" style="margin-top:14px">Registration and BSD accuracy are measured on synthetic phantoms with known ground truth; the 12 µm offset and r 0.69 are on the real Quantum Design data.</p>
+ <p class="note" style="margin-top:14px">Registration and BSD accuracy are measured on synthetic phantoms with known ground truth; the 12 µm offset and r 0.70 are on the real Quantum Design data.</p>
 </div></section>
 
 <section class="band alt" id="problem"><div class="wrap grid g2" style="align-items:center">
@@ -224,7 +224,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
    <tbody id="regtable"></tbody>
   </table>
  </div>
- <p class="note" style="margin-top:12px">BSD height vs AFM after the fix: brass r 0.69 (RMSE 25 nm on 34 nm relief); polymer r 0.51 (broad area) and 0.26 (fine area, only 13 nm relief). The challenge data is an internal review package, so its images are not reproduced here.</p>
+ <p class="note" style="margin-top:12px">BSD height vs AFM after the fix: brass r 0.70 (RMSE 24.5 nm on 34 nm relief); polymer r 0.52 (broad area) and 0.35 (fine area, only 13 nm relief). A per-quadrant flat-field correction, chosen by cross-validation, removes detector vignetting. The challenge data is an internal review package, so its images are not reproduced here.</p>
  <div class="card" style="margin-top:24px">
   <h3>Height model tuned on held-out halves</h3>
   <p class="note">Ridge, boosted trees, a small CNN and an ensemble learned the physics model's residual; each was scored on the half of the AFM area it never saw (4 folds), clean and under noise, AFM shift and binning. Only ridge held up: trees overfit and the CNN changed between training runs. Ridge on top of the default height model, held-out Pearson r / RMSE with AFM:</p>
@@ -404,11 +404,11 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>'
 
 const stats = [
   ['<em>12</em> µm', 'AFM misplacement found in the real brass data'],
-  ['0.18→<em>0.69</em>', 'BSD-vs-AFM correlation on real brass after the fix'],
+  ['0.18→<em>0.70</em>', 'BSD-vs-AFM correlation on real brass after the fix'],
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
   ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['194', 'unit tests; 14 output checks per real sample']
+  ['197', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
@@ -492,10 +492,11 @@ showMods('all');
 
 const lim = [
   ['Error bars beyond the AFM area', 'Where a field has more BSD relief than the AFM-calibrated area, σ is flagged and widened but still covers only half the points on the hardest fold', 'One AFM frame in the flagged area'],
-  ['Weak polymer relief', 'The real PS/LDPE relief is only 13 nm, so BSD height reaches r = 0.26–0.51', 'Longer BSD dwell or a lower kV for the fine area'],
+  ['Weak polymer relief', 'The real PS/LDPE relief is only 13 nm, so BSD height reaches r = 0.35–0.52', 'Longer BSD dwell or a lower kV for the fine area'],
   ['One placement by vote (scored)', 'Polymer broad-area AFM: height references disagree by 0.66 µm; FIRE maps side 2–0 with our placement. Agreement is now scored by an a contrario test checked on 70 deliberately wrong registrations: confidence 0.4 → 0.91', 'Landmark check with the instrument team'],
   ['SEM times unrecorded', 'The package times AFM and EDS but not SEM zooms, so those stay estimates', 'Log dwell times at acquisition'],
   ['SEM twin not live', 'The whole loop now runs on the live SPM twin; the EDMORE SEM adapter is tested on a fake API only', 'Run it against the EDMORE app'],
+  ['Real detector effects (fixed)', 'Phantoms with quadrant gain, vignetting, channelling and charging dropped BSD height to r 0.32–0.38, and charging gave a confidently wrong AFM placement on one phantom (28 µm off at confidence 0.82). A cross-validated flat-field correction and placement trust inherited from the reference maps bring them back to r 0.89–0.97', 'A fixed sample bowl and vignetting look the same over a small field'],
   ['Polymer planning (fixed)', 'The planner now beats point EDS on all 8 polymer phantoms (0.725 vs 0.796; was 0.918 vs 0.808). Two fixes: zoom BSD frames no longer carry the brass composition leak, and an EDS map below its detection limit (Currie 1968) no longer counts as evidence against EDS', 'Check the detection limit on real polymer spectra']
 ];
 $('limtable').innerHTML = lim.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' class="k"'}>${esc(c)}</td>`).join('')}</tr>`).join('');
