@@ -358,6 +358,28 @@ magnitude to SE as well as the AFM height and keeping the sharper peak. The phas
 recall and F1. The example folders above were regenerated with the tuned workbench.
 Reproduce with `tools/workbench_tune.html`.
 
+**Stress-tested and checked on published data** ([docs/WORKBENCH_STRESS.md](docs/WORKBENCH_STRESS.md)).
+
+*Published data.* On the published three-detector SEM images of [sem2surface](https://github.com/vyastreb/sem2surface)
+(Neggers et al. 2021; BSD-3 licence), the workbench now gives a height map. Before, it needed four labelled
+quadrants.
+- Its map matches the authors' own reconstruction at r 0.99 (Vickers indent) and r 0.96 (rough surface P33).
+- It fits the known Vickers pyramid at r 0.989, against 0.982 for the authors' map.
+- The Vickers images ship as the sample set `sem2surface_vickers`.
+
+*Stress test.* There are 20 new kinds of input, each run on separate seeds: one group to choose the fixes, one
+only to report. Mean score on the held-out seeds:
+
+| | Before | After |
+|---|---|---|
+| All 20 conditions | 0.870 | **0.973** |
+| Wrong offsets (more than 1 px off), out of 120 | 13 | **3** (all flagged) |
+| Confidently wrong offsets | 0 | **0** |
+
+The inputs included 3 detectors, swapped quadrant labels, AFM line artefacts, spikes and missing pixels, hot
+pixels, AFM rotation and scale, and BSD shading. The published sets, tuning phantoms and surprise phantoms
+score the same as before (0.983, 0.985, 0.948).
+
 What changed in the workbench:
 
 * A 1 px pre-blur plus |R|^0.5 partial whitening, tuned over seeds, and upsampled-DFT
