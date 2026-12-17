@@ -353,17 +353,6 @@ class _Scorer:
         return scored, model_u, h, z, zp, te, tp
 
 
-def _options(scored: list[dict], stack: AlignedStack):
-    """(net utility, roi index, action id, box) for every ROI's recommended action."""
-    out = []
-    for i, s in enumerate(scored):
-        st = s["recommended_next_step"]
-        if st["action_id"] == "survey_sufficient":
-            continue
-        out.append((st.get("net_utility", 0.0), i, st["action_id"], st["box_um"]))
-    return sorted(out, key=lambda o: -o[0])
-
-
 def run_loop(stack: AlignedStack, rois: list[dict], inst: PhantomInstrument, *, policy: str,
              budget_min: float = 120.0, sample_has: set[str] | None = None,
              sample_type: str = "unknown", seed: int = 0, max_steps: int = 40,
@@ -404,12 +393,21 @@ def _run_loop(stack, rois, inst, policy, budget_min, sample_has, sample_type, se
     cum, reason, queue, done = 0.0, "budget used", list(range(len(rois))), set()
     for k in range(1, max_steps + 1):
         if policy == "planner":
-            # never repeat an action on the same ROI: its data are already in the stack
-            opts = [o for o in _options(scored, st) if o[0] > 0 and (o[1], o[2]) not in done]
-            if not opts:
+            # cost-benefit greedy (Krause & Guestrin 2005; Leskovec et al. 2007): among the
+            # actions worth their time (net utility > 0) take the best gain per minute, and
+            # stop when none is. Ranking by net utility instead books the largest, slowest
+            # action first, which fails once the gains are rescaled (learned values).
+            # Never repeat an action on the same ROI: its data are already in the stack.
+            cand = [(v["value_per_min"], j, v["action_id"]) for j, s_ in enumerate(scored)
+                    if s_["recommended_next_step"]["action_id"] != "survey_sufficient"
+                    for v in s_.get("action_values", [])
+                    if v["net_utility"] > 0 and (j, v["action_id"]) not in done]
+            if not cand:
                 reason = "no action with positive net utility"
                 break
-            _, i, aid, box = opts[0]
+            _, i, aid = max(cand)
+            box = _action_box(ACQUISITIONS[aid], tuple(scored[i]["peak_um"]),
+                              scored[i]["box_um"], st)
         elif policy == "planner_budget":
             # booked session: the time is already paid for, so keep taking the action with
             # the best expected gain per minute that still fits, until gains run out
