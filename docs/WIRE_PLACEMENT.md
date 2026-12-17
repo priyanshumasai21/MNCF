@@ -65,10 +65,36 @@ sub-element lattice. At the 20 candidate poses they score 0.64–0.79 with the t
 ranked first, so they cannot confirm or refute the placement. The SE fingerprint is the
 evidence.
 
+## In the pipeline
+
+- `python tools/place_wire_field.py <dir> --save` records a verified pose in
+  `src/known_placements.json`, keyed by the SHA-256 of both SE files.
+- The package loader (`src/fusionscope_package.py`) nests the 60 µm field under the
+  overview only when a pose exists for exactly these files. The evidence reads "image
+  placement (SE filament fingerprint, z 8.9, 4/4 quarters agree); saved coordinates are
+  from another session". With no matching pose the overview stays a separate experiment,
+  as before. Loading stays fast (0.24 s): the 4-minute search is not repeated.
+- Registration (`align_sample`) starts from the pose and refines only the shift, on the
+  footprint the pose gives. There is no wide search, which could jump to a look-alike
+  lattice site, and no translation-only second route. The refinement moved 0.48 µm. The
+  confidence comes from the placement checks: min(1, z/10) × quarters/4 = 0.89.
+- The placed field keeps its own frame (`SampleAlignment.frame_links`), so everything inside
+  it registers exactly as before: nested 20 µm AFM 0.99, 60 µm AFM 0.93, EDS 0.63. An
+  earlier attempt moved the whole Wire10 subtree into the overview's rotated frame, and
+  those registrations fell to 0–0.1.
+- `build_stack` pulls layers across the link. The 60 µm stack carries the overview's SE /
+  EDS (SE@overview_700um correlates with the 60 µm SE at 0.41 after band-pass, coverage
+  100 %). The overview stack carries the 60 µm layers at their placed footprint (centre px
+  457.1, 346.6; correlation with the overview SE 0.69).
+- `evaluate.py --samples nb3sn` on the real package passes 14/14 checks. The report's
+  hierarchy and registration table show the placement: rotation 19.5°, confidence 0.89.
+
 ## Tests
 
-`tests/test_overview_placement.py` builds a synthetic wire: a hexagonal lattice of
-sub-elements made of filament dots.
+`tests/test_overview_placement.py` checks that `pull_matrix` inverts the pose point by
+point (with and without mirror), and that the loader nests the field only for a cached pose
+whose hashes match (and keeps its own frame after `align_sample`). It also builds a
+synthetic wire: a hexagonal lattice of sub-elements made of filament dots.
 
 - When each sub-element has its own filament arrangement, the field is placed within 1.5 px
   and 1°, and all quarters agree (z 19.6).
@@ -81,5 +107,5 @@ sub-elements made of filament dots.
   gaps. On a field that shows only the lattice, it reports ambiguous.
 - It is a rigid pose (shift, rotation, mirror, scale). Distortion between the two sessions
   is not modelled; the quarter errors (under 1 µm) suggest it is small here.
-- The loader still keeps the 700 µm overview as a separate experiment, as the metadata
-  asks; the pose is reported by this tool and is not yet fed into the field hierarchy.
+- The pose is fixed once per pair of files. A changed file (different SHA-256) drops
+  the link until the tool is re-run with `--save`.
