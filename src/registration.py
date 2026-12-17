@@ -920,8 +920,55 @@ def _same_scan(a: Channel, b: Channel) -> bool:
             and np.allclose(a.region.bounds, b.region.bounds, atol=1e-6))
 
 
+#: scan-line jitter must exceed column-to-column variation by this factor to be removed
+STRIPE_RATIO = 3.0
+
+
+def _line_steps(a: np.ndarray, axis: int) -> np.ndarray:
+    """Median step between neighbouring lines along ``axis`` (0: rows)."""
+    d = np.diff(a, axis=axis)
+    return np.nanmedian(d, axis=1 - axis)
+
+
+def stripe_score(a: np.ndarray) -> float:
+    """Scan-line jitter: robust spread of row-to-row median steps over the same for
+    columns. An image without line artefacts scores about 1 (the content is the same
+    in both directions on average); a charging or drift-striped frame scores far above.
+    """
+    a = np.asarray(a, float)
+    if a.ndim != 2 or min(a.shape) < 16 or not np.isfinite(a).any():
+        return 1.0
+    r, c = _line_steps(a, 0), _line_steps(a, 1)
+    mad = lambda v: float(np.nanmedian(np.abs(v - np.nanmedian(v)))) + 1e-12
+    return mad(r) / mad(c)
+
+
+def destripe(a: np.ndarray) -> np.ndarray:
+    """Remove scan-line offsets ("align rows" by median of differences, the standard SPM
+    and SEM line levelling), only when :func:`stripe_score` exceeds
+    :data:`STRIPE_RATIO`.
+
+    The cumulative median step between rows is the line-offset profile and is
+    subtracted in full. Keeping its slow part was tried: charging offsets drift like a
+    random walk, so the slow part leaves horizontal banding that the registration then
+    reads as a 1-D band pattern and loses the shift along it.
+    """
+    a = np.asarray(a, float)
+    if stripe_score(a) < STRIPE_RATIO:
+        return a
+    steps = np.nan_to_num(_line_steps(a, 0))
+    prof = np.concatenate([[0.0], np.cumsum(steps)])
+    return a - prof[:, None]
+
+
 def _group_raster(chs: Sequence[Channel], group: str) -> Raster:
-    """A representative image for a channel group (used to register the group)."""
+    """A representative image for a channel group (used to register the group), with
+    scan-line stripes removed when the frame has them (:func:`destripe`)."""
+    r = _group_raster_raw(chs, group)
+    return Raster(destripe(r.data), r.region, r.name)
+
+
+def _group_raster_raw(chs: Sequence[Channel], group: str) -> Raster:
     lead = _group_leader(chs, group)
     same = [c for c in chs if _same_scan(c, lead)]
     if group == "BSD":
@@ -1160,6 +1207,9 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
                 res = register(fixed, _group_raster(members, gname), fixed_warp=A_F,
                                init=Warp(A_F.M.copy()), model=model,
                                tps=(tps_spm and gname == "SPM"))
+                if fixed is not ref_raster and res.confidence < WEAK_EDS_CONFIDENCE:
+                    res = _eds_second_route(res, ref_raster, ref_ch.name,
+                                            _group_raster(members, gname), A_F, model)
                 if gname == "SPM":
                     _cross_check(res, f, _group_raster(members, gname), A_F, model)
                 al.channel_results[(fid, lead.name)] = res
@@ -1182,6 +1232,34 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
 
 #: below this confidence an SPM placement is re-tested by consensus template location
 WEAK_SPM_CONFIDENCE = 0.3
+#: below this confidence an EDS placement against BSD is re-tried against the field
+#: reference (SE): grain channelling contrast puts edges into every BSD quadrant that the
+#: element maps do not have
+WEAK_EDS_CONFIDENCE = 0.3
+
+
+def _eds_second_route(res: RegistrationResult, ref: Raster, ref_name: str, moving: Raster,
+                      A_F: Warp, model: str) -> RegistrationResult:
+    """Register the EDS group against the field reference too and keep the more
+    confident placement; if the two agree, their agreement is scored a contrario."""
+    alt = register(ref, moving, fixed_warp=A_F, init=Warp(A_F.M.copy()), model=model)
+    e1 = np.array(res.summary()["correction_um"])
+    e2 = np.array(alt.summary()["correction_um"])
+    floor = 2 * max(max(ref.pixel_um), max(moving.pixel_um))
+    agree = float(np.hypot(*(e1 - e2))) <= floor
+    cons = consensus_confidence([e1, e2], moving.region, floor) if agree else 0.0
+    best = alt if alt.confidence > res.confidence else res
+    best.metrics["eds_routes"] = {
+        "bsd": {"correction_um": [round(float(v), 4) for v in e1],
+                "confidence": round(res.confidence, 4)},
+        ref_name: {"correction_um": [round(float(v), 4) for v in e2],
+                   "confidence": round(alt.confidence, 4)},
+        "kept": ref_name if best is alt else "bsd", "agree": agree}
+    if agree:
+        best.confidence = max(best.confidence, cons)
+    if best is alt:
+        best.method = f"{ref_name}_route+{best.method}"
+    return best
 
 
 def _field_references(al: SampleAlignment, f: Field, exclude: Iterable[str] = ()
