@@ -129,7 +129,12 @@ sidecar layouts (`frame_info`, `source_frame_info`, `region_origin_*_um`), uses 
 package's stated convention (`xStart/yStart` = first column/row), maps BSD NE/NW/SW/SE
 to Q1–Q4, converts EDS energy axes from eV to keV, bins the 4000 px wire SE frame 4×,
 and nests the 20 µm wire AFM in the 60 µm field. The 700 µm wire overview is kept
-as a separate experiment, as its metadata asks. The package's derived products
+as a separate experiment, as its metadata asks; `tools/place_wire_field.py` then places the
+60 µm field in it from the images (SE filament fingerprint, not the saved coordinates):
+centre x 242.2, y 319.9 µm from the overview's corner, rotation 19.5°, z 8.9 against other
+sites, all 4 quarters searched separately agree within 0.9 µm. Where the structure is a
+perfect lattice it reports "ambiguous" instead ([docs/WIRE_PLACEMENT.md](docs/WIRE_PLACEMENT.md)).
+The package's derived products
 (`*_feature_aligned_to_sem`, `*_on_sem_grid`, masks) are not used as inputs.
 
 ```bash
@@ -507,12 +512,12 @@ model): [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
 
 **Height uncertainty (σ), held-out halves.** σ is now max(c · regional relief, edge /
 slope / boundary-distance model), fitted on cross-fitted errors along x and y
-(`LocalErrorModel`). On the real polymer fields (`tools/sigma_heldout.py`):
+(`LocalErrorModel`); band widths come from the worst cross-fit split. On the real polymer fields (`tools/sigma_heldout.py`):
 
 | Field | ±1σ coverage (target 0.68) | ±2σ (0.95) | ENCE | Spearman σ vs error | RMSE trusted / flagged |
 |---|---|---|---|---|---|
-| Broad, before → after | 0.51 → **0.65** | 0.84 → **0.89** | 1.09 → **0.59** | 0.06 → **0.17** | 26 / 32 → **22 / 33 nm** |
-| Fine, before → after | 0.67 → 0.63 | 0.95 → 0.93 | 0.45 → 0.47 | 0.06 → **0.32** | 11 / 13 → **7 / 15 nm** |
+| Broad, before → after | 0.51 → **0.74** | 0.84 → **0.92** | 1.09 → **0.59** | 0.06 → **0.17** | 26 / 32 → **22 / 33 nm** |
+| Fine, before → after | 0.67 → **0.71** | 0.95 → **0.96** | 0.45 → 0.47 | 0.06 → **0.32** | 11 / 13 → **7 / 15 nm** |
 
 Details and the remaining weak fold: [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
 
