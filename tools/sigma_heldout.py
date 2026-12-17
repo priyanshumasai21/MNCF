@@ -9,7 +9,9 @@ then scored against the BSD − AFM error on the other half:
 * coverage of the ±k68·σ and ±k95·σ bands (target 0.68 / 0.95);
 * ENCE (binned |RMSE − RMS σ| / RMS σ, lower is better);
 * Spearman ρ(σ, |e|): does σ rank the errors;
-* trusted vs flagged: RMSE in the third of pixels with the lowest σ against the rest.
+* trusted vs flagged: RMSE in the third of pixels with the lowest σ against the rest;
+* extrapolated: share of test pixels outside the calibrated relief range, and the RMSE
+  there against the rest (the applicability-domain flag of :class:`LocalErrorModel`).
 
 Both calibrations are scored: ``local`` (default, :class:`LocalErrorModel`) and
 ``prior`` (the synthetic prior map with the field scale refitted, the old default).
@@ -48,6 +50,11 @@ def score(unc, z, test) -> dict:
     out["rmse_trusted_nm"] = round(float(np.sqrt(np.mean(ee[t] ** 2))), 2)
     out["rmse_flagged_nm"] = round(float(np.sqrt(np.mean(ee[~t] ** 2))), 2)
     out["half68_trusted_nm"] = round(float(np.median(unc.k68 * s[t])), 2)
+    if unc.extrapolated is not None:
+        x = unc.extrapolated[m]
+        out["extrapolated"] = round(float(x.mean()), 3)
+        out["rmse_extrap_nm"] = round(float(np.sqrt(np.mean(ee[x] ** 2))), 2) if x.any() else None
+        out["rmse_inside_nm"] = round(float(np.sqrt(np.mean(ee[~x] ** 2))), 2) if (~x).any() else None
     return out
 
 
@@ -78,7 +85,8 @@ def main(argv=None) -> int:
                 per[how].append({"fold": fname, **r})
                 print(f"{name} {fname} {how:5s} {r}", flush=True)
         results[name] = {how: {"folds": rs, "mean": {
-            k: round(float(np.mean([r[k] for r in rs])), 3) for k in rs[0] if k != "fold"}}
+            k: round(float(np.mean([r[k] for r in rs if r.get(k) is not None])), 3)
+            for k in rs[0] if k != "fold" and any(r.get(k) is not None for r in rs)}}
             for how, rs in per.items()}
         for how in per:
             print(f"== {name} {how}: {results[name][how]['mean']}", flush=True)
