@@ -83,13 +83,16 @@ class Family:
     tracer: str                  # element whose fraction is scored
     tracer_of: tuple[str, ...]   # ... as a fraction of these elements
     calibrate: bool = True       # calibrate instrument EDS counts to the survey maps
+    #: composition leak of the family's survey BSD (src.synthetic): zoomed BSD frames must
+    #: carry the same detector physics as the survey they are merged into
+    z_leak_um: float = 2.5
 
 
 FAMILIES: dict[str, Family] = {
     "brass": Family("brass", "brass_CuZn", "SEM+EDS", brass_phantom, "Zn", ("Cu", "Zn"),
                     calibrate=False),
     "ps_ldpe": Family("ps_ldpe", "PS_LDPE_polymer", "field_30um", ps_ldpe_phantom, "O",
-                      ("C", "O")),
+                      ("C", "O"), z_leak_um=0.0),
     "nb3sn": Family("nb3sn", "Nb3Sn_wire", "correlated_60um", nb3sn_phantom, "Sn",
                     ("Cu", "Nb", "Sn", "Ta")),
 }
@@ -610,7 +613,8 @@ class LoopSetup:
     eds_cal: dict[str, tuple[float, float]] | None
 
     def instrument(self) -> PhantomInstrument:
-        return PhantomInstrument(self.family.phantom(self.seed), self.seed, eds_cal=self.eds_cal)
+        return PhantomInstrument(self.family.phantom(self.seed), self.seed, eds_cal=self.eds_cal,
+                                 z_leak_um=self.family.z_leak_um)
 
 
 def setup_family(data: Path, family: str, seed: int | None, n_rois: int = 8) -> LoopSetup:

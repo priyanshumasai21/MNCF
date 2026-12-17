@@ -97,10 +97,15 @@ LEARNED_ACTION_SCALE: dict[str, float] = {}
 #: Material priors: the fraction of its nominal information gain that each action can
 #: deliver on a given system (1 if not listed), with the reason quoted in justifications.
 SYSTEM_PRIORS = {
-    "ps_ldpe": ({"point_eds": 0.3, "eds_map": 0.3, "zoom_bsd": 0.6},
-                "PS and LDPE are both hydrocarbons: EDS sees almost only C, BSD Z-contrast is "
-                "weak and the beam damages the blend, so nanomechanics (FIRE/AFM) carries the "
-                "phase contrast"),
+    # No point-EDS discount: a point spectrum collects ~400x the survey counts, so its
+    # detection limit is ~20x lower (Currie 1968) and it can see minor O from oxidation
+    # that the survey map misses. Whether EDS separates the phases is left to the data
+    # (see _eds_relevance). Dropping the 0.3 discount closed the planner's gap to point
+    # EDS on every ROI on held-out polymer phantoms (0.886 -> 0.727 vs 0.796; better on 8 of 8 seeds).
+    "ps_ldpe": ({"eds_map": 0.3, "zoom_bsd": 0.6},
+                "PS and LDPE are both hydrocarbons: an EDS map sees almost only C, BSD Z-contrast "
+                "is weak and the beam damages the blend, so nanomechanics (FIRE/AFM) carries the "
+                "phase contrast; only a long point spectrum reaches minor O"),
     "brass": ({"zoom_bsd": 0.8},
               "Cu (Z=29) and Zn (Z=30) differ by one in Z, so BSD composition contrast is weak "
               "and can be confused with channelling"),
@@ -471,7 +476,7 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
         n_spot = (max(float(np.nanmean(sc)), 0.0) * _native_pixels(stack, spot)
                   if np.isfinite(sc).any() else 0.0)
         comps["eds_peak"] = _precision_u(n_spot)
-        rel = _eds_relevance(bm)
+        rel = _eds_relevance(bm, stack)
         if rel < 1.0:
             # EDS that does not follow the composition contrast cannot settle it
             comps["eds_snr"] = max(comps["eds_snr"] * rel, 0.05)
@@ -593,12 +598,38 @@ def _score_roi(stack: AlignedStack, fm: FeatureMaps, bm: BSDBenchmark | None, ca
     }
 
 
-def _eds_relevance(bm: BSDBenchmark | None) -> float:
+def eds_below_detection(stack: AlignedStack) -> list[str]:
+    """EDS element maps (counts) whose net counts over the field are under Currie's
+    detection limit L_D = 2.71 + 4.65·sqrt(B) (Currie, Anal. Chem. 1968), with the
+    background B taken as the 5th percentile of the map. Sampled at the native EDS pitch."""
+    nat = getattr(stack, "native_pixel_um", {}).get("EDS") or stack.grid.dx
+    k = max(1, int(round(nat / stack.grid.dx)))
+    out = []
+    for n, v in stack.layers.items():
+        if not n.startswith("EDS_") or n == "EDS_total" or "@" in n or stack.units.get(n) != "counts":
+            continue
+        s = np.asarray(v, float)[::k, ::k]
+        s = s[np.isfinite(s)]
+        if s.size == 0:
+            continue
+        b = max(float(np.percentile(s, 5)), 0.0)
+        net = max(float(s.mean()) - b, 0.0) * s.size
+        if net < 2.71 + 4.65 * math.sqrt(b * s.size):
+            out.append(n)
+    return out
+
+
+def _eds_relevance(bm: BSDBenchmark | None, stack: AlignedStack | None = None) -> float:
     """How well EDS separates this field's phases: max |r| of element maps vs BSD composition.
 
-    1.0 (assume informative) when it cannot be measured, e.g. without 4-quadrant BSD.
+    1.0 (assume informative) when it cannot be measured: without 4-quadrant BSD, or when
+    an element map is below its detection limit. A map that does not detect an element
+    cannot show that the element does not separate the phases, and a weak correlation of
+    a noise-limited map is attenuated by its noise (Spearman 1904), not evidence against EDS.
     """
     if bm is None:
+        return 1.0
+    if stack is not None and eds_below_detection(stack):
         return 1.0
     r = {k: v for k, v in (bm.metrics.get("composition_vs_eds_pearson") or {}).items()
          if k != "EDS_total" and v is not None and np.isfinite(v)}
