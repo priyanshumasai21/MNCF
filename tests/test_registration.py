@@ -155,3 +155,21 @@ def test_phase_correlate_subpixel_is_unbiased():
         errs.append(np.abs(est - d))
         assert psr > 10
     assert np.mean(errs) < 0.05
+
+
+def test_consensus_confidence_a_contrario():
+    """Agreement away from the saved position is strong evidence even between weak
+    routes; agreement at zero correction (where failed routes fall back) is none."""
+    from src.data_loader import ScanRegion
+    from src.registration import consensus_confidence
+    reg = ScanRegion(0.0, 0.0, 30.0, 30.0)
+    far = consensus_confidence([(3.5, -3.9), (3.3, -3.6)], reg, 0.2)
+    assert far > 0.99
+    assert consensus_confidence([(0.05, 0.0), (0.0, 0.1)], reg, 0.2) == 0.0
+    loose = consensus_confidence([(3.0, -3.0), (9.0, 4.0)], reg, 0.2)
+    assert loose < 0.5
+    # more comparisons, more chances of a false alarm
+    assert consensus_confidence([(3.5, -3.9), (3.3, -3.6)], reg, 0.2, n_tests=3) < far
+    # a third route that agrees makes chance agreement far less likely
+    assert consensus_confidence([(3.0, -3.0), (4.5, -3.0), (3.7, -2.2)], reg, 0.2) > \
+        consensus_confidence([(3.0, -3.0), (4.5, -3.0)], reg, 0.2)

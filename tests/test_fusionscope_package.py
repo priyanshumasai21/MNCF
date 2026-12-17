@@ -176,4 +176,9 @@ def test_same_scan_channels_break_a_contested_cross_check():
     assert cc["agrees"] is False
     tb = cc["tie_break"]
     assert tb["votes_main"] == 1 and tb["votes_reference"] == 0
-    assert res.confidence == pytest.approx(0.4)
+    # a contrario consensus of main + same-scan map, discounted by the chance that the
+    # dissenting reference is right: here the shifted reference registers confidently
+    # itself, so two confident routes disagree and the placement stays contested
+    assert cc["consensus_confidence"] > 0.99 and cc["reference_confidence"] > 0.9
+    want = cc["consensus_confidence"] * (1 - cc["reference_confidence"])
+    assert res.confidence == pytest.approx(max(0.25, want), abs=1e-4)
