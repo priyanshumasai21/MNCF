@@ -355,8 +355,50 @@ leak term is built from, and the term stops helping (0.93). The slope part is un
 | Remove per-line offsets common to all quadrants (destripe) | brass charging 0.924 -> 0.926; Nb3Sn clean 0.978 -> 0.752 (its bands run along the lines) | no |
 | Leak basis from EDS Zn / (Cu + Zn), real brass, 4 folds | r 0.760 -> 0.741-0.748 | no |
 | ln(EDS total counts) as an extra height basis, real brass | always on: r 0.760 -> 0.767-0.774, RMSE 20.5 -> 18.9-19.3 nm, but one fold 0.51 -> 0.45; chosen per field by the inner check: r 0.744-0.765 (the check picked the fold where it hurts) | no |
-| Stronger slope smoothing (4-12 px) for 10× BSD noise | best setting chosen in hindsight r 0.43 (polymer); the best setting jumps between 4 and 8 px and cutoff 0.5 and 0.25, so an inner check cannot pick it | no |
+| Stronger slope smoothing (4-12 px) for 10× BSD noise | best setting chosen in hindsight r 0.43 (polymer); the best setting jumps between 4 and 8 px and cutoff 0.5 and 0.25, so an inner check cannot pick it | no (superseded: smoothing the quadrants before the quadrant model, chosen per field, and a flat-field fix reach 0.75; see the next section) |
 
 The EDS total-count term is physically plausible (the X-ray take-off angle and shadowing
 depend on the local slope) and is the most promising lead, but only one real field has EDS on
 the AFM area and the synthetic EDS carries no topography, so it cannot be validated yet.
+
+## Noisy BSD: smoothing chosen per field, and a flat-field fix (18 Dec 2026)
+
+The weakest stress case left was polymer BSD with 10× noise (r 0.09). Two causes, both fixed.
+
+**1. A bug in the flat-field step.** `flat_field` fitted each quadrant's share `Q_i / ΣQ`. With
+noise comparable to the signal, `ΣQ` comes close to zero at some pixels, the share explodes
+(values to −3000), the fitted shading crosses zero and up to 44 % of pixels came out NaN. On
+one seed the held-out r was 0.00. Pixels whose quadrant sum is below a quarter of the median
+are now left out of the fit, and the quadrants are left uncorrected if the fitted shading is
+not positive everywhere. The real package has no such pixels, so its correction is unchanged.
+(Fitting `Q_i = shade · ΣQ` without dividing was tried first: it weights the bright phase,
+lost the real broad polymer field its degree-2 correction and raised its held-out RMSE from
+27.3 to 28.9 nm, so it was dropped.) The
+flat-field choice also scores each degree at its best BSD smoothing (0, 1.5 or 3 px), so a
+degree is not picked because the unsmoothed height is mostly noise.
+
+**2. BSD smoothing chosen per field.** Per-pixel BSD noise is integrated into the height.
+Smoothing the quadrants first helps noisy fields (polymer 10× noise, fixed 3 px: r 0.09 ->
+0.77) but blurs sharp relief (Nb3Sn clean: 0.978 -> 0.841 at 3 px; real brass: 0.760 -> 0.743
+at 2 px). So `physics_lnC` now tries 0, 1.5 and 3 px with the same inner cross-check that picks
+the cutoff (halves of the calibration pixels only), and smooths only if that beats no smoothing
+by `SMOOTH_MARGIN` = 0.01. The real fields are noisy per pixel (Immerkær noise estimate:
+signal-to-noise ~0.8 brass, ~0 polymer), but integration already filters most of it, and the
+check picks no smoothing on real brass and fine polymer in every fold.
+
+Stress sweep (3 families × 16 input changes × 2 seeds, same seeds as before):
+
+| | before | after |
+|---|---|---|
+| Polymer, 10× BSD noise | 0.092 (worst seed −0.004) | **0.746** (worst seed 0.713) |
+| Polymer, 3× noise / weak topography / low relief | 0.931 / 0.939 / 0.920 | **0.960 / 0.967 / 0.947** |
+| Brass, weak topography / strong leak / 3× noise | 0.927 / 0.929 / 0.950 | **0.937 / 0.937 / 0.954** |
+| Mean of all 48 cases / worst case | 0.948 / 0.092 | **0.964 / 0.746** |
+| Cases better / worse (> 0.005) | | 10 / 1 (Nb3Sn misregistered 2 px, 0.905 -> 0.899) |
+
+Real package, 4 held-out halves (no flat field in this check): brass 0.760 / 20.48 nm
+(unchanged), polymer broad 0.692 / 26.53 -> **0.699 / 26.08 nm**, fine 0.373 / 12.34 nm
+(unchanged). Full pipeline (`evaluate.py`, 2-fold held out): brass r 0.756 / 23.16 nm
+(unchanged), polymer broad 0.788 / 27.28 -> **0.797 / 27.34 nm**, fine 0.252 -> 0.253; all 14
+checks pass on both samples; synthetic 55 of 55 checks pass. Cost: the inner check runs three
+times, so `physics_lnC` takes about 2-3× longer.
