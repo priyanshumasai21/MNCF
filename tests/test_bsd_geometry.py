@@ -326,3 +326,28 @@ def test_footprint_folds_split_the_afm_footprint_not_the_image():
     for _, train, test, _ in folds:
         assert not (train & test).any() and ((train | test) == mask).all()
         assert 0.4 < train.sum() / mask.sum() < 0.6
+
+
+def test_flat_field_removes_quadrant_vignetting():
+    """A smooth per-quadrant shading (gain + vignetting) is divided out; on a flat
+    surface the quadrants then agree again."""
+    from src.bsd_geometry import decompose, flat_field
+    from src.synthetic import add_detector_artefacts
+    rng = np.random.default_rng(0)
+    flat = {i: 1.0 + 0.002 * rng.standard_normal((96, 128)) for i in (1, 2, 3, 4)}
+    shaded = add_detector_artefacts(flat, ("gain", "vignetting"))
+    before = decompose(*[shaded[i] for i in (1, 2, 3, 4)])
+    after = decompose(*flat_field([shaded[i] for i in (1, 2, 3, 4)], 1))
+    assert np.nanstd(before.a_x) > 0.03
+    assert np.nanstd(after.a_x) < 0.005 and np.nanstd(after.a_y) < 0.005
+    # degree None leaves the quadrants as they are
+    assert np.array_equal(flat_field([flat[i] for i in (1, 2, 3, 4)], None)[0], flat[1])
+
+
+def test_benchmark_leaves_ideal_detectors_uncorrected(results):
+    """With ideal phantom detectors the cross-validation keeps the flat field off."""
+    for res in results.values():
+        for bm in res.benchmarks.values():
+            ff = bm.metrics.get("flat_field")
+            if ff is not None:
+                assert ff["degree"] is None, ff

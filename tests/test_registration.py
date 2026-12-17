@@ -173,3 +173,21 @@ def test_consensus_confidence_a_contrario():
     # a third route that agrees makes chance agreement far less likely
     assert consensus_confidence([(3.0, -3.0), (4.5, -3.0), (3.7, -2.2)], reg, 0.2) > \
         consensus_confidence([(3.0, -3.0), (4.5, -3.0)], reg, 0.2)
+
+
+def test_located_placement_inherits_reference_trust():
+    """A map located inside reference maps cannot be more trustworthy than their own
+    placement; group members share their leader's registration."""
+    from src.data_loader import Field, ScanRegion
+    from src.registration import (CommonGrid, RegistrationResult, SampleAlignment, Warp,
+                                  _reference_trust, translation)
+    g = CommonGrid.from_region(ScanRegion(0, 0, 10, 10), 1.0)
+    w = Warp(translation(22.0, -19.0))
+    al = SampleAlignment(sample=None)
+    al.channel_results[("f", "EDS_Cu")] = RegistrationResult(
+        "EDS_Cu", "BSD", w, "wide_ncc", 0.006, g, np.zeros(g.shape))
+    al.channel_warps[("f", "EDS_Cu")] = w
+    al.channel_warps[("f", "EDS_Zn")] = Warp(w.M.copy())  # same group, no own result
+    f = Field("f", region=ScanRegion(0, 0, 10, 10))
+    assert _reference_trust(al, f, ["EDS_Cu", "EDS_Zn"]) == pytest.approx(0.006)
+    assert _reference_trust(al, f, ["SE", "EDS_Zn"]) == 1.0  # SE defines the frame
