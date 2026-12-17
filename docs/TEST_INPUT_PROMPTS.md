@@ -69,7 +69,7 @@ Paste one of these into Claude Code (or another coding assistant) in this reposi
 
 **Edge-case files.** These test error handling, not the science.
 
-> Write a small script that writes edge-case files for the workbench into `test_inputs/edge_cases/`, each with a one-line note of what the page should do: a compressed (LZW) TIFF (expect a clear error asking for an uncompressed TIFF, PNG or .npy), a 3-D .npy stack (expect the first slice and a note), a CSV with a text header row (expect the header to be skipped), a 10 × 10 image (expect "smaller than 16 × 16"), a constant image (expect no crash), files named so the role guess is wrong (expect the role selector to fix it), and quadrants A and C swapped (expect the BSD height to come out inverted). Run each through the page in a headless browser and report what actually happened.
+> Write a small script that writes edge-case files for the workbench into `test_inputs/edge_cases/`, each with a one-line note of what the page should do: a compressed (LZW or Deflate) TIFF (expect it to load: the workbench decodes LZW, Deflate, PackBits, tiled and float TIFFs since 18 Dec), a vendor file such as .h5 or .dm4 (expect a clear message naming the desktop pipeline), a 3-D .npy stack (expect the first slice and a note), a CSV with a text header row (expect the header to be skipped), a 10 × 10 image (expect "smaller than 16 × 16"), a constant image (expect no crash), files named so the role guess is wrong (expect the role selector to fix it), and quadrants A and C swapped (expect the BSD height to come out inverted). Run each through the page in a headless browser and report what actually happened.
 
 **Different microscope set-ups.**
 

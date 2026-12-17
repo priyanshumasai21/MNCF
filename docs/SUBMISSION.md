@@ -9,8 +9,8 @@ Ready to paste:
 | Field | Answer |
 |---|---|
 | Challenge | 1.22 "Find It, Measure It: AI-Guided Correlative Microscopy" (Quantum Design USA) |
-| Team | MOBLANDS: Priyanshu Bhatia |
-| Code (a specific commit, public) | https://github.com/priyanshumasai21/MNCF/tree/<latest commit hash>. Get the hash with `git log -1 --format=%H` or from the repository's commit list |
+| Team | MOBLANDS: Roofa Hafeez · Priyanshu Bhatia (lead) · Arshitha Rajkumar · Samiya |
+| Code (a specific commit, public) | https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj (to pin a commit, open the repository's commit list and copy the newest hash into `/tree/<hash>`) |
 | Summary (1–2 pages) | https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit: first set **Share → Anyone with the link → Viewer** |
 | Video (~2 min) | upload the final video with voice-over (YouTube unlisted or Drive "anyone with the link"), or link the file in the repository: https://github.com/priyanshumasai21/MNCF/blob/claude/sweet-keller-uwv4zj/docs/video/MOBLANDS_demo_captioned.mp4 |
 
@@ -26,12 +26,12 @@ Ready to paste:
 | Video pitch link | YouTube, public or unlisted, once the voice-over is added |
 | Documentation link | https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit (already "anyone with the link can view") |
 | Website (if the form has a field for it, or add to the description) | https://priyanshumasai21.github.io/MNCF/ · workbench: https://priyanshumasai21.github.io/MNCF/workbench/ |
-| Team size | 1 |
-| M1 | Priyanshu Bhatia · your email · affiliation (e.g. IISc Bangalore, MNCF/CeNSE) · role · site ("Online" or your local site) |
+| Team size | 4 |
+| M1–M4 | Priyanshu Bhatia (lead), Roofa Hafeez, Arshitha Rajkumar, Samiya · your email · affiliation (e.g. IISc Bangalore, MNCF/CeNSE) · role · site ("Online" or your local site) |
 | Confirmations | tick both. The Quantum Design data package is the organizers' own and is not redistributed in the repository |
 
 ## Required deliverables
-- [ ] Video, about 2 minutes (2:11): `docs/video/MOBLANDS_demo_captioned.mp4` (captions burned in) and `docs/video/MOBLANDS_demo_clean.mp4` (no captions) are up to date (16 Dec: re-recorded dashboard, roadmap slide, 0.06 µm registration, 0.46 nm BSD height, 148 tests). The website plays the captioned one. Still to do: record the voice-over from `docs/VIDEO_SCRIPT.md`; it matches the captions word for word.
+- [ ] Video, about 2 minutes (2:11): `docs/video/MOBLANDS_demo_captioned.mp4` (captions burned in) and `docs/video/MOBLANDS_demo_clean.mp4` (no captions) are up to date (16 Dec: re-recorded dashboard, roadmap slide, 0.06 µm registration, 0.46 nm BSD height, 148 tests at recording time; the repository now has 210). The website plays the captioned one. Still to do: record the voice-over from `docs/VIDEO_SCRIPT.md`; it matches the captions word for word.
 - [x] Summary, 1–2 pages: "MOBLANDS – Find It, Measure It – Summary (final, 15 Dec)" in Drive, 2 pages, with real-data and live-Valency results (text also in `docs/SUMMARY.md`). Still to do: turn on link sharing, and paste the 16 Dec model-upgrade numbers from `docs/SUMMARY.md` (Registration, BSD height, Reproducibility bullets) into the Google Doc.
 - [x] Code: https://github.com/priyanshumasai21/MNCF (public, with a README; checked 15 Dec)
 - [x] Deck: https://claude.ai/artifact/7yGFKi93ASeewwKHTRbpNa, updated with the real-data, measured-cost and live-Valency results
@@ -44,6 +44,7 @@ Organizers are on Zoom and Slack (#main) daily from 7:30 PM to 3:30 AM IST.
 - Free for academics. Sign up on Valency's site and follow its setup guide (linked from the resources page). Free Claude plans can run it.
 - Help is in the hackathon Slack channel (Tom Kissane, Valency).
 - Done (15 Dec): live through the Direct API (`https://mcp.valency.io/`, bearer token). `tools/valency_check.py` gets 9 sources from `list_sources`; the real-data reports cite PubMed papers per ROI; the summary names one.
+- Impact write-up (18 Dec): README section "How Valency MCP Bond helped (Best Use of Valency MCP)", the website's "What Valency MCP Bond changed for us" paragraph and `docs/SUMMARY.md` say what Bond contributed: cited sources per ROI and literature checks on the methods we tried.
 - Reply to Tom Kissane is drafted in Slack (your DM with him, under Drafts & Sent): review it and send it.
 
 ## Digital twins (from the hackathon's Digital Twin Systems page)

@@ -237,6 +237,10 @@ residual. Over 20 dev seeds the shading case went 0.984 (worst 0.928) → 0.9999
 mostly-Zn, fine-grain, 8-bit and combined unchanged. A high-pass start alone was rejected: it cost clean images
 (worst 0.929). Held-out: shading 0.995 and combined 0.969, both 15/15; all 297 checks now pass.
 
+## 6. File formats (18 December 2026)
+
+A user could not load their own data: the old reader only took uncompressed TIFF, and the file picker hid other extensions. The reader now decodes LZW, Deflate, PackBits, predictor 2 and 3, tiles, planar and big-endian TIFFs, and detects TIFFs by their first bytes. 13 generated TIFF variants decode to the exact pixel values; a real FusionScope float TIFF and an `.img` TIFF load; the `brass_shifted` test set loads all 9 channels and runs in 1.3 s. Formats a browser cannot read (.h5, .dm4, .sxm, .ibw) give a clear message instead of failing silently.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
