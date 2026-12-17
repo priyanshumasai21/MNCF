@@ -3,6 +3,8 @@
 Submission for **Challenge 1.22** (Quantum Design USA), *Machine Learning for Microscopy
 Hackathon 3*, Dec 15–17 2026.
 
+**Team MOBLANDS:** Roofa Hafeez, Priyanshu Bhatia, Arshitha Rajkumar, Samiya. **Demo video:** [captioned](docs/video/MOBLANDS_demo_captioned.mp4) · [without captions](docs/video/MOBLANDS_demo_clean.mp4) · [script](docs/VIDEO_SCRIPT.md)
+
 **Website:** [https://priyanshumasai21.github.io/MNCF/](https://priyanshumasai21.github.io/MNCF/) · **Try it on your own data in the browser:** [Workbench](https://priyanshumasai21.github.io/MNCF/workbench/) (upload SE / BSD / EDS / AFM images, download registration, BSD height and a measurement plan; files stay in your browser) · **Test inputs:** seven ready-made sets on the workbench page, more with `python tools/make_test_inputs.py`, image prompts in [docs/TEST_INPUT_PROMPTS.md](docs/TEST_INPUT_PROMPTS.md) · **Example outputs:** workbench runs on [the 512 px brass set](docs/examples/workbench_brass_512/), [the standard shifted brass set](docs/examples/workbench_brass_shifted/), [the aligned brass control](docs/examples/workbench_brass_aligned/), [the low-contrast polymer set](docs/examples/workbench_polymer_low_contrast/), [the noisy set](docs/examples/workbench_noisy/), [the Zn-map large-shift set](docs/examples/workbench_zn_map_large_shift/), [the mixed formats and sizes set](docs/examples/workbench_mixed_formats_sizes/) and [the no-quadrants set](docs/examples/workbench_no_quadrants/) (report, region plan, figures and the full results bundle for each)
 
 The aim is an evidence-based correlative workflow for SE, 4-quadrant BSD, EDS and
