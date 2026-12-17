@@ -434,6 +434,14 @@ phase assignment to EDS.
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
   ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
 * Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in; since the stop-early planner now ranks by gain per minute they help both planners.
+* **Height σ on a phase the AFM never saw is too small.** On the Nb3Sn phantoms, when the
+  AFM half misses a small inclusion of a third phase, σ there stays under 1 nm while the
+  error reaches 25 nm (worst fold: 13 % / 35 % coverage at the 68 / 95 % bands, ENCE 1.55;
+  brass and PS/LDPE phantoms are fine). The inclusion's composition lies *between* the
+  calibrated phases, so the relief and composition-range checks miss it. A composition
+  density check (flag values rare in the AFM area, σ ≥ the AFM height spread) fixes the
+  calibration (95 % band 0.35 → 0.94, ENCE 1.55 → 0.50) but worsens the interval score on
+  4 of 6 field sets by 0.4–4 %, so it is not used. AFM on each phase in the field avoids it.
 * The composition-leak correction needs AFM overlap to calibrate. Without AFM, BSD height
   stays relative and uncorrected.
 * The curated references must be checked before citing.
