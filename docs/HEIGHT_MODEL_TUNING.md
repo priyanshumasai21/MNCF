@@ -253,3 +253,39 @@ polymer AFM. Each idea was re-tested here on the current model:
 | Quadrant orientation transfers between fields of one detector | With no AFM the default orientation gave polymer r −0.48 (broad) / −0.26 (fine); the orientation learned on brass gives +0.48 / +0.26, the same as the polymer's own AFM choice | Yes: `orientation_prior` in the pipeline, `FUSIONSCOPE_QUADRANT_ORIENTATION` |
 | σ from a learned error model with ln C features | Current σ already ranks fine-field errors better (Spearman 0.32 vs the report's 0.24) and covers 71 % / 96 % (report 64 % / 89 %). Adding ln C: fine interval score −0.2 % / −1.7 %, broad +0.0 % / +2.2 %, brass σ explodes outside its range; ln C + phase mixing: fine 95 % −7 %, broad +6 % / +9 % | No |
 | Learned height models, AFM cleaning | Report: ties the physics model within the fold spread | No (nothing to gain) |
+
+
+## Update: tuning the settings of the default height model (18 Dec 2026)
+
+`physics_lnC` had five settings never tuned: AFM slope smoothing (σ 1.5 px), ln C
+smoothing (1 px), the phase threshold (4 robust σ), the quadratic quadrant response, and
+no long-wavelength cutoff. One at a time, mean held-out r over 4 halves
+(brass / polymer broad / polymer fine; default 0.718 / 0.688 / 0.315):
+
+| Setting | Best value per field | Verdict |
+|---|---|---|
+| AFM slope smoothing 0.75 / 1.5 / 3 px | 3 px: 0.751 / 0.721 / 0.308 | helps two fields, hurts fine: kept at 1.5 |
+| ln C smoothing 0 / 1 / 2 / 4 px | flat around 1 px; 0 px loses 0.06-0.09 on polymer | kept at 1 |
+| phase threshold 3 / 4 / 6 / one phase | one phase: brass +0.04, broad RMSE 29.2 -> 34.4 nm | kept at 4 |
+| quadratic response off | brass +0.01, broad -0.04 | kept on |
+| Tikhonov cutoff ∞ / 1 / 0.5 / 0.25 field widths | 0.5: 0.780 / 0.702 / 0.380, better on all three | adopted, chosen per field |
+
+Choosing settings jointly per field from a validation strip inside the training half was
+noisy (different picks per fold, broad RMSE 29.2 -> 32.5 nm): rejected. A fixed cutoff of 0.5
+(picked leave-one-field-out for every field) cut synthetic brass from r 0.989 to 0.934,
+where slopes are accurate and the long wavelengths are real: rejected. Adopted: each
+calibration picks the cutoff by a 2-fold cross-check inside its own pixels (halves along x
+and y, each way round), and keeps no cutoff unless one wins.
+
+| Field | r before -> after | RMSE nm before -> after | Cutoff per fold |
+|---|---|---|---|
+| brass | 0.718 -> 0.760 | 22.4 -> 20.5 | 0.5, 0.5, none, 1 |
+| polymer broad | 0.688 -> 0.692 | 29.2 -> 26.5 | 1, 0.5, none, 0.5 |
+| polymer fine | 0.315 -> 0.373 | 12.34 -> 12.34 | 0.25, none, 0.5, none |
+| synthetic brass (2 fields) | 0.989 / 0.992 unchanged | 0.53 / 0.50 unchanged | none |
+| synthetic polymer | 0.984 -> 0.982 | 2.35 -> 2.47 | one split picks 1 |
+
+Requiring the cutoff to win by 0.01 in r removes the fine-field gain, so no margin is used.
+In the pipeline's own 2-fold check (`evaluate.py --data`): brass 0.749 -> 0.756, broad
+0.784 -> 0.788 (RMSE 28.7 -> 27.3 nm), fine 0.253 -> 0.252; all 14 checks pass per sample.
+The extra quadrant fits roughly double the real-data runtime (polymer 160 -> 350 s).
