@@ -351,3 +351,47 @@ def test_benchmark_leaves_ideal_detectors_uncorrected(results):
             ff = bm.metrics.get("flat_field")
             if ff is not None:
                 assert ff["degree"] is None, ff
+
+
+def _bowl_case(seed, err_amp):
+    from scipy import ndimage
+    rng = np.random.default_rng(seed)
+    ny, nx = 120, 160
+    topo = ndimage.gaussian_filter(rng.standard_normal((ny, nx)), 4) * 40.0
+    y, x = np.mgrid[-1:1:ny * 1j, -1:1:nx * 1j]
+    real_bowl = 6.0 * (x ** 2 + y ** 2)                       # in the sample: AFM sees it
+    detector = err_amp * (x ** 2 - 0.5 * x * y + 0.8 * y ** 2)  # in the BSD only
+    z_afm = topo + real_bowl + 0.3 * rng.standard_normal((ny, nx))
+    z1 = (topo + detector) / 2.5                                # BSD in its own unit
+    mask = np.ones((ny, nx), bool)
+    return z1, z_afm, mask
+
+
+def test_afm_bowl_correction_kept_only_when_it_generalises():
+    """A quadratic error in the BSD height only (detector shading) is removed against
+    AFM, while the sample's own bowl, which AFM also measures, is kept. Without a
+    detector error the held-out test rejects the extra polynomial."""
+    from src.bsd_geometry import afm_bowl_correction, calibrate_gain, height_metrics
+    z1, z_afm, mask = _bowl_case(0, err_amp=25.0)
+    out = afm_bowl_correction(z1, z_afm, mask, mask)
+    assert out["kept"] and out["shade"] is not None
+    for v in out["held_out"].values():
+        assert v["rmse_nm"][1] < 0.95 * v["rmse_nm"][0]
+    g = calibrate_gain(z1, z_afm, mask)
+    before = height_metrics(g * z1, z_afm, mask)["rmse_nm"]
+    after = height_metrics(out["gain"] * z1 + out["shade"], z_afm, mask)["rmse_nm"]
+    assert abs(out["gain"] - 2.5) < 0.05                        # the joint fit is unbiased
+    assert after < 0.5 * before
+    z1, z_afm, mask = _bowl_case(1, err_amp=0.0)
+    z1 = z_afm / 2.5                                              # BSD already right
+    assert not afm_bowl_correction(z1, z_afm, mask, mask)["kept"]
+
+
+def test_afm_bowl_correction_needs_overlap():
+    """With AFM on under half of the field the polynomial is not extrapolated."""
+    from src.bsd_geometry import afm_bowl_correction
+    z1, z_afm, mask = _bowl_case(2, err_amp=25.0)
+    part = mask.copy()
+    part[:, 70:] = False
+    out = afm_bowl_correction(z1, z_afm, part, mask)
+    assert out["overlap_fraction"] < 0.5 and not out["kept"]
