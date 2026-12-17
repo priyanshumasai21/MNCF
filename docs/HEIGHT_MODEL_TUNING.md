@@ -339,3 +339,24 @@ AFM on 30 % of the field 0.957 -> 0.989 (RMSE / AFM rms 0.26 -> 0.15), brass AFM
 A detector-saturation case first scored r 0.19 on Nb3Sn; the cause was the phantom's steep
 edges driving quadrant signals below zero into the saturation formula's pole. With signals
 clipped at zero, as a detector gives, it scores 0.98.
+
+## Tried and rejected: detector faults, very high noise, EDS as a height cue (18 Dec 2026)
+
+The stress sweep's weakest cases after stacking were brass with all detector artefacts
+(r 0.89) and polymer BSD with 10× noise (r 0.09). One artefact at a time (brass, 2 seeds):
+gain 0.982, vignetting 0.956, channelling 0.923, charging 0.924, against 0.986 clean. On
+clean brass the ln C leak term is what lifts r from 0.93 (plain slopes) to 0.99. Channelling
+(grain yield) and charging (line offsets) are common to all four quadrants, so they cancel in
+the slopes, but they swamp brass's small composition contrast in the BSD composition map the
+leak term is built from, and the term stops helping (0.93). The slope part is unaffected.
+
+| Tried | Result | Kept |
+|---|---|---|
+| Remove per-line offsets common to all quadrants (destripe) | brass charging 0.924 -> 0.926; Nb3Sn clean 0.978 -> 0.752 (its bands run along the lines) | no |
+| Leak basis from EDS Zn / (Cu + Zn), real brass, 4 folds | r 0.760 -> 0.741-0.748 | no |
+| ln(EDS total counts) as an extra height basis, real brass | always on: r 0.760 -> 0.767-0.774, RMSE 20.5 -> 18.9-19.3 nm, but one fold 0.51 -> 0.45; chosen per field by the inner check: r 0.744-0.765 (the check picked the fold where it hurts) | no |
+| Stronger slope smoothing (4-12 px) for 10× BSD noise | best setting chosen in hindsight r 0.43 (polymer); the best setting jumps between 4 and 8 px and cutoff 0.5 and 0.25, so an inner check cannot pick it | no |
+
+The EDS total-count term is physically plausible (the X-ray take-off angle and shadowing
+depend on the local slope) and is the most promising lead, but only one real field has EDS on
+the AFM area and the synthetic EDS carries no topography, so it cannot be validated yet.
