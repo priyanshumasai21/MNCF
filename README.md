@@ -16,7 +16,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (208 tests), and the
+> Status: **all three steps are implemented and tested** (209 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -59,7 +59,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 208 tests
+pytest                                       # 209 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -201,6 +201,14 @@ contrast and brass SE does not.
   (`RIDGE_CORRECTION_FIELDS`). Ridge, boosted trees, a small CNN and an ensemble were
   tuned on the real package; only ridge held up (see
   [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md)).
+* **Long-wavelength cutoff, chosen per field.** Integrating slopes turns a small slope
+  bias into a long-wavelength drift. The default `physics_lnC` height now tries a
+  Tikhonov cutoff of ∞, 1, 0.5 or 0.25 field widths and keeps one only if it predicts
+  the other half better in a 2-fold cross-check inside the calibration pixels
+  (`_choose_cutoff`). Real package, 4 held-out halves: r brass 0.718 → 0.760, polymer
+  broad 0.688 → 0.692, polymer fine 0.315 → 0.373; RMSE 22.4 → 20.5, 29.2 → 26.5,
+  12.34 → 12.34 nm. Synthetic phantoms with accurate slopes keep no cutoff (brass r 0.989
+  unchanged). A fixed cutoff was rejected: it cut synthetic brass to 0.934.
 * Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver
   (Simchony, Chellappa & Shao 1990; compared in Quéau, Durou & Aujol 2018).
 * Metrics against AFM: plane-levelled RMSE, MAE, bias, RMSE/AFM rms, Pearson r, SSIM.
