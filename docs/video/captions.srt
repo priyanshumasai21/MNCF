@@ -1,136 +1,100 @@
 1
-00:00:00,000 --> 00:00:04,500
-Hi, we are team MOBLANDS: Roofa Hafeez, Priyanshu Bhatia, Arshitha Rajkumar and Samiya.
+00:00:00,000 --> 00:00:03,500
+We are team MOBLANDS: Roofa Hafeez, Priyanshu Bhatia, Arshitha Rajkumar and Samiya.
 
 2
-00:00:04,500 --> 00:00:09,000
-This is Find It, Measure It: an AI co-pilot for correlative SEM, BSD, EDS and AFM.
+00:00:03,500 --> 00:00:07,000
+Find It, Measure It: an AI co-pilot for correlative SEM, BSD, EDS and AFM.
 
 3
-00:00:09,000 --> 00:00:13,500
+00:00:07,000 --> 00:00:11,500
 A bright spot in a backscatter image has two possible causes:
 
 4
-00:00:13,500 --> 00:00:18,000
+00:00:11,500 --> 00:00:16,000
 heavier atoms, or a surface tilted toward one detector.
 
 5
-00:00:18,000 --> 00:00:22,000
+00:00:16,000 --> 00:00:20,000
 Settling it takes slow EDS, AFM or FIRE scans: 15 to 25 minutes each.
 
 6
-00:00:22,000 --> 00:00:25,000
-Operators guess. We want the instrument to know.
-
-7
-00:00:25,000 --> 00:00:31,000
+00:00:20,000 --> 00:00:26,000
 Five steps: load every format onto one micrometre grid, register the instruments,
 
-8
-00:00:31,000 --> 00:00:37,000
+7
+00:00:26,000 --> 00:00:32,000
 separate composition from shape, plan the next measurement, and explain it in a report.
+
+8
+00:00:32,000 --> 00:00:37,000
+This is the live dashboard. Every layer sits on one micrometre grid.
 
 9
 00:00:37,000 --> 00:00:42,000
-This is the live dashboard. Every layer sits on one micrometre grid.
-
-10
-00:00:42,000 --> 00:00:47,000
 Stage metadata is off by about a micrometre, so we measure the error
 
-11
-00:00:47,000 --> 00:00:51,000
+10
+00:00:42,000 --> 00:00:46,000
 and recover injected offsets to within 0.06 µm, with a confidence for every channel.
 
-12
-00:00:51,000 --> 00:00:56,000
+11
+00:00:46,000 --> 00:00:51,000
 BSD quadrants rebuild AFM height: 0.87 nm error on brass, 0.46 nm after the Z-leak fix.
 
-13
-00:00:56,000 --> 00:01:02,000
+12
+00:00:51,000 --> 00:00:57,000
 Where BSD and AFM disagree, we measure why.
+
+13
+00:00:57,000 --> 00:01:02,000
+Each pixel is classed: agrees with AFM, Z-biased (needs EDS), or AFM needed.
 
 14
 00:01:02,000 --> 00:01:07,000
-Each pixel is classed: agrees with AFM, Z-biased (needs EDS), or AFM needed.
-
-15
-00:01:07,000 --> 00:01:12,000
 In 3D, the surface rebuilt from BSD matches the AFM surface.
 
-16
-00:01:12,000 --> 00:01:16,000
+15
+00:01:07,000 --> 00:01:11,000
 The planner scores every region by uncertainty removed per minute.
+
+16
+00:01:11,000 --> 00:01:16,000
+For brass-01 it asks for a 2-minute point EDS, not a 20-minute AFM scan,
 
 17
 00:01:16,000 --> 00:01:21,000
-For brass-01 it asks for a 2-minute point EDS, not a 20-minute AFM scan,
-
-18
-00:01:21,000 --> 00:01:26,000
 because the disagreement there is chemical, not topographic.
 
+18
+00:01:21,000 --> 00:01:27,000
+One click writes the report: Claude explains, and every number comes from the pipeline.
+
 19
-00:01:26,000 --> 00:01:33,000
-For brass-02 it skips AFM too: the BSD height already covers that region, so a 20-minute scan would add little.
+00:01:27,000 --> 00:01:31,000
+The model's output on a synthetic brass test: composition, BSD height, registered AFM and EDS.
 
 20
-00:01:33,000 --> 00:01:40,000
-Each recommendation comes with a µm box, its evidence and an uncertainty breakdown.
+00:01:31,000 --> 00:01:35,000
+The verdict map shows where BSD agrees with AFM, and where it needs EDS or AFM.
 
 21
-00:01:40,000 --> 00:01:46,000
-One click writes the report. Every number comes from the pipeline.
+00:01:35,000 --> 00:01:41,000
+Stage errors recovered to 0.06 µm, and BSD height within 0.46 nm of AFM.
 
 22
-00:01:46,000 --> 00:01:52,000
-Claude writes the explanation and cites only literature retrieved through Valency MCP.
+00:01:41,000 --> 00:01:47,000
+The planner ends with the lowest error, 0.793, and the error bars hold on held-out data.
 
 23
-00:01:52,000 --> 00:01:57,000
-Here is the model's output on a synthetic brass test set: composition, BSD height, and registered AFM and EDS.
+00:01:47,000 --> 00:01:51,500
+On the real Quantum Design data it caught a 12-micrometre AFM misplacement.
 
 24
-00:01:57,000 --> 00:02:02,000
-The residual and per-pixel verdict show where BSD agrees with AFM, and where it needs EDS or AFM.
+00:01:51,500 --> 00:01:56,000
+206 tests and 55 of 55 checks pass; EDS stays within 0.54 µm under real detector effects.
 
 25
-00:02:02,000 --> 00:02:09,000
-Accuracy on known ground truth: stage errors recovered to 0.06 µm, BSD height within 0.46 nm of AFM.
-
-26
-00:02:09,000 --> 00:02:16,000
-In a closed loop the planner ends with the lowest error: 0.793, against 0.807 for point EDS and 0.971 for AFM everywhere.
-
-27
-00:02:16,000 --> 00:02:21,000
-Everything is checked by one command: 55 of 55 output checks and 206 unit tests pass.
-
-28
-00:02:21,000 --> 00:02:28,000
-On the real Quantum Design data it caught a 12-micrometre AFM misplacement and raised BSD–AFM correlation from 0.18 to 0.69.
-
-29
-00:02:28,000 --> 00:02:33,000
-Under real detector effects, EDS placement stays within 0.54 µm, down from 14–29 µm.
-
-30
-00:02:33,000 --> 00:02:38,000
-And the height error bars are honest: worst-case coverage on brass rose from 55 to 71 percent.
-
-31
-00:02:38,000 --> 00:02:43,000
-Next: run the SEM digital twin live, and put AFM on every phase so the error bars hold everywhere.
-
-32
-00:02:43,000 --> 00:02:47,000
-Then run the closed loop on the real FusionScope.
-
-33
-00:02:47,000 --> 00:02:50,000
-Find the feature. Measure it once. Know why.
-
-34
-00:02:50,000 --> 00:02:53,000
-The code is on GitHub. Thank you from all four of us!
+00:01:56,000 --> 00:02:00,000
+Find the feature. Measure it once. Know why. Thank you!
 
