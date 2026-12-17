@@ -505,6 +505,17 @@ model fitted on that half itself reaches only r 0.04: the limit there is the dat
 the model. Full tables, including the stress tests (run against the earlier gain + ln C
 model): [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
 
+**Height uncertainty (σ), held-out halves.** σ is now max(c · regional relief, edge /
+slope / boundary-distance model), fitted on cross-fitted errors along x and y
+(`LocalErrorModel`). On the real polymer fields (`tools/sigma_heldout.py`):
+
+| Field | ±1σ coverage (target 0.68) | ±2σ (0.95) | ENCE | Spearman σ vs error | RMSE trusted / flagged |
+|---|---|---|---|---|---|
+| Broad, before → after | 0.51 → **0.65** | 0.84 → **0.89** | 1.09 → **0.59** | 0.06 → **0.17** | 26 / 32 → **22 / 33 nm** |
+| Fine, before → after | 0.67 → 0.63 | 0.95 → 0.93 | 0.45 → 0.47 | 0.06 → **0.32** | 11 / 13 → **7 / 15 nm** |
+
+Details and the remaining weak fold: [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
+
 **Live literature.** With the Valency Direct API (below), the reports cite
 PubMed/arXiv papers found by `semantic_search_papers`. Example: Neggers et al.,
 *Principal image decomposition for multi-detector BSE topography reconstruction*,
