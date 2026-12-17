@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (205 tests), and the
+> Status: **all three steps are implemented and tested** (206 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 205 tests
+pytest                                       # 206 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -664,11 +664,33 @@ slope / boundary-distance model), fitted on cross-fitted errors along x and y
 | Fine, before → after | 0.67 → **0.71** | 0.95 → **0.96** | 0.45 → 0.47 | 0.06 → **0.32** | 11 / 13 → **7 / 15 nm** |
 
 Where the field has more BSD relief than any AFM-calibrated area, σ is marked
-`extrapolated` and widened (an applicability-domain check, after weighted conformal
-prediction and ensemble spread were tried and did not help). On the hardest fold (AFM on
-the top half, scored on the bottom) it flags 53 % of the bottom, where the error is 41 nm
-against 31 nm inside; the flag never fires on folds without a relief shift. That area
-still needs AFM, and the report now says so. Details: [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
+`extrapolated` (an applicability-domain check, after weighted conformal prediction and
+ensemble spread were tried and did not help). Two findings changed how σ is set there:
+
+1. **The old extra widening was in the wrong place.** σ = c · relief already grows with the
+   relief, and an extra (relief / limit)^0.5 factor over-covered the flagged pixels
+   (68 % band 0.83, 95 % band 0.97). Leave-one-field-out on the interval score
+   (Gneiting & Raftery, *JASA* 2007) picked no extra factor on all three fields.
+2. **The misses were next to the flagged area, not in it.** 84–89 % of the error variance
+   on the failing folds is low-frequency (> 15 px): the height is integrated from slopes,
+   so an out-of-range high-relief area leaks its error into the low-relief pixels around
+   it. σ² of the flagged pixels is now spread over the relief window (1/8 of the field,
+   an existing scale, not tuned) and σ is the larger of the two
+   (`spread_from_extrapolated`). Fields with nothing flagged are unchanged.
+
+12 held-out halves on the real fields (`tools/sigma_heldout.py`):
+
+| Field | 68 % / 95 % coverage, mean | worst fold | ENCE | interval score |
+|---|---|---|---|---|
+| Brass, before → after | 0.81 / 0.93 → **0.87 / 0.97** | 0.55 / 0.76 → **0.71 / 0.90** | 0.66 → **0.50** | −9.5 % |
+| Polymer broad | 0.76 / 0.93 → **0.82 / 0.94** | 0.50 / 0.81 → **0.60 / 0.84** | 0.61 → **0.51** | −11 % |
+| Polymer fine | 0.71 / 0.96 → 0.71 / 0.96 | unchanged | 0.48 → 0.47 | −0.6 % |
+
+On the synthetic phantoms (3 families × 4 seeds × 4 folds) only 1–2 % of pixels are
+flagged and every score moves by under 0.3 %. The hardest fold (polymer broad, AFM on the
+top half) still covers only 60 % at the 68 % band: its training half shows 8–10 nm errors,
+the other half 37 nm, so nothing in the AFM data predicts it. The report flags that area and
+asks for one AFM frame there. Details: [docs/HEIGHT_MODEL_TUNING.md](docs/HEIGHT_MODEL_TUNING.md).
 
 **Live literature.** With the Valency Direct API (below), the reports cite
 PubMed/arXiv papers found by `semantic_search_papers`. Example: Neggers et al.,
