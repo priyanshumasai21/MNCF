@@ -65,7 +65,8 @@ __all__ = ["FEATURES", "EnsembleResult", "HeightUncertainty", "HeightUncertainty
            "strip_folds",
            "OFFSET", "predict_height_uncertainty", "predict_from_arrays", "roi_height_uncertainty",
            "calibration_metrics", "isotonic_fit", "synthetic_case", "DEFAULT_PRIOR",
-           "attach_to_benchmark"]
+           "attach_to_benchmark", "LocalErrorModel", "fit_local_error_model",
+           "local_error_features"]
 
 FEATURES = ("log_sig_ens", "log_relief", "log_slope_reg", "log_curv", "log_comp_edge",
             "log_dist", "log_cv_rel")
@@ -626,6 +627,147 @@ def calibration_metrics(sigma: np.ndarray, err: np.ndarray, *, k68: float = _GAU
 
 
 # =============================================================================
+# Local error model (default with enough AFM)
+# =============================================================================
+
+def _otsu(v: np.ndarray) -> float:
+    v = v[np.isfinite(v)]
+    hist, edges = np.histogram(v, 256)
+    c = (edges[:-1] + edges[1:]) / 2
+    w = np.cumsum(hist).astype(float)
+    m = np.cumsum(hist * c)
+    wt, mt = w[-1], m[-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        between = (mt * w - m * wt) ** 2 / (w * (wt - w))
+    return float(c[int(np.nanargmax(between[:-1]))])
+
+
+def local_error_features(z_ref: np.ndarray, comp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-pixel features of the expected BSD-height error, and the regional relief.
+
+    Features: log composition-edge strength (Z leaks into the asymmetry at Z steps),
+    log slope of the BSD height, and log(1 + distance to the nearest composition
+    boundary). The regional relief (std of the BSD height in a window of 1/8 of the
+    field) sets the error scale where relief changes across a field.
+    """
+    zf = _fill(z_ref)
+    n = max(zf.shape)
+    w = int(max(16, n // 8))
+    relief = ndimage.gaussian_filter(_local_std(zf, w), max(4, n // 32))
+    lc = np.log(np.clip(_fill(comp), 1e-6, None))
+    cy, cx = np.gradient(ndimage.gaussian_filter(lc, 1.0))
+    edge = ndimage.gaussian_filter(np.hypot(cx, cy), 1.0)
+    gy, gx = np.gradient(ndimage.gaussian_filter(zf, 1.0))
+    slope = np.hypot(gx, gy)
+    ls = ndimage.gaussian_filter(lc, 1.5)
+    lab = ls > _otsu(ls)
+    bnd = lab ^ ndimage.binary_erosion(lab)
+    dist = ndimage.distance_transform_edt(~bnd) if bnd.any() else np.full(zf.shape, float(n))
+    X = np.stack([np.log(edge + 1e-4), np.log(slope + 1e-6), np.log1p(dist)], -1)
+    relief = np.maximum(relief, 0.25 * np.nanmedian(relief)) + 1e-6
+    return X, relief
+
+
+@dataclass
+class LocalErrorModel:
+    """σ = max(c · regional relief, exp(β·f)) with split-conformal multipliers.
+
+    The two terms cover the two failure modes seen on the real PS/LDPE fields with
+    held-out spatial halves: the error scale moves with the relief across a broad field
+    (one half 9 nm, the other 55 nm), and inside a fine field the large errors sit at
+    phase boundaries and on steep slopes. Both are fitted on cross-fitted errors only.
+    """
+
+    c_relief: float = 1.0
+    beta: np.ndarray | None = None
+    mu: np.ndarray | None = None
+    sd: np.ndarray | None = None
+    k68: float = _GAUSS_K68
+    k95: float = _GAUSS_K95
+    ridge: float = 1e-2
+
+    def _edge_sigma(self, X):
+        return np.exp(np.c_[np.ones(len(X)), (X - self.mu) / self.sd] @ self.beta)
+
+    def sigma(self, X: np.ndarray, relief: np.ndarray) -> np.ndarray:
+        return np.maximum(self.c_relief * relief, self._edge_sigma(X))
+
+    def fit(self, X: np.ndarray, relief: np.ndarray, e: np.ndarray,
+            group: np.ndarray | None = None) -> "LocalErrorModel":
+        ok = np.all(np.isfinite(X), 1) & np.isfinite(relief) & np.isfinite(e)
+        X, relief, e = X[ok], relief[ok], e[ok]
+        g = np.zeros(len(e), int) if group is None else np.asarray(group)[ok]
+        # ratio of RMS values, not RMS of the ratio: flat regions (relief near 0) must
+        # not set the scale for the whole field. Per cross-fit split, then the geometric
+        # mean, so one split with a wrong gain does not set the scale alone.
+        ratios = [np.sqrt(np.mean(e[g == k] ** 2) / np.mean(relief[g == k] ** 2))
+                  for k in np.unique(g)]
+        self.c_relief = float(np.exp(np.mean(np.log(np.maximum(ratios, 1e-12)))))
+        self.mu, sd = X.mean(0), X.std(0)
+        self.sd = np.where(sd > 1e-9, sd, np.inf)
+        Z = np.c_[np.ones(len(e)), (X - self.mu) / self.sd]
+        e2 = e ** 2 + 1e-12
+        lam = self.ridge * len(e)
+
+        def nll(b):
+            s = Z @ b
+            r = e2 * np.exp(-2 * s)
+            return (np.sum(s + 0.5 * r) + 0.5 * lam * np.sum(b[1:] ** 2),
+                    Z.T @ (1 - r) + lam * np.r_[0.0, b[1:]])
+
+        b0 = np.zeros(Z.shape[1])
+        b0[0] = 0.5 * np.log(np.mean(e2))
+        self.beta = optimize.minimize(nll, b0, jac=True, method="L-BFGS-B").x
+        z = np.abs(e) / self.sigma(X, relief)
+        self.k68 = float(np.quantile(z, 0.6827))
+        self.k95 = float(np.quantile(z, 0.9545))
+        return self
+
+    def predict_map(self, z_ref: np.ndarray, comp: np.ndarray) -> np.ndarray:
+        X, relief = local_error_features(z_ref, comp)
+        s = self.sigma(X.reshape(-1, X.shape[-1]), relief.ravel()).reshape(relief.shape)
+        return np.where(np.isfinite(z_ref), s, np.nan)
+
+    def to_dict(self) -> dict:
+        return {"model": "max(c*relief, exp(b*[log edge, log slope, log1p dist]))",
+                "c_relief": round(self.c_relief, 5),
+                "beta": [round(float(v), 5) for v in self.beta],
+                "k68": round(self.k68, 4), "k95": round(self.k95, 4)}
+
+
+def fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, *, seed: int = 0,
+                          n_samples: int = 40000, **ens_kw) -> LocalErrorModel:
+    """Fit :class:`LocalErrorModel` on cross-fitted errors inside ``mask``.
+
+    The AFM pixels are cut in half along x and along y; the gain is fitted on each half
+    and the error taken on the other. Errors across both directions matter: one split
+    alone misses the relief change along the other axis of a broad field.
+    """
+    rng = np.random.default_rng(seed + 11)
+    comp = decompose(*[np.asarray(q, float) for q in quads]).composition
+    pairs = []
+    for axis in (1, 0):  # halves along x and along y, each both ways round
+        a, b = split_mask(mask, axis)
+        if a.sum() >= 50 and b.sum() >= 50:
+            pairs += [(a, b), (b, a)]
+    Xs, Rs, Es, Gs = [], [], [], []
+    for k, (tr, te) in enumerate(pairs):
+        ens = bsd_height_ensemble(quads, dx_nm, dy_nm, z_afm, tr, n_members=2,
+                                  seed=seed + k, **ens_kw)
+        e = _err_against_afm(ens.z_ref_nm, z_afm, te)
+        X, relief = local_error_features(ens.z_ref_nm, comp)
+        idx = np.flatnonzero(np.isfinite(e))
+        if idx.size > n_samples // len(pairs):
+            idx = rng.choice(idx, n_samples // len(pairs), replace=False)
+        Xs.append(X.reshape(-1, X.shape[-1])[idx])
+        Rs.append(relief.ravel()[idx])
+        Es.append(e.ravel()[idx])
+        Gs.append(np.full(idx.size, k))
+    return LocalErrorModel().fit(np.concatenate(Xs), np.concatenate(Rs), np.concatenate(Es),
+                                 np.concatenate(Gs))
+
+
+# =============================================================================
 # Prediction for a stack / arrays
 # =============================================================================
 
@@ -674,10 +816,15 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
     preference:
 
     * ``calibrator`` if given (a fitted :class:`HeightUncertaintyCalibrator` or its dict);
-    * ``self_calibrate="auto"`` (default) with at least ``min_afm_px`` AFM pixels: the
-      pooled prior :data:`DEFAULT_PRIOR` with its intercept refitted on this field's
-      cross-fitted AFM errors (pooled shape, this field's scale; the best-transferring
-      protocol in ``tools/uncertainty_report.py``);
+    * ``self_calibrate="auto"`` (default) or ``"local"`` with at least ``min_afm_px``
+      AFM pixels: :class:`LocalErrorModel`, σ = max(c · regional relief, exp(β·f)) on
+      edge / slope / boundary-distance features, fitted on 2-fold cross-fitted errors.
+      On the real PS/LDPE fields with held-out spatial halves it covers 71 % / 91 %
+      (broad) and 61 % / 92 % (fine) at the 68 / 95 % bands and ranks errors at
+      Spearman 0.22 / 0.32, against 53 % / 85 % and 0.06 / 0.05 for the prior map
+      (``tools/sigma_heldout.py``);
+    * ``self_calibrate="prior"``: the pooled prior :data:`DEFAULT_PRIOR` with its
+      intercept refitted on this field's cross-fitted AFM errors (the previous default);
     * ``self_calibrate="full"``: every coefficient fitted on this field alone;
     * otherwise :data:`DEFAULT_PRIOR` unchanged.
 
@@ -695,10 +842,15 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
     if isinstance(calibrator, dict):
         calibrator = HeightUncertaintyCalibrator.from_dict(calibrator)
     how = "user"
+    local = None
     if calibrator is None:
         prior = HeightUncertaintyCalibrator.from_dict(DEFAULT_PRIOR)
         enough = mask.sum() >= min_afm_px
-        if self_calibrate in (True, "auto", "full") and (enough or self_calibrate != "auto"):
+        if self_calibrate in (True, "auto", "local") and (enough or self_calibrate != "auto"):
+            local = fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, seed=seed,
+                                          reg_sigma_px=reg_sigma_px, **ens_kw)
+            how = "local error model (field cross-fit)"
+        elif self_calibrate in ("prior", "full") and (enough or self_calibrate == "full"):
             cf = cross_fit_samples(quads, dx_nm, dy_nm, z_afm, mask, n_members=n_members,
                                    reg_sigma_px=reg_sigma_px, seed=seed, **ens_kw)
             if self_calibrate == "full":
@@ -714,11 +866,17 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
             how = "synthetic prior"
             notes.append("synthetic prior map used as is" + (
                 "" if enough else " (too little AFM to rescale it on this field)"))
-    sigma = calibrator.predict_maps(ens.features)
-    sigma = np.where(np.isfinite(ens.z_ref_nm), sigma, np.nan)
     meta = dict(ens.meta)
+    if local is not None:
+        comp = decompose(*[np.asarray(q, float) for q in quads]).composition
+        sigma = local.predict_map(ens.z_ref_nm, comp)
+        meta["calibrator"] = local.to_dict()
+        calibrator = local
+    else:
+        sigma = calibrator.predict_maps(ens.features)
+        sigma = np.where(np.isfinite(ens.z_ref_nm), sigma, np.nan)
+        meta["calibrator"] = calibrator.to_dict()
     meta["runtime_total_s"] = round(time.perf_counter() - t0, 3)
-    meta["calibrator"] = calibrator.to_dict()
     if len(meta.get("orientation_votes", {})) > 1:
         notes.append(f"quadrant orientation is ambiguous across bootstrap replicates "
                      f"({meta['orientation_votes']}): height is uncertain beyond noise")
