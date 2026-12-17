@@ -639,43 +639,72 @@ def _physics_pq(ctx, cal):
     return invert_quadrant_model(model, ctx.qs, ctx.phases), model
 
 
-def _choose_cutoff(ctx, cal, extra=()) -> float:
-    """Cutoff fraction with the best mean held-out r over halves of ``cal``."""
+# Stacking: the physics height and the plain Frankot-Chellappa height of the raw
+# asymmetries fitted together (two gains + ln C + plane). The quadrant model is fitted
+# to AFM slopes, so it suffers when those slopes are poor (AFM a few pixels off, a small
+# or noisy AFM area, weak topographic contrast, a strong composition leak); the plain
+# height does not depend on them. The stack is used only when the inner cross-check
+# below scores it STACK_MARGIN above the physics height. Synthetic stress sweep (3
+# families x 16 input changes x 2 seeds): 14 cases better, none worse (brass low relief
+# r 0.865 -> 0.895, strong leak 0.894 -> 0.929, polymer 30 % AFM 0.957 -> 0.989);
+# the real package is unchanged, because there the margin is not met.
+STACK_MARGIN = 0.01
+
+
+def _choose_cutoff(ctx, cal, extra=()) -> tuple[float, bool]:
+    """Cutoff fraction and whether to stack, by mean held-out r over halves of ``cal``."""
     pairs = _cal_halves(cal & np.isfinite(ctx.afm))
     if not pairs:
-        return np.inf
+        return np.inf, False
     w = max(cal.shape) * max(ctx.dx, ctx.dy)
-    score = np.zeros(len(PHYSICS_CUTOFFS))
+    nf = len(PHYSICS_CUTOFFS)
+    score = np.zeros(2 * nf)
     for fit, test in pairs:
         (p, q), _ = _physics_pq(ctx, fit)
+        o = ctx.oriented("fc", fit)[1]
         for k, f in enumerate(PHYSICS_CUTOFFS):
             z = frankot_chellappa_tikhonov(p, q, ctx.dx, ctx.dy, cutoff=w * f)
-            pred, _ = _fit_bases([z, *extra], ctx.afm, fit)
-            r = heldout_metrics(pred, ctx.afm, [test])["pearson_r"]
-            score[k] += -1.0 if r is None or not np.isfinite(r) else r
+            zf = ctx.z("fc", o, w * f if np.isfinite(f) else np.inf)
+            for j, bases in enumerate(([z], [z, zf])):
+                pred, _ = _fit_bases([*bases, *extra], ctx.afm, fit)
+                r = heldout_metrics(pred, ctx.afm, [test])["pearson_r"]
+                score[j * nf + k] += -1.0 if r is None or not np.isfinite(r) else r
     score /= len(pairs)
-    k = int(np.argmax(score))
-    return float(PHYSICS_CUTOFFS[k]) if score[k] > score[0] + CUTOFF_MARGIN else np.inf
+    k = int(np.argmax(score[:nf]))
+    if score[k] <= score[0] + CUTOFF_MARGIN:
+        k = 0
+    ks = nf + int(np.argmax(score[nf:]))
+    if score[ks] > score[k] + STACK_MARGIN:
+        return float(PHYSICS_CUTOFFS[ks - nf]), True
+    return float(PHYSICS_CUTOFFS[k]), False
 
 
 def _physics_slopes(ctx, cal, extra=()):
-    f = _choose_cutoff(ctx, cal, extra)
+    """Physics height, quadrant model, cutoff, and the extra stacked bases (may be [])."""
+    f, stack = _choose_cutoff(ctx, cal, extra)
     (p, q), model = _physics_pq(ctx, cal)
     w = max(p.shape) * max(ctx.dx, ctx.dy)
-    return frankot_chellappa_tikhonov(p, q, ctx.dx, ctx.dy, cutoff=w * f), model, f
+    z = frankot_chellappa_tikhonov(p, q, ctx.dx, ctx.dy, cutoff=w * f)
+    more = []
+    if stack:
+        o = ctx.oriented("fc", cal)[1]
+        more = [ctx.z("fc", o, w * f if np.isfinite(f) else np.inf)]
+    return z, model, f, more
 
 
 def _m_physics(ctx, cal):
-    z, model, f = _physics_slopes(ctx, cal)
-    pred, coef = _fit_bases([z], ctx.afm, cal)
-    return pred, {"gain": float(coef[0]), "cutoff_frac": f,
+    z, model, f, more = _physics_slopes(ctx, cal)
+    pred, coef = _fit_bases([z, *more], ctx.afm, cal)
+    return pred, {"gain": float(coef[0]), "cutoff_frac": f, "stacked_fc": bool(more),
                   "phases": sorted(k for k in model.weights if k >= 0)}
 
 
 def _m_physics_lnc(ctx, cal):
-    z, model, f = _physics_slopes(ctx, cal, extra=(ctx.lnc,))
-    pred, coef = _fit_bases([z, ctx.lnc], ctx.afm, cal)
-    return pred, {"gain": float(coef[0]), "lnC_nm": float(coef[1]), "cutoff_frac": f,
+    z, model, f, more = _physics_slopes(ctx, cal, extra=(ctx.lnc,))
+    bases = [z, *more, ctx.lnc]
+    pred, coef = _fit_bases(bases, ctx.afm, cal)
+    return pred, {"gain": float(coef[0]), "lnC_nm": float(coef[len(bases) - 1]),
+                  "cutoff_frac": f, "stacked_fc": bool(more),
                   "phases": sorted(k for k in model.weights if k >= 0)}
 
 
@@ -688,8 +717,8 @@ HEIGHT_METHODS = {
     "linear": (_m_linear, "learned linear model: gain·z_FC + c·ln C + plane"),
     "physics": (_m_physics, "per-phase quadrant response model inverted for slopes, FC, gain"),
     "physics_lnC": (_m_physics_lnc, "per-phase quadrant response model + c·ln C, long "
-                                   "wavelengths damped when a cross-check inside the "
-                                   "calibration pixels says so"),
+                                   "wavelengths damped and the plain FC height stacked in "
+                                   "when a cross-check inside the calibration pixels says so"),
 }
 DEFAULT_METHOD = "physics_lnC"
 
