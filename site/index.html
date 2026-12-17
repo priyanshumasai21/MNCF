@@ -408,7 +408,7 @@ const stats = [
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
   ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['191', 'unit tests; 14 output checks per real sample']
+  ['193', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
@@ -496,7 +496,7 @@ const lim = [
   ['One placement by vote', 'Polymer broad-area AFM: height references disagree by 0.73 µm; FIRE maps settle it 2–0 (confidence 0.4)', 'Landmark check with the instrument team'],
   ['SEM times unrecorded', 'The package times AFM and EDS but not SEM zooms, so those stay estimates', 'Log dwell times at acquisition'],
   ['SEM twin not live', 'The whole loop now runs on the live SPM twin; the EDMORE SEM adapter is tested on a fake API only', 'Run it against the EDMORE app'],
-  ['Polymer planning gap', 'Action values are now learned on brass, polymer and wire; on the polymer the learned planner scores 0.843, still worse than point EDS on every ROI (0.808; lower is better)', 'Teach the planner when a long point spectrum beats the survey']
+  ['Polymer planning (fixed)', 'The planner now beats point EDS on all 8 polymer phantoms (0.725 vs 0.796; was 0.918 vs 0.808). Two fixes: zoom BSD frames no longer carry the brass composition leak, and an EDS map below its detection limit (Currie 1968) no longer counts as evidence against EDS', 'Check the detection limit on real polymer spectra']
 ];
 $('limtable').innerHTML = lim.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' class="k"'}>${esc(c)}</td>`).join('')}</tr>`).join('');
 
