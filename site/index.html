@@ -330,7 +330,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
    <h3>Closed loop: plan → measure → re-plan</h3>
    <p class="note">Overall error against hidden ground truth after 90 minutes (start = 1, lower is better), mean of six brass phantoms.</p>
    <div class="bars" id="loop"></div>
-   <p class="note" style="margin-top:12px">The budget-aware planner beats point EDS on every ROI on all six phantoms, by small margins (0.005–0.026). Learned action values improve it further on held-out phantoms (0.785 → 0.745); for the stop-early planner they do not transfer, so it keeps hand-set values.</p>
+   <p class="note" style="margin-top:12px">The budget-aware planner beats point EDS on every ROI on all six phantoms, by small margins (0.005–0.026). Learned action values improve it further on held-out phantoms (0.785 → 0.745); a stop rule that ranks by gain per minute among the actions worth their time now lets the stop-early planner use them too (0.98 → 0.77 on Nb3Sn).</p>
   </div>
   <figure style="margin:0" class="card">
    <img src="img/closed-loop.webp" width="1600" height="667" loading="lazy" alt="Line charts of error against instrument time for each policy, and the planner's own uncertainty falling over time">
@@ -408,7 +408,7 @@ const stats = [
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
   ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['197', 'unit tests; 14 output checks per real sample']
+  ['198', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
@@ -496,6 +496,7 @@ const lim = [
   ['One placement by vote (scored)', 'Polymer broad-area AFM: height references disagree by 0.66 µm; FIRE maps side 2–0 with our placement. Agreement is now scored by an a contrario test checked on 70 deliberately wrong registrations: confidence 0.4 → 0.91', 'Landmark check with the instrument team'],
   ['SEM times unrecorded', 'The package times AFM and EDS but not SEM zooms, so those stay estimates', 'Log dwell times at acquisition'],
   ['SEM twin not live', 'The whole loop now runs on the live SPM twin; the EDMORE SEM adapter is tested on a fake API only', 'Run it against the EDMORE app'],
+  ['Stop-early planner with learned values (fixed)', 'Learned action values made the stop-early planner the worst policy (0.84–0.98): it booked the slowest, largest-gain AFM scan first. Re-tuning its penalty did not transfer. It now takes the best gain per minute among actions worth their time (cost-benefit greedy, Krause & Guestrin 2005), which brings it to 0.68–0.77, better on 12 of 12 held-out phantoms', 'With hand-set values it now stops later (uses more of the session); learned values stay opt-in because they come from synthetic phantoms'],
   ['Real detector effects (fixed)', 'Phantoms with quadrant gain, vignetting, channelling and charging dropped BSD height to r 0.32–0.38, and charging gave a confidently wrong AFM placement on one phantom (28 µm off at confidence 0.82). A cross-validated flat-field correction and placement trust inherited from the reference maps bring them back to r 0.89–0.97', 'A fixed sample bowl and vignetting look the same over a small field'],
   ['Polymer planning (fixed)', 'The planner now beats point EDS on all 8 polymer phantoms (0.725 vs 0.796; was 0.918 vs 0.808). Two fixes: zoom BSD frames no longer carry the brass composition leak, and an EDS map below its detection limit (Currie 1968) no longer counts as evidence against EDS', 'Check the detection limit on real polymer spectra']
 ];
