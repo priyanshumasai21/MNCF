@@ -218,7 +218,7 @@ construction. A prior like that depends on the sample, so it is not applied.
 | Group | Round 1 | Round 2 |
 |---|---|---|
 | Stress, dev seeds (3 × 20 conditions) | 0.974, 294/297 | 0.989, 297/297 |
-| Stress, held-out seeds (3 × 20 conditions) | 0.973, 290/297 | **0.987, 295/297** |
+| Stress, held-out seeds (3 × 20 conditions) | 0.973, 290/297 | **0.988, 297/297** |
 | Held-out offset checks wrong (of 120) | 3 (all flagged) | **0** |
 | Confidently wrong offsets | 0 | 0 |
 | Published sets (8) | 0.983 | 0.983 (every set identical) |
@@ -228,14 +228,23 @@ construction. A prior like that depends on the sample, so it is not applied.
 No condition in any group scored lower. Held-out changes per condition: few Zn 0.962 → 0.982, mostly Zn
 0.930 → 0.983, 5 % EDS counts 0.945 → 0.961, single BSD 0.790 → 0.985.
 
+**Phase map under strong shading.** Two held-out sets (shading seed 701, 0.818; combined seed 701, 0.834)
+failed the phase-map check. The shading fit (phase step × label + quadratic trend, on log brightness) is solved
+by alternating the fit and an Otsu split, and it depends on the first split. With a strong gradient the first
+split follows the gradient, not the phases, and the fit never leaves it. The fix runs the same fit from three
+starts (the raw image, and the image minus a 32 px and a 64 px blur) and keeps the one with the smallest
+residual. Over 20 dev seeds the shading case went 0.984 (worst 0.928) → 0.9999 (worst 1), with clean, few-Zn,
+mostly-Zn, fine-grain, 8-bit and combined unchanged. A high-pass start alone was rejected: it cost clean images
+(worst 0.929). Held-out: shading 0.995 and combined 0.969, both 15/15; all 297 checks now pass.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
   reported with confidence 0 ("no reliable match"), not with a guessed offset.
 - **Height up vs down without an AFM or a known detector side.** No image-only method can decide it (see
   section 5). The workbench says so and shows the detector positions it found, so one known side fixes it.
-- **Shading and the combined case.** On the held-out seeds one shading set (0.818) and one combined set (0.834)
-  still fail the phase-map check. These are the only two held-out failures left, of 297 checks.
+- **Single-phase fields.** If a field is all one phase there is no phase map to find; one such extra phantom in
+  the shading experiments scored 0.5 on the phase check. All 297 held-out stress checks pass.
 - **The AFM boundary feature assumes relief at phase boundaries**, which polished and etched multi-phase samples
   usually have. Where it is absent the composition feature alone still matches, as before.
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
