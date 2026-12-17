@@ -668,6 +668,9 @@ def local_error_features(z_ref: np.ndarray, comp: np.ndarray) -> tuple[np.ndarra
     return X, relief
 
 
+K_MODE = "max"  # band width from the worst cross-fit split (see fit)
+
+
 @dataclass
 class LocalErrorModel:
     """σ = max(c · regional relief, exp(β·f)) with split-conformal multipliers.
@@ -719,8 +722,15 @@ class LocalErrorModel:
         b0[0] = 0.5 * np.log(np.mean(e2))
         self.beta = optimize.minimize(nll, b0, jac=True, method="L-BFGS-B").x
         z = np.abs(e) / self.sigma(X, relief)
-        self.k68 = float(np.quantile(z, 0.6827))
-        self.k95 = float(np.quantile(z, 0.9545))
+        ks = [(np.quantile(z[g == k], 0.6827), np.quantile(z[g == k], 0.9545))
+              for k in np.unique(g)]
+        if K_MODE == "max":
+            self.k68, self.k95 = (float(max(k[i] for k in ks)) for i in (0, 1))
+        elif K_MODE == "mean":
+            self.k68, self.k95 = (float(np.mean([k[i] for k in ks])) for i in (0, 1))
+        else:
+            self.k68 = float(np.quantile(z, 0.6827))
+            self.k95 = float(np.quantile(z, 0.9545))
         return self
 
     def predict_map(self, z_ref: np.ndarray, comp: np.ndarray) -> np.ndarray:
@@ -819,9 +829,9 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
     * ``self_calibrate="auto"`` (default) or ``"local"`` with at least ``min_afm_px``
       AFM pixels: :class:`LocalErrorModel`, σ = max(c · regional relief, exp(β·f)) on
       edge / slope / boundary-distance features, fitted on 2-fold cross-fitted errors.
-      On the real PS/LDPE fields with held-out spatial halves it covers 71 % / 91 %
-      (broad) and 61 % / 92 % (fine) at the 68 / 95 % bands and ranks errors at
-      Spearman 0.22 / 0.32, against 53 % / 85 % and 0.06 / 0.05 for the prior map
+      On the real PS/LDPE fields with held-out spatial halves it covers 74 % / 92 %
+      (broad) and 71 % / 96 % (fine) at the 68 / 95 % bands and ranks errors at
+      Spearman 0.17 / 0.32, against 51 % / 84 %, 67 % / 95 % and 0.06 / 0.06 for the prior map
       (``tools/sigma_heldout.py``);
     * ``self_calibrate="prior"``: the pooled prior :data:`DEFAULT_PRIOR` with its
       intercept refitted on this field's cross-fitted AFM errors (the previous default);
