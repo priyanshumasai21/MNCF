@@ -190,11 +190,11 @@ footer a{color:#C9D3E3}
  <p>Use your own files, or start with the synthetic brass sample (its true offsets are known, so you can see how close the workbench gets). Each file is one 2-D channel. The role is guessed from the file name; change it if it is wrong.</p>
  <div class="grid g2" style="margin-top:16px">
   <label class="drop" id="drop" tabindex="0">
-   <input type="file" id="file" multiple accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,.npy,.csv,.txt,.zip,.json">
+   <input type="file" id="file" multiple>
    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
    <b>Drop files here, or click to choose</b>
    <span class="muted" style="display:block">A whole test-set <code>.zip</code> works too. Add a <code>truth.json</code> (and optional <code>truth_height</code> / <code>truth_composition</code> maps) to have the results scored against the correct answer.</span>
-   <span class="muted">Uncompressed TIFF (8/16/32-bit), NumPy .npy (2-D) or CSV matrices keep full precision. PNG/JPG are read as 8-bit: fine for SE, too coarse for BSD quadrants.</span>
+   <span class="muted">TIFF (8/16/32-bit; uncompressed, LZW, Deflate or PackBits; strips or tiles), NumPy .npy (2-D) or CSV matrices keep full precision. PNG/JPG are read as 8-bit: fine for SE, too coarse for BSD quadrants. Vendor formats (HDF5, DM4, SXM, IBW…) need exporting first, or the Python pipeline.</span>
   </label>
   <div class="card">
    <h3>No data to hand?</h3>
@@ -411,12 +411,21 @@ function paintClasses(canvas, cls, base) {
 }
 
 /* ---------- loading ---------- */
+// formats that need the Python pipeline (or an export) rather than the browser
+const DESKTOP_ONLY = { h5: 'HDF5', hdf5: 'HDF5', he5: 'HDF5', nxs: 'NeXus', emd: 'EMD (HDF5)', dm3: 'Gatan DM3', dm4: 'Gatan DM4',
+  sxm: 'Nanonis SXM', ibw: 'Igor IBW', gwy: 'Gwyddion', spm: 'Bruker SPM', nid: 'Nanosurf NID', mi: 'Agilent MI', '000': 'Bruker NanoScope',
+  bcf: 'Bruker BCF', spx: 'Bruker SPX', msa: 'EMSA spectrum', emsa: 'EMSA spectrum', rpl: 'Ripple', raw: 'raw binary', fsexp: 'FusionScope experiment',
+  mrc: 'MRC', ser: 'TIA SER', emi: 'TIA EMI', czi: 'Zeiss CZI', lif: 'Leica LIF', nd2: 'Nikon ND2', oir: 'Olympus OIR', pdf: 'PDF', docx: 'Word', xlsx: 'Excel' };
 async function readFile(file) {
   const ext = file.name.toLowerCase().split('.').pop();
+  const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  if (C.isTiff(head)) return C.parseTiffAsync(await file.arrayBuffer());   // any extension, incl. instrument TIFFs
   if (ext === 'npy') return C.parseNpy(await file.arrayBuffer());
-  if (ext === 'tif' || ext === 'tiff') return C.parseTiff(await file.arrayBuffer());
-  if (ext === 'csv' || ext === 'txt') return C.parseCsv(await file.text());
-  const bmp = await createImageBitmap(file);
+  if (ext === 'csv' || ext === 'txt' || ext === 'tsv' || ext === 'asc' || ext === 'dat') return C.parseCsv(await file.text());
+  if (DESKTOP_ONLY[ext]) throw new Error(`${DESKTOP_ONLY[ext]} files are not read in the browser: export the image as TIFF, PNG, .npy or CSV, or run the Python pipeline (python evaluate.py --data <folder>)`);
+  let bmp;
+  try { bmp = await createImageBitmap(file); }
+  catch { throw new Error(`not an image the browser can read (.${ext}): export it as TIFF, PNG, .npy or CSV`); }
   const cv = new OffscreenCanvas(bmp.width, bmp.height), ctx = cv.getContext('2d');
   ctx.drawImage(bmp, 0, 0);
   const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data, out = new Float32Array(bmp.width * bmp.height);
@@ -431,7 +440,7 @@ function addChannel(name, data, w, h, note = '', role) {
   channels.push({ id: nextId++, name, w, h, raw: data, grid: C.resample(data, w, h), role: role || C.guessRole(name), note, st });
 }
 async function handleFiles(list) {
-  const msgs = [], items = [], info = [];
+  const msgs = [], items = [], info = [], before = channels.length;
   for (const f of list) {   // expand zips first
     if (/\.zip$/i.test(f.name)) {
       try { for (const e of await C.unzip(await f.arrayBuffer())) items.push(new File([e.data], e.name.split('/').pop())); info.push(`opened ${f.name}`); }
@@ -454,7 +463,10 @@ async function handleFiles(list) {
     } catch (e) { msgs.push(`${f.name}: ${e.message}`); }
   }
   renderChannels();
-  setMsg('loadMsg', msgs.length ? 'Could not read: ' + msgs.join(' · ') : (info.length ? info.join(' · ') + '.' : ''), msgs.length > 0);
+  const added = channels.length - before;
+  if (added > 0) info.push(`${added} channel${added > 1 ? 's' : ''} added`);
+  setMsg('loadMsg', (msgs.length ? 'Could not read: ' + msgs.join(' · ') + (info.length ? ' · ' : '') : '') + (info.length ? info.join(' · ') + '.' : ''), msgs.length > 0);
+  $('loadMsg').scrollIntoView({ behavior: 'smooth', block: 'center' });   // the result sits below the test-set table
 }
 // truth: {afmUm, edsUm, fieldUm, height?, comp?, source}; maps can also come from TRUE_HEIGHT / TRUE_COMP channels
 function setTruth(t, source) {

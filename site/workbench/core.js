@@ -954,43 +954,158 @@ export function guessRole(name) {
   return 'other';
 }
 
-/* ---------- baseline TIFF (uncompressed, 8/16/32-bit grey or RGB) ---------- */
-export function parseTiff(buf) {
+/* ---------- TIFF: 8/16/32/64-bit grey or RGB; strips or tiles; uncompressed, LZW,
+   Deflate (async only) or PackBits; horizontal and floating-point predictors ---------- */
+function tiffLayout(buf) {
   const dv = new DataView(buf);
   const le = dv.getUint16(0) === 0x4949;
   if (!le && dv.getUint16(0) !== 0x4D4D) throw new Error('not a TIFF file');
-  if (dv.getUint16(2, le) === 43) throw new Error('BigTIFF is not supported here: save as PNG or .npy');
+  if (dv.getUint16(2, le) === 43) throw new Error('BigTIFF is not supported here: save as ordinary TIFF, PNG or .npy');
   const ifd = dv.getUint32(4, le), cnt = dv.getUint16(ifd, le), tags = {};
-  const sz = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 };
+  const sz = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 16: 8 };
   for (let i = 0; i < cnt; i++) {
     const e = ifd + 2 + i * 12, tag = dv.getUint16(e, le), type = dv.getUint16(e + 2, le), n = dv.getUint32(e + 4, le);
     const bytes = (sz[type] || 1) * n, off = bytes <= 4 ? e + 8 : dv.getUint32(e + 8, le), vals = [];
-    for (let k = 0; k < Math.min(n, 1 << 16); k++) {
+    if (off + bytes > buf.byteLength) continue;  // damaged or private tag: skip it
+    for (let k = 0; k < Math.min(n, 1 << 20); k++) {
       const o = off + k * (sz[type] || 1);
       vals.push(type === 3 ? dv.getUint16(o, le) : type === 4 ? dv.getUint32(o, le) : type === 11 ? dv.getFloat32(o, le) : dv.getUint8(o));
     }
     tags[tag] = vals;
   }
-  const w = tags[256][0], h = tags[257][0], bps = (tags[258] || [8])[0], comp = (tags[259] || [1])[0];
-  const spp = (tags[277] || [1])[0], fmt = (tags[339] || [1])[0];
-  if (comp !== 1) throw new Error('compressed TIFF (code ' + comp + '): save it uncompressed, or as PNG / .npy');
-  if (tags[322]) throw new Error('tiled TIFF is not supported here: save as PNG or .npy');
-  const offs = tags[273], bpp = bps / 8, out = new Float32Array(w * h);
-  let p = 0;
-  const rd = bps === 8 ? o => dv.getUint8(o) : bps === 16 ? (fmt === 2 ? o => dv.getInt16(o, le) : o => dv.getUint16(o, le))
-    : bps === 32 ? (fmt === 3 ? o => dv.getFloat32(o, le) : fmt === 2 ? o => dv.getInt32(o, le) : o => dv.getUint32(o, le))
-    : bps === 64 && fmt === 3 ? o => dv.getFloat64(o, le) : null;
-  if (!rd) throw new Error(bps + '-bit TIFF is not supported');
-  const counts = tags[279] || [w * h * spp * bpp];
-  for (let s = 0; s < offs.length && p < w * h; s++) {
-    const px = Math.floor(counts[s] / (bpp * spp));
-    for (let k = 0; k < px && p < w * h; k++, p++) {
-      let v = 0;
-      for (let c = 0; c < Math.min(spp, 3); c++) v += rd(offs[s] + (k * spp + c) * bpp);
-      out[p] = v / Math.min(spp, 3);
+  if (!tags[256] || !tags[257]) throw new Error('TIFF without image size');
+  const L = { dv, le, w: tags[256][0], h: tags[257][0], bps: (tags[258] || [8])[0], comp: (tags[259] || [1])[0],
+    spp: (tags[277] || [1])[0], fmt: (tags[339] || [1])[0], pred: (tags[317] || [1])[0], planar: (tags[284] || [1])[0] };
+  L.tiled = !!tags[322];
+  if (L.tiled) { L.cw = tags[322][0]; L.ch = tags[323][0]; L.offs = tags[324] || tags[273]; L.counts = tags[325] || tags[279]; }
+  else { L.cw = L.w; L.ch = Math.min((tags[278] || [L.h])[0], L.h); L.offs = tags[273]; L.counts = tags[279]; }
+  if (!L.offs) throw new Error('TIFF without image data offsets');
+  if (!L.counts) L.counts = L.offs.map(() => L.cw * L.ch * L.spp * L.bps / 8);
+  if (![1, 5, 8, 32946, 32773].includes(L.comp)) {
+    const names = { 7: 'JPEG', 6: 'old JPEG', 34712: 'JPEG 2000', 50000: 'Zstandard', 34925: 'LZMA', 2: 'CCITT', 3: 'CCITT', 4: 'CCITT' };
+    throw new Error(`TIFF compression ${names[L.comp] || 'code ' + L.comp} is not supported here: save as uncompressed or LZW TIFF, PNG or .npy`);
+  }
+  return L;
+}
+function lzwDecode(src, expected) {
+  const pre = new Int32Array(4096), suf = new Uint8Array(4096), len = new Int32Array(4096);
+  for (let i = 0; i < 256; i++) { pre[i] = -1; suf[i] = i; len[i] = 1; }
+  let out = new Uint8Array(Math.max(expected, 1024)), op = 0, bit = 0, width = 9, next = 258, prev = -1;
+  const total = src.length * 8;
+  const read = () => {
+    if (bit + width > total) return 257;
+    let v = 0;
+    for (let k = 0; k < width; k++, bit++) v = (v << 1) | ((src[bit >> 3] >> (7 - (bit & 7))) & 1);
+    return v;
+  };
+  const emit = c => {
+    const n = len[c];
+    if (op + n > out.length) { const o2 = new Uint8Array(Math.max(out.length * 2, op + n)); o2.set(out); out = o2; }
+    for (let k = n - 1, x = c; k >= 0; k--, x = pre[x]) out[op + k] = suf[x];
+    op += n;
+  };
+  const first = c => { while (pre[c] >= 0) c = pre[c]; return suf[c]; };
+  for (;;) {
+    const code = read();
+    if (code === 257) break;
+    if (code === 256) { width = 9; next = 258; prev = -1; continue; }
+    if (prev < 0) { if (code > 255) throw new Error('damaged LZW data'); emit(code); prev = code; continue; }
+    if (code < next) {
+      emit(code);
+      if (next < 4096) { pre[next] = prev; suf[next] = first(code); len[next] = len[prev] + 1; next++; }
+    } else if (code === next) {
+      if (next < 4096) { pre[next] = prev; suf[next] = first(prev); len[next] = len[prev] + 1; next++; }
+      emit(code);
+    } else throw new Error('damaged LZW data');
+    prev = code;
+    if (next + 1 >= (1 << width) && width < 12) width++;   // TIFF "early change"
+  }
+  return out.subarray(0, op);
+}
+function packBitsDecode(src, expected) {
+  const out = new Uint8Array(expected); let i = 0, o = 0;
+  while (i < src.length && o < expected) {
+    const n = (src[i] << 24) >> 24; i++;
+    if (n >= 0) { for (let k = 0; k <= n && o < expected; k++) out[o++] = src[i++]; }
+    else if (n !== -128) { const v = src[i++]; for (let k = 0; k < 1 - n && o < expected; k++) out[o++] = v; }
+  }
+  return out;
+}
+async function inflate(src) {
+  return new Uint8Array(await new Response(new Blob([src]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+}
+function tiffDecode(L, raws) {
+  const { w, h, bps, spp, fmt, le, pred, planar, cw, ch } = L, bpb = bps / 8;
+  const sppC = planar === 2 ? 1 : spp;   // planar: the first plane only
+  const rdF = bps === 8 ? (d, o) => d.getUint8(o) : bps === 16 ? (fmt === 2 ? (d, o) => d.getInt16(o, le) : (d, o) => d.getUint16(o, le))
+    : bps === 32 ? (fmt === 3 ? (d, o) => d.getFloat32(o, le) : fmt === 2 ? (d, o) => d.getInt32(o, le) : (d, o) => d.getUint32(o, le))
+    : bps === 64 && fmt === 3 ? (d, o) => d.getFloat64(o, le) : null;
+  if (!rdF) throw new Error(bps + '-bit TIFF is not supported');
+  const out = new Float32Array(w * h), across = Math.ceil(w / cw), nc = Math.min(3, sppC);
+  const perPlane = across * Math.ceil(h / ch);
+  for (let c = 0; c < Math.min(raws.length, perPlane); c++) {
+    let u8 = raws[c];
+    const x0 = (c % across) * cw, y0 = Math.floor(c / across) * ch;
+    const rows = L.tiled ? ch : Math.min(ch, h - y0), rowLen = cw * sppC;
+    if (pred === 3 && fmt === 3) {   // floating-point predictor: byte-wise differencing, then byte planes (most significant first)
+      const rb = rowLen * bpb, fixed = new Uint8Array(u8.length);
+      for (let r = 0; r < rows; r++) {
+        const s = r * rb;
+        for (let k = 1; k < rb && s + k < u8.length; k++) u8[s + k] = (u8[s + k] + u8[s + k - 1]) & 255;
+        for (let i = 0; i < rowLen; i++) for (let b = 0; b < bpb; b++) {
+          const src = s + b * rowLen + i, dst = s + i * bpb + (le ? bpb - 1 - b : b);
+          if (src < u8.length) fixed[dst] = u8[src];
+        }
+      }
+      u8 = fixed;
+    }
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const hor = pred === 2 && fmt !== 3;
+    const prevS = new Float64Array(sppC);
+    for (let r = 0; r < rows; r++) {
+      const y = y0 + r;
+      for (let i = 0; i < cw; i++) {
+        let v = 0;
+        for (let s = 0; s < sppC; s++) {
+          const o = ((r * cw + i) * sppC + s) * bpb;
+          if (o + bpb > u8.length) continue;
+          let x = rdF(dv, o);
+          if (hor) {   // horizontal differencing, wrapped to the sample width
+            if (i > 0) { x = x + prevS[s]; if (fmt !== 3) { const m = 2 ** bps; x = ((x % m) + m) % m; if (fmt === 2 && x >= m / 2) x -= m; } }
+            prevS[s] = x;
+          }
+          if (s < nc) v += x;
+        }
+        const xx = x0 + i;
+        if (y < h && xx < w) out[y * w + xx] = v / nc;
+      }
     }
   }
-  return { data: out, w, h, note: spp > 1 ? 'colour TIFF averaged to grey' : '' };
+  const notes = [];
+  if (spp > 1) notes.push(planar === 2 ? 'planar colour TIFF: first plane used' : 'colour TIFF averaged to grey');
+  if (L.comp !== 1) notes.push({ 5: 'LZW', 8: 'Deflate', 32946: 'Deflate', 32773: 'PackBits' }[L.comp] + ' TIFF');
+  return { data: out, w, h, note: notes.join('; ') };
+}
+function tiffChunks(L, buf) {
+  const u8 = new Uint8Array(buf), expected = L.cw * L.ch * (L.planar === 2 ? 1 : L.spp) * L.bps / 8;
+  return L.offs.map((o, k) => ({ raw: u8.slice(o, o + L.counts[k]), expected }));
+}
+export function parseTiff(buf) {
+  const L = tiffLayout(buf);
+  if (L.comp === 8 || L.comp === 32946) throw new Error('Deflate TIFF needs parseTiffAsync');
+  const raws = tiffChunks(L, buf).map(({ raw, expected }) =>
+    L.comp === 5 ? lzwDecode(raw, expected) : L.comp === 32773 ? packBitsDecode(raw, expected) : raw);
+  return tiffDecode(L, raws);
+}
+export async function parseTiffAsync(buf) {
+  const L = tiffLayout(buf);
+  if (L.comp !== 8 && L.comp !== 32946) return parseTiff(buf);
+  const raws = [];
+  for (const { raw } of tiffChunks(L, buf)) raws.push(await inflate(raw));
+  return tiffDecode(L, raws);
+}
+export function isTiff(u8) {
+  return u8.length > 4 && ((u8[0] === 0x49 && u8[1] === 0x49 && u8[2] === 42 && u8[3] === 0) || (u8[0] === 0x4D && u8[1] === 0x4D && u8[2] === 0 && (u8[3] === 42 || u8[3] === 43)));
 }
 
 /* ---------- stored (uncompressed) ZIP ---------- */
