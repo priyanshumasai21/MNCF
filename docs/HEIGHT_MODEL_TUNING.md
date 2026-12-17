@@ -238,3 +238,18 @@ The neighbouring windows (100 and 150 px) give the same picture, so the result d
 hinge on the exact length. A length estimated from the training half's residual
 correlation was tried too: on the two hardest folds the training half is flat (8–11 px),
 so it misses exactly where it is needed. Synthetic phantoms: under 0.3 % change.
+
+
+## Update: checked against an external held-out report (17 Dec 2026)
+
+A team results report (Colab, repo at 31c8910, 4 held-out halves) found that no learned
+model (U-Net, physics + network hybrid, tuned hybrid, 5-member ensemble) beats the physics
+model beyond the fold spread, that AFM line cleaning changes nothing, and that a
+brass-calibrated physics model gets the polymer relief the right way round with no
+polymer AFM. Each idea was re-tested here on the current model:
+
+| Idea from the report | Held-out result here | Shipped |
+|---|---|---|
+| Quadrant orientation transfers between fields of one detector | With no AFM the default orientation gave polymer r −0.48 (broad) / −0.26 (fine); the orientation learned on brass gives +0.48 / +0.26, the same as the polymer's own AFM choice | Yes: `orientation_prior` in the pipeline, `FUSIONSCOPE_QUADRANT_ORIENTATION` |
+| σ from a learned error model with ln C features | Current σ already ranks fine-field errors better (Spearman 0.32 vs the report's 0.24) and covers 71 % / 96 % (report 64 % / 89 %). Adding ln C: fine interval score −0.2 % / −1.7 %, broad +0.0 % / +2.2 %, brass σ explodes outside its range; ln C + phase mixing: fine 95 % −7 %, broad +6 % / +9 % | No |
+| Learned height models, AFM cleaning | Report: ties the physics model within the fold spread | No (nothing to gain) |
