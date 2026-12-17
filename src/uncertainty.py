@@ -669,6 +669,11 @@ def local_error_features(z_ref: np.ndarray, comp: np.ndarray) -> tuple[np.ndarra
 
 
 K_MODE = "max"  # band width from the worst cross-fit split (see fit)
+# Applicability domain: pixels whose regional BSD relief exceeds this quantile of the
+# relief seen in the cross-fit calibration errors are flagged as extrapolated, and σ is
+# widened there by (relief / limit) ** EXTRAP_GAMMA.
+EXTRAP_QUANTILE = 0.99
+EXTRAP_GAMMA = 0.5
 
 
 @dataclass
@@ -688,12 +693,22 @@ class LocalErrorModel:
     k68: float = _GAUSS_K68
     k95: float = _GAUSS_K95
     ridge: float = 1e-2
+    relief_cal: float = np.inf  # applicability-domain limit (nm of regional relief)
 
     def _edge_sigma(self, X):
         return np.exp(np.c_[np.ones(len(X)), (X - self.mu) / self.sd] @ self.beta)
 
-    def sigma(self, X: np.ndarray, relief: np.ndarray) -> np.ndarray:
+    def _base_sigma(self, X: np.ndarray, relief: np.ndarray) -> np.ndarray:
         return np.maximum(self.c_relief * relief, self._edge_sigma(X))
+
+    def sigma(self, X: np.ndarray, relief: np.ndarray) -> np.ndarray:
+        """σ, widened by (relief / limit) ** EXTRAP_GAMMA outside the calibrated range."""
+        widen = np.maximum(1.0, relief / self.relief_cal) ** EXTRAP_GAMMA
+        return self._base_sigma(X, relief) * widen
+
+    def extrapolated(self, relief: np.ndarray) -> np.ndarray:
+        """True where the relief is beyond anything the calibration errors covered."""
+        return np.asarray(relief) > self.relief_cal
 
     def fit(self, X: np.ndarray, relief: np.ndarray, e: np.ndarray,
             group: np.ndarray | None = None) -> "LocalErrorModel":
@@ -721,7 +736,8 @@ class LocalErrorModel:
         b0 = np.zeros(Z.shape[1])
         b0[0] = 0.5 * np.log(np.mean(e2))
         self.beta = optimize.minimize(nll, b0, jac=True, method="L-BFGS-B").x
-        z = np.abs(e) / self.sigma(X, relief)
+        self.relief_cal = float(np.quantile(relief, EXTRAP_QUANTILE))
+        z = np.abs(e) / self._base_sigma(X, relief)
         ks = [(np.quantile(z[g == k], 0.6827), np.quantile(z[g == k], 0.9545))
               for k in np.unique(g)]
         if K_MODE == "max":
@@ -734,15 +750,23 @@ class LocalErrorModel:
         return self
 
     def predict_map(self, z_ref: np.ndarray, comp: np.ndarray) -> np.ndarray:
+        return self.predict_maps(z_ref, comp)[0]
+
+    def predict_maps(self, z_ref: np.ndarray, comp: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """σ map and the extrapolation mask (both NaN / False outside the BSD height)."""
         X, relief = local_error_features(z_ref, comp)
         s = self.sigma(X.reshape(-1, X.shape[-1]), relief.ravel()).reshape(relief.shape)
-        return np.where(np.isfinite(z_ref), s, np.nan)
+        ok = np.isfinite(z_ref)
+        return np.where(ok, s, np.nan), ok & self.extrapolated(relief)
 
     def to_dict(self) -> dict:
         return {"model": "max(c*relief, exp(b*[log edge, log slope, log1p dist]))",
                 "c_relief": round(self.c_relief, 5),
                 "beta": [round(float(v), 5) for v in self.beta],
-                "k68": round(self.k68, 4), "k95": round(self.k95, 4)}
+                "k68": round(self.k68, 4), "k95": round(self.k95, 4),
+                "relief_cal_nm": round(self.relief_cal, 3),
+                "extrapolation": f"relief > q{EXTRAP_QUANTILE:g} of calibration relief; "
+                                 f"σ × (relief / limit)^{EXTRAP_GAMMA:g}"}
 
 
 def fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, *, seed: int = 0,
@@ -793,6 +817,15 @@ class HeightUncertainty:
     afm_rms_nm: float | None = None
     meta: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # True where the field's BSD relief is outside what the AFM calibration covered:
+    # σ there is an extrapolation (widened), and AFM is the way to pin the height down.
+    extrapolated: np.ndarray | None = None
+
+    def extrapolated_fraction(self) -> float | None:
+        if self.extrapolated is None or self.z_nm is None:
+            return None
+        n = np.isfinite(self.z_nm).sum()
+        return float(self.extrapolated.sum() / n) if n else None
 
     def half_width(self, level: float = 0.95) -> np.ndarray:
         """Half width of the ``level`` interval (0.68 or 0.95) in nm."""
@@ -805,6 +838,7 @@ class HeightUncertainty:
                 "sigma_nm_median": None if s is None else float(np.nanmedian(s)),
                 "sigma_ens_nm_median": None if self.sigma_ens_nm is None
                 else float(np.nanmedian(self.sigma_ens_nm)),
+                "extrapolated_fraction": self.extrapolated_fraction(),
                 "meta": self.meta, "notes": self.notes}
 
 
@@ -829,10 +863,11 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
     * ``self_calibrate="auto"`` (default) or ``"local"`` with at least ``min_afm_px``
       AFM pixels: :class:`LocalErrorModel`, σ = max(c · regional relief, exp(β·f)) on
       edge / slope / boundary-distance features, fitted on 2-fold cross-fitted errors.
-      On the real PS/LDPE fields with held-out spatial halves it covers 74 % / 92 %
+      On the real PS/LDPE fields with held-out spatial halves it covers 76 % / 93 %
       (broad) and 71 % / 96 % (fine) at the 68 / 95 % bands and ranks errors at
       Spearman 0.17 / 0.32, against 51 % / 84 %, 67 % / 95 % and 0.06 / 0.06 for the prior map
-      (``tools/sigma_heldout.py``);
+      (``tools/sigma_heldout.py``). Pixels with more regional relief than the
+      calibration errors covered are returned in ``extrapolated`` and their σ is widened;
     * ``self_calibrate="prior"``: the pooled prior :data:`DEFAULT_PRIOR` with its
       intercept refitted on this field's cross-fitted AFM errors (the previous default);
     * ``self_calibrate="full"``: every coefficient fitted on this field alone;
@@ -879,8 +914,13 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
     meta = dict(ens.meta)
     if local is not None:
         comp = decompose(*[np.asarray(q, float) for q in quads]).composition
-        sigma = local.predict_map(ens.z_ref_nm, comp)
+        sigma, extrap = local.predict_maps(ens.z_ref_nm, comp)
         meta["calibrator"] = local.to_dict()
+        frac = float(extrap.sum() / max(1, np.isfinite(ens.z_ref_nm).sum()))
+        if frac >= 0.05:
+            notes.append(f"{100 * frac:.0f} % of the field has more BSD relief than any "
+                         "AFM-calibrated area: σ there is extrapolated (widened) and may "
+                         "still be too small; an AFM frame there would pin the height down")
         calibrator = local
     else:
         sigma = calibrator.predict_maps(ens.features)
@@ -892,7 +932,8 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
                      f"({meta['orientation_votes']}): height is uncertain beyond noise")
     afm_rms = float(np.nanstd(_remove_plane(z_afm, mask)))
     return HeightUncertainty("ok", ens.z_ref_nm, sigma, ens.sigma_ens_nm, calibrator.k68,
-                             calibrator.k95, how, afm_rms, meta, notes)
+                             calibrator.k95, how, afm_rms, meta, notes,
+                             extrap if local is not None else None)
 
 
 def predict_height_uncertainty(stack, *, n_members: int = 12,
@@ -936,9 +977,11 @@ def roi_height_uncertainty(unc: HeightUncertainty, sl) -> dict | None:
     zz = z[np.isfinite(z)]
     relief = float(np.std(zz)) if zz.size > 3 else 0.0
     relief = max(relief, 0.25 * (unc.afm_rms_nm or 0.0), 1e-9)
+    ex = None if unc.extrapolated is None else float(unc.extrapolated[sl][m].mean())
     return {"sigma_rms_nm": rms, "half_width_95_nm": unc.k95 * rms, "relief_nm": relief,
             "relative": float(np.clip(rms / (rms + relief), 0.0, 1.0)),
-            "coverage": float(m.mean()), "calibrated_by": unc.calibrated_by}
+            "coverage": float(m.mean()), "calibrated_by": unc.calibrated_by,
+            "extrapolated_fraction": ex}
 
 
 def attach_to_benchmark(bm, unc: HeightUncertainty) -> None:
