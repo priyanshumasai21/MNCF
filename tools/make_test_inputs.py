@@ -192,7 +192,7 @@ def encode(a: np.ndarray, fmt: str, rng_: tuple | None = None) -> bytes:
     elif fmt in ("tif16", "tif32"):
         import tifffile
         arr = (scaled * 65535).round().astype(np.uint16) if fmt == "tif16" else a.astype(np.float32)
-        tifffile.imwrite(buf, arr)  # uncompressed, single strip set: readable by the workbench
+        tifffile.imwrite(buf, arr)  # uncompressed; the workbench also reads LZW/Deflate/PackBits and tiled TIFFs
     elif fmt == "npy":
         np.save(buf, a.astype(np.float32))
     elif fmt == "csv":
