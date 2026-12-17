@@ -150,7 +150,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
 <nav aria-label="Sections"><div class="wrap">
  <a class="brand" href="#top">Find It<span>,</span> Measure It</a>
  <div class="links">
-  <a href="#how">How it works</a><a href="#real">Real data</a><a href="#planner">Planner</a>
+  <a href="#how">How it works</a><a href="#real">Real data</a><a href="#wire">Wire placement</a><a href="#planner">Planner</a>
   <a href="#validation">Validation</a><a href="#demo">Demo</a><a href="#tools">Tools</a><a href="#links">Links</a><a href="https://claude.ai/artifact/Mt9A1KbhcLyFAbCYkT8wnS">Workbench</a>
  </div>
  <a class="gh" href="https://github.com/priyanshumasai21/MNCF">GitHub</a>
@@ -253,6 +253,36 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-bet
    </table>
   </div>
   <p class="note" style="margin-top:10px">No-quadrant AFM placement 0.22 → 0.035 µm (AFM slope matched to SE), noisy-set EDS 0.15 → 0.022 µm (2 px pre-blur), polymer BSD height r 0.91 → 0.96 (slope smoothing). The phase check now reports precision, recall and F1.</p>
+ </div>
+ <div class="card" id="wire" style="margin-top:24px;scroll-margin-top:72px">
+  <div class="kicker">Nb₃Sn wire</div>
+  <h3>The 60 µm wire field found inside the 700 µm overview</h3>
+  <p class="note">The 60 µm field was recorded in another session, so its saved stage coordinates cannot be trusted. The pipeline finds it by its filament pattern. Every filament bundle looks alike, so it first searches all rotations and mirror images at bundle scale. Then it compares filament-scale detail to pick the one spot that matches.</p>
+  <div class="grid g2" style="align-items:center;margin-top:14px">
+   <figure style="margin:0">
+    <svg viewBox="0 0 300 300" role="img" aria-labelledby="wire-t" style="width:100%;max-width:360px;display:block;margin:auto">
+     <title id="wire-t">Diagram: the 700 µm overview of the wire cross-section with the 60 µm field drawn as a box rotated 19.5 degrees, left of centre in the filament region</title>
+     <rect x="0" y="0" width="300" height="300" rx="6" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+     <circle cx="152" cy="149" r="131" fill="currentColor" fill-opacity=".10" stroke="currentColor" stroke-opacity=".45"/>
+     <circle cx="154" cy="140" r="93" fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-opacity=".55" stroke-dasharray="3 3"/>
+     <rect x="91.4" y="124.2" width="26.2" height="26.2" fill="var(--accent)" fill-opacity=".25" stroke="var(--accent)" stroke-width="2" transform="rotate(-19.5 104.5 137.3)"/>
+     <line x1="104.5" y1="137.3" x2="70" y2="40" stroke="var(--accent)" stroke-width="1.2"/>
+     <text x="8" y="30" font-size="12" fill="currentColor">60 µm field, rotated 19.5°</text>
+     <text x="8" y="292" font-size="11" fill="currentColor" fill-opacity=".7">700 µm overview (schematic, to scale)</text>
+    </svg>
+   </figure>
+   <div class="scroll">
+    <table class="stack">
+     <tbody>
+      <tr><td class="k">Position</td><td>(242.2, 319.9) µm from the overview's top-left corner; rotation 19.5°, no mirror, scale 1.02</td></tr>
+      <tr><td class="k">How sure</td><td>Best match 0.465 vs runner-up 0.383 (z 8.9). Each quarter of the field, matched alone, lands within 0.42–0.85 µm: 4 of 4 agree</td></tr>
+      <tr><td class="k">Saved coordinates</td><td>26 µm off in x; the two sessions use different y origins</td></tr>
+      <tr><td class="k">In the pipeline</td><td>The loader places the field only when both image files match the checked pose. Registration starts from it (confidence 0.89). The field keeps its own frame, so the registrations inside it stay at 0.99, 0.93 and 0.63</td></tr>
+      <tr><td class="k">Safety check</td><td>A perfectly regular lattice has no unique spot; it is reported as ambiguous instead of being placed</td></tr>
+     </tbody>
+    </table>
+   </div>
+  </div>
  </div>
 </div></section>
 
@@ -364,7 +394,7 @@ const stats = [
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
   ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['184', 'unit tests; 14 output checks per real sample']
+  ['189', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
@@ -392,7 +422,8 @@ const reg = [
   ['Polymer 15 kV SE → 7.5 kV frame', '(+7.8, +4.0) µm', 'wide search, 4 of 8 agree', '7.5 kV SE and BSD frames agree'],
   ['Polymer fine AFM → SE', '(+3.1, −3.8) µm', 'phase correlation, cross-checked', 'BSD height agrees within 0.28 µm; 0.17 → 0.54'],
   ['Polymer broad AFM → SE', '(+2.4, −0.8) µm', 'cross-check + tie-break', 'height references differ by 0.73 µm; FIRE stiffness and adhesion side with it 2–0'],
-  ['Wire 60 µm EDS → SE', '(+1.5, +0.6) µm', 'wide search', 'residual 0.16 µm']
+  ['Wire 60 µm EDS → SE', '(+1.5, +0.6) µm', 'wide search', 'residual 0.16 µm'],
+  ['Wire 60 µm SE → 700 µm overview', 'rotated 19.5°; 26 µm in x from saved', 'filament-pattern match over all rotations and mirrors', 'z 8.9; all 4 quarters agree within 0.85 µm; confidence 0.89']
 ];
 $('regtable').innerHTML = reg.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' class="k"'}>${esc(c)}</td>`).join('')}</tr>`).join('');
 
@@ -423,6 +454,7 @@ const mods = [
   ['data', 'src/data_loader.py', 'Loader', 'One data model for TIFF, PNG, NPY, CSV, Gwyddion, EMSA, RPL and HDF5'],
   ['data', 'src/fusionscope_package.py', 'FusionScope reader', 'Brass, polymer and wire package layouts with scan coordinates'],
   ['data', 'src/acquisition_costs.py', 'Instrument times', 'AFM line rate × lines, EDS real time, from metadata'],
+  ['core', 'src/overview_placement.py', 'Overview placement', 'Finds a high-magnification field in a low-magnification overview by its filament pattern'],
   ['core', 'src/registration.py', 'Registration', 'Phase correlation, wide search, affine NMI, thin-plate spline, cross-check'],
   ['core', 'src/bsd_geometry.py', 'BSD photometric stereo', 'Quadrant slopes, Frankot–Chellappa and Poisson, Z-bias fit'],
   ['core', 'src/feature_planner.py', 'Planner', 'Seven feature maps, uncertainty budget, gain minus cost'],
@@ -463,6 +495,7 @@ const links = [
   ['Example output: Zn map', 'Workbench run on the Zn-map set with a 6 µm AFM shift: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_zn_map_large_shift'],
   ['Example output: mixed formats', 'Workbench run on PNG, TIFF and CSV inputs of different sizes: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_mixed_formats_sizes'],
   ['Example output: no quadrants', 'Workbench run with one combined BSD image and no quadrants: report, plan, figures and the full results bundle', 'https://github.com/priyanshumasai21/MNCF/tree/claude/sweet-keller-uwv4zj/docs/examples/workbench_no_quadrants'],
+  ['Wire placement', 'How the 60 µm Nb₃Sn field is found in the 700 µm overview, with checks and limits', 'https://github.com/priyanshumasai21/MNCF/blob/claude/sweet-keller-uwv4zj/docs/WIRE_PLACEMENT.md'],
   ['Public website', 'This site and the workbench on GitHub Pages, open to anyone', 'https://priyanshumasai21.github.io/MNCF/'],
   ['Code', 'GitHub repository, README and tests', 'https://github.com/priyanshumasai21/MNCF'],
   ['Summary', 'Two-page project write-up (Google Docs)', 'https://docs.google.com/document/d/1Azyqy-JiFOKLkgmciILG2iItBiA5eFNSZlptq_A06C0/edit'],
