@@ -106,11 +106,21 @@ def flat_field(qs, degree: int | None = 1) -> list[np.ndarray]:
         return qs
     A = _poly_design(tot.shape, degree)
     out = []
+    # Pixels whose quadrant sum is near zero are left out of the fit: where BSD noise is
+    # comparable to the signal, q / tot there explodes (values to -3000), the fitted share
+    # crossed zero and up to 44 % of pixels came out NaN (10x-noise polymer phantom). The
+    # real package has no such pixels, so its correction is unchanged.
+    ok &= tot > 0.25 * np.nanmedian(np.abs(tot[ok]))
+    if ok.sum() < 50:
+        return qs
     for q in qs:
         share = np.where(ok, q / np.where(ok, tot, 1.0), np.nan)
         coef = np.linalg.lstsq(A[ok], share[ok], rcond=None)[0]
         shade = A @ coef
-        out.append(q / np.where(shade > 1e-6, shade, np.nan))
+        floor = 0.2 * np.nanmedian(np.abs(shade[ok]))
+        if not np.all(shade[ok] > floor):
+            return qs  # shading model not positive over the field: leave uncorrected
+        out.append(q / np.where(shade > floor, shade, np.nan))
     return out
 
 
@@ -538,6 +548,19 @@ class _Ctx:
         self.gx, self.gy = _afm_slopes(z_afm, dx_nm, dy_nm, sigma=1.5)
         self._z = {}
         self._spec = None
+        self._sub = {}
+
+    def smoothed(self, s: float) -> "_Ctx":
+        """The same field with the BSD quadrants Gaussian-smoothed by ``s`` px (cached)."""
+        if not s:
+            return self
+        if s not in self._sub:
+            qs = [ndimage.gaussian_filter(np.nan_to_num(q, nan=np.nanmedian(q)), s)
+                  for q in self.qs]
+            sub = _Ctx(decompose(*qs), qs, self.afm, self.dx, self.dy)
+            sub.gx, sub.gy = self.gx, self.gy
+            self._sub[s] = sub
+        return self._sub[s]
 
     def _fc(self, o, cutoff):
         """FC for any quadrant orientation and cutoff from 4 cached spectra."""
@@ -653,9 +676,14 @@ STACK_MARGIN = 0.01
 
 def _choose_cutoff(ctx, cal, extra=()) -> tuple[float, bool]:
     """Cutoff fraction and whether to stack, by mean held-out r over halves of ``cal``."""
+    return _cutoff_scores(ctx, cal, extra)[:2]
+
+
+def _cutoff_scores(ctx, cal, extra=()) -> tuple[float, bool, float]:
+    """As ``_choose_cutoff``, plus the inner held-out r of the chosen configuration."""
     pairs = _cal_halves(cal & np.isfinite(ctx.afm))
     if not pairs:
-        return np.inf, False
+        return np.inf, False, np.nan
     w = max(cal.shape) * max(ctx.dx, ctx.dy)
     nf = len(PHYSICS_CUTOFFS)
     score = np.zeros(2 * nf)
@@ -675,8 +703,33 @@ def _choose_cutoff(ctx, cal, extra=()) -> tuple[float, bool]:
         k = 0
     ks = nf + int(np.argmax(score[nf:]))
     if score[ks] > score[k] + STACK_MARGIN:
-        return float(PHYSICS_CUTOFFS[ks - nf]), True
-    return float(PHYSICS_CUTOFFS[k]), False
+        return float(PHYSICS_CUTOFFS[ks - nf]), True, float(score[ks])
+    return float(PHYSICS_CUTOFFS[k]), False, float(score[k])
+
+
+# BSD smoothing before the quadrant model, chosen per field by the same inner cross-check.
+# Per-pixel BSD noise is integrated into the height, and the real fields are noisy
+# (Immerkaer noise estimate: signal-to-noise per pixel ~0.8 brass, ~0 polymer); but
+# smoothing blurs sharp relief (synthetic Nb3Sn r 0.978 -> 0.841 at 3 px). Smoothing is
+# used only when it beats none by SMOOTH_MARGIN in held-out r inside the calibration
+# pixels. See docs/HEIGHT_MODEL_TUNING.md, "Noisy BSD".
+SMOOTH_PX = (0.0, 1.5, 3.0)
+SMOOTH_MARGIN = 0.01
+
+
+def _choose_smoothing(ctx, cal, extra_of=lambda c: ()):
+    """(context, cutoff, stack) of the smoothing with the best inner held-out r."""
+    best = None
+    for s in SMOOTH_PX:
+        c = ctx.smoothed(s)
+        f, stack, sc = _cutoff_scores(c, cal, extra_of(c))
+        if not np.isfinite(sc):
+            return c, f, stack, s
+        if best is None:
+            best = (sc, c, f, stack, s)
+        elif sc > best[0] + (SMOOTH_MARGIN if best[4] == 0 else 0.0):
+            best = (sc, c, f, stack, s)
+    return best[1:]
 
 
 def _physics_slopes(ctx, cal, extra=()):
@@ -700,11 +753,16 @@ def _m_physics(ctx, cal):
 
 
 def _m_physics_lnc(ctx, cal):
-    z, model, f, more = _physics_slopes(ctx, cal, extra=(ctx.lnc,))
-    bases = [z, *more, ctx.lnc]
-    pred, coef = _fit_bases(bases, ctx.afm, cal)
+    c, f, stack, s = _choose_smoothing(ctx, cal, lambda c: (c.lnc,))
+    (p, q), model = _physics_pq(c, cal)
+    w = max(p.shape) * max(c.dx, c.dy)
+    z = frankot_chellappa_tikhonov(p, q, c.dx, c.dy, cutoff=w * f)
+    more = [c.z("fc", c.oriented("fc", cal)[1], w * f if np.isfinite(f) else np.inf)] \
+        if stack else []
+    bases = [z, *more, c.lnc]
+    pred, coef = _fit_bases(bases, c.afm, cal)
     return pred, {"gain": float(coef[0]), "lnC_nm": float(coef[len(bases) - 1]),
-                  "cutoff_frac": f, "stacked_fc": bool(more),
+                  "cutoff_frac": f, "stacked_fc": bool(more), "smooth_px": float(s),
                   "phases": sorted(k for k in model.weights if k >= 0)}
 
 
@@ -716,9 +774,10 @@ HEIGHT_METHODS = {
                               "calibration half"),
     "linear": (_m_linear, "learned linear model: gain·z_FC + c·ln C + plane"),
     "physics": (_m_physics, "per-phase quadrant response model inverted for slopes, FC, gain"),
-    "physics_lnC": (_m_physics_lnc, "per-phase quadrant response model + c·ln C, long "
-                                   "wavelengths damped and the plain FC height stacked in "
-                                   "when a cross-check inside the calibration pixels says so"),
+    "physics_lnC": (_m_physics_lnc, "per-phase quadrant response model + c·ln C; BSD "
+                                   "smoothing, long-wavelength damping and stacking the "
+                                   "plain FC height each used only when a cross-check "
+                                   "inside the calibration pixels says so"),
 }
 DEFAULT_METHOD = "physics_lnC"
 
@@ -763,6 +822,7 @@ def heldout_benchmark(dec: BSDDecomposition, qs, z_afm: np.ndarray, mask: np.nda
                                                      ("left_right", "top_bottom")]))})
         ctx._z.clear()  # runtime below includes integration from scratch
         ctx._spec = None
+        ctx._sub.clear()
         t0 = time.perf_counter()
         fn(ctx, mask)
         res["runtime_ms_per_mpx"] = round((time.perf_counter() - t0) * 1e3 * 1e6 / mask.size, 1)
@@ -998,20 +1058,30 @@ def _choose_flat_field(raw, stack: AlignedStack, afm: str | None) -> dict | None
     z_afm = _to_nm(stack, afm)
     dx_nm, dy_nm = stack.grid.dx * 1e3, stack.grid.dy * 1e3
     scores = {}
+    gx, gy = _afm_slopes(z_afm, dx_nm, dy_nm)
     for d in FLAT_FIELD_DEGREES:
-        dec = decompose(*flat_field(raw, d))
-        mask = np.isfinite(dec.a_x) & np.isfinite(dec.a_y) & np.isfinite(z_afm)
-        if mask.mean() < 0.05:
-            return None
-        gx, gy = _afm_slopes(z_afm, dx_nm, dy_nm)
-        o, _ = best_orientation(dec.a_x, dec.a_y, gx, gy, mask)
-        z1 = frankot_chellappa(*_orient(dec.a_x, dec.a_y, o), dx_nm, dy_nm)
-        half = spatial_folds(mask, 1)[0][1] | ~mask
-        g_l, g_r = (calibrate_gain(z1, z_afm, mask & half),
-                    calibrate_gain(z1, z_afm, mask & ~half))
-        cv = heldout_metrics(np.where(half, g_r * z1, g_l * z1), z_afm,
-                             [mask & half, mask & ~half])
-        scores[d] = cv["rmse_nm"]
+        flat = flat_field(raw, d)
+        best_s = None
+        # each degree is scored at its best BSD smoothing: on very noisy BSD the plain
+        # height is mostly integrated noise, and a shading fit then wins by chance
+        # (synthetic polymer, 10x noise: degree 1 picked, held-out r 0.00 instead of 0.71)
+        for s in SMOOTH_PX:
+            qs = flat if not s else [ndimage.gaussian_filter(
+                np.nan_to_num(q, nan=np.nanmedian(q)), s) for q in flat]
+            dec = decompose(*qs)
+            mask = np.isfinite(dec.a_x) & np.isfinite(dec.a_y) & np.isfinite(z_afm)
+            if mask.mean() < 0.05:
+                return None
+            o, _ = best_orientation(dec.a_x, dec.a_y, gx, gy, mask)
+            z1 = frankot_chellappa(*_orient(dec.a_x, dec.a_y, o), dx_nm, dy_nm)
+            half = spatial_folds(mask, 1)[0][1] | ~mask
+            g_l, g_r = (calibrate_gain(z1, z_afm, mask & half),
+                        calibrate_gain(z1, z_afm, mask & ~half))
+            cv = heldout_metrics(np.where(half, g_r * z1, g_l * z1), z_afm,
+                                 [mask & half, mask & ~half])["rmse_nm"]
+            if cv is not None and (best_s is None or cv < best_s):
+                best_s = cv
+        scores[d] = best_s
     if scores.get(None) is None:
         return None
     best = min((d for d in scores if scores[d] is not None), key=lambda d: scores[d])
