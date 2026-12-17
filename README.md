@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (200 tests), and the
+> Status: **all three steps are implemented and tested** (202 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 200 tests
+pytest                                       # 202 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -525,9 +525,12 @@ BSD height vs AFM (Pearson r), mean of phantom seeds 0–2:
 | Detector effects | Brass SEM+EDS | Brass AFM field | PS/LDPE |
 |---|---|---|---|
 | None (ideal) | 0.978 | 0.975 | 0.981 |
-| Vignetting, before → after | 0.270 → **0.972** | 0.268 → **0.897** | 0.324 → **0.972** |
+| Vignetting, before → after | 0.270 → **0.972** | 0.268 → 0.897 → **0.980** | 0.324 → 0.972 → **0.983** |
 | Charging, before → after | seed 0 not scored (AFM misplaced) → **0.977** | 0.779 (seed 0: 0.391) → **0.975** | 0.980 → 0.980 |
-| All four, before → after | 0.367 → **0.966** | 0.379 → **0.893** | 0.321 → **0.971** |
+| All four, before → after | 0.367 → **0.966** | 0.379 → 0.893 → **0.968** | 0.321 → 0.971 → **0.979** |
+
+(Middle values: flat field only; last: with the AFM-referenced shading term of item 3,
+whole-field r. Held-out values are in item 3.)
 
 With ideal detectors the CV keeps the correction off, so the clean numbers are
 unchanged. On the real package it picks degree 2 for all three fields:
@@ -535,9 +538,32 @@ unchanged. On the real package it picks degree 2 for all three fields:
 - polymer broad held-out RMSE 31.3 → 28.7 nm;
 - polymer fine whole-field r 0.26 → 0.35.
 
-What is left: a fixed bowl cannot be told apart from vignetting over a small field
-(the brass AFM field keeps r 0.90, not 0.98). The charged EDS maps stay misplaced; they
-are now flagged by their 0.006 confidence rather than trusted.
+3. **A bowl survived on the small brass AFM field** (r 0.90 instead of 0.98). Over a
+   small field the flat field cannot tell vignetting from a real sample bowl. AFM
+   measures the real bowl, so a quadratic fitted to `AFM − g·z_BSD`, jointly with the
+   gain g, is the detector part (fitting g first would let the bowl bias it).
+   `bsd_geometry.afm_bowl_correction` fits it on one half of the AFM overlap and scores
+   it on the other (left/right and top/bottom, both ways round). It is kept only if it
+   cuts the held-out RMSE by more than 5% on **both** splits and AFM covers at least half
+   of the field, so the polynomial is never extrapolated untested.
+
+   Held-out r on the brass AFM field (mean of seeds 0–2), before → with the correction:
+
+   | Detector effects | Held-out r | Kept on |
+   |---|---|---|
+   | None (ideal) | 0.962 (not applied) | 0/3 |
+   | Vignetting | 0.911 → **0.957** | 3/3 |
+   | All four | 0.906 → **0.950** | 2/3 |
+
+   Whole-field r there rises to **0.980** (vignetting) and **0.968** (all four); that
+   number is partly in-sample, the held-out column is the fair one. On ideal-detector
+   phantoms it is never kept (0 of 9 fields). On the real package it is rejected for all
+   three fields: on brass the held-out RMSE would rise from 23.0 to 27.1 nm (left/right
+   split), so the real outputs are unchanged. The keep/reject decision uses the same
+   folds it reports, a small selection bias shared with the other CV-gated terms.
+
+What is left: the charged EDS maps stay misplaced; they are now flagged by their 0.006
+confidence rather than trusted.
 
 **Measured acquisition times** (`src/acquisition_costs.py`). The planner charges
 measured minutes, read from the instrument metadata, in place of hand-set guesses
