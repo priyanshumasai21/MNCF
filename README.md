@@ -16,7 +16,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (210 tests), and the
+> Status: **all three steps are implemented and tested** (211 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -59,7 +59,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 210 tests
+pytest                                       # 211 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -220,8 +220,18 @@ contrast and brass SE does not.
   brass weak contrast 0.900 → 0.927, polymer with AFM on 30 % of the field 0.957 → 0.989,
   Nb3Sn AFM 2 px off 0.889 → 0.905. The real package is unchanged (r 0.760 / 0.692 /
   0.373): there the margin is not met. Without the margin the stack cut the real fine
-  field to 0.343, and slope smoothing chosen the same way cost Nb3Sn 0.006, so neither is
-  used.
+  field to 0.343, and smoothing the inverted slopes chosen the same way cost Nb3Sn 0.006,
+  so neither is used.
+* **Noisy BSD: quadrant smoothing chosen per field, and a flat-field fix.** The same
+  inner cross-check now also tries smoothing the four BSD quadrants by 0, 1.5 or 3 px
+  before the quadrant model, and smooths only if that wins by `SMOOTH_MARGIN` = 0.01
+  (smoothing helps noisy fields but blurs sharp relief: Nb3Sn 0.978 → 0.841 at a fixed
+  3 px). A bug was also fixed: the flat-field step divided by the quadrant sum, which
+  nears zero when noise matches the signal, and left up to 44 % of pixels NaN; such pixels
+  are now left out of the shading fit (the real package has none, so it is unchanged). Stress sweep: polymer with 10× BSD noise r 0.09 → **0.75**, worst of
+  all 48 cases 0.09 → 0.75, mean 0.948 → 0.964, 10 cases better, 1 worse by 0.005 (Nb3Sn
+  2 px off). Real package, 4 held-out halves: brass and fine polymer unchanged (no
+  smoothing picked), broad polymer r 0.692 → 0.699, RMSE 26.5 → 26.1 nm.
 * Integration uses Frankot-Chellappa (mirror-padded) and a DCT Poisson/Neumann solver
   (Simchony, Chellappa & Shao 1990; compared in Quéau, Durou & Aujol 2018).
 * Metrics against AFM: plane-levelled RMSE, MAE, bias, RMSE/AFM rms, Pearson r, SSIM.
