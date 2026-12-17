@@ -54,7 +54,7 @@ __all__ = ["BSDDecomposition", "decompose", "flat_field", "frankot_chellappa", "
            "frankot_chellappa_tikhonov", "row_level", "spatial_folds", "heldout_metrics",
            "composition_phases", "QuadrantModel", "fit_quadrant_model",
            "invert_quadrant_model", "HEIGHT_METHODS", "DEFAULT_METHOD", "heldout_benchmark",
-           "CLASS_LABELS"]
+           "CLASS_LABELS", "afm_bowl_correction"]
 
 CLASS_LABELS = {0: "agree", 1: "Z-biased (composition leaks into BSD height)",
                 2: "AFM needed (topography BSD cannot reproduce)", -1: "no data"}
@@ -935,6 +935,64 @@ def _choose_flat_field(raw, stack: AlignedStack, afm: str | None) -> dict | None
             "method": "per-quadrant polynomial shading, chosen by 2-fold spatial CV"}
 
 
+#: a residual shading correction must cut the held-out RMSE by this fraction on both splits
+BOWL_MIN_GAIN = 0.05
+#: ... and the AFM overlap must cover at least this share of the BSD field it is applied to
+BOWL_MIN_OVERLAP = 0.5
+
+
+def afm_bowl_correction(z1: np.ndarray, z_afm: np.ndarray, mask: np.ndarray,
+                        valid: np.ndarray, degree: int = 2) -> dict:
+    """Residual detector shading, referenced to AFM and kept only if it generalises.
+
+    Over a small field the flat field cannot tell detector vignetting from a real
+    sample bowl, so a quadratic error can survive it. AFM measures the real bowl, so a
+    low-order polynomial fitted to ``AFM - g·z_BSD`` is the detector part. It is fitted
+    on one half of the AFM overlap and scored on the other (left/right and top/bottom,
+    both ways round, gain refitted on each calibration half), and kept only if it cuts
+    the held-out RMSE by :data:`BOWL_MIN_GAIN` on both splits and the overlap covers at
+    least :data:`BOWL_MIN_OVERLAP` of the field (beyond that the polynomial would be
+    extrapolated untested). Returns the decision, the scores and, if kept, ``shade``:
+    the polynomial fitted on the whole overlap jointly with the gain ``gain``; the
+    corrected height is ``gain·z1 + shade``.
+    """
+    A = _poly_design(z1.shape, degree)
+    splits = {}
+    for axis, name in ((1, "left_right"), (0, "top_bottom")):
+        half = spatial_folds(mask, axis)[0][1] | ~mask
+        H = [mask & half, mask & ~half]
+        base, corr = np.zeros_like(z1), np.zeros_like(z1)
+        for cal, tst in ((H[0], H[1]), (H[1], H[0])):
+            g = calibrate_gain(z1, z_afm, cal)
+            gj, c = _joint_gain_poly(z1, z_afm, A, cal)
+            base[tst] = (g * z1)[tst]
+            corr[tst] = (gj * z1 + A @ c)[tst]
+        mb, mc = heldout_metrics(base, z_afm, H), heldout_metrics(corr, z_afm, H)
+        splits[name] = {"rmse_nm": [round(mb["rmse_nm"], 4), round(mc["rmse_nm"], 4)],
+                        "pearson_r": [round(mb["pearson_r"], 4), round(mc["pearson_r"], 4)]}
+    overlap = float(mask.sum() / max(valid.sum(), 1))
+    keep = overlap >= BOWL_MIN_OVERLAP and all(
+        v["rmse_nm"][1] < (1 - BOWL_MIN_GAIN) * v["rmse_nm"][0] for v in splits.values())
+    out = {"kept": bool(keep), "degree": degree, "overlap_fraction": round(overlap, 3),
+           "held_out": splits,
+           "rule": f"kept if held-out RMSE drops > {BOWL_MIN_GAIN:.0%} on both splits and "
+                   f"AFM covers >= {BOWL_MIN_OVERLAP:.0%} of the field",
+           "shade": None}
+    if keep:
+        gj, c = _joint_gain_poly(z1, z_afm, A, mask)
+        out["shade"], out["gain"] = A @ c, gj
+    return out
+
+
+def _joint_gain_poly(z1, z_afm, A, m):
+    """Least squares ``z_AFM ≈ g·z1 + A·c`` (gain and polynomial together: fitting the
+    gain first would let the uncorrected bowl bias it)."""
+    m = m & np.isfinite(z1) & np.isfinite(z_afm)
+    X = np.column_stack([z1[m], A[m]])
+    coef = np.linalg.lstsq(X, z_afm[m], rcond=None)[0]
+    return float(coef[0]), coef[1:]
+
+
 def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                       integrator: str = "frankot_chellappa",
                       height_methods: list[str] | tuple | None = ("fc", DEFAULT_METHOD),
@@ -993,6 +1051,7 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
 
     orientation, gain_mode = (False, 1, 1), "default"
     leak = None  # (g, c) of the joint gain + Z-leak fit, when it survives CV
+    bowl = None  # AFM-referenced residual shading (afm_bowl_correction), when tested
     if afm is None:
         bm.status = "no AFM overlap: BSD height not benchmarked"
         g = gain if gain is not None else 1.0
@@ -1063,6 +1122,7 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                 sg = 1 if par.get("gain", 1.0) >= 0 else -1
                 bm.metrics["quadrant_orientation"]["height_fit_choice"] = {
                     "swap_xy": sw, "sign_x": sx * sg, "sign_y": sy * sg}
+            bowl = afm_bowl_correction(z1, z_afm, mask, valid_q)
             if ridge_correction:
                 _ridge_benchmark(bm, dec, quads, ax, ay,
                                  np.where(mask, z_afm, np.nan), mask, dx_nm, dy_nm,
@@ -1074,6 +1134,15 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
     bm.z_bsd_nm = np.where(valid_q, integ(g * ax, g * ay, dx_nm, dy_nm), np.nan)
     bm.z_bsd_poisson_nm = np.where(valid_q, poisson_integrate(g * ax, g * ay, dx_nm, dy_nm),
                                    np.nan)
+    if bowl is not None:
+        shade, gj = bowl.pop("shade"), bowl.pop("gain", None)
+        bm.metrics["afm_referenced_shading"] = {**bowl, "gain": gj}
+        if shade is not None:
+            k = gj / g if g else 1.0  # both maps are linear in the gain
+            bm.z_bsd_nm = k * bm.z_bsd_nm + shade
+            bm.z_bsd_poisson_nm = k * bm.z_bsd_poisson_nm + shade
+            bm.notes.append("residual detector shading removed against AFM (quadratic in "
+                            "AFM - BSD height): it cuts the held-out RMSE on both splits")
     bm.metrics.update({"gain": g, "gain_mode": gain_mode, "integrator": integrator})
     if leak is not None:
         z1 = integ(ax, ay, dx_nm, dy_nm)
