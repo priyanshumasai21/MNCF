@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (198 tests), and the
+> Status: **all three steps are implemented and tested** (200 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 198 tests
+pytest                                       # 200 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -549,13 +549,34 @@ wherever the package records them:
 | EDS map (90×90) | 15 min | **67.5 min** | **67.5 min** | cumulative `realTime` 4050 s / 500 ms dwell × 8100 px |
 | AFM frame | 20 min | **16.7 min** | **20.8 min** (median of 8.3 and 33.3) | 500 lines / `afm_lineFrequency` |
 | FIRE frame | 25 min | n/a | **33.3 min** | 500 lines at 0.25 Hz |
-| BSD zoom | 1 min | not recorded | not recorded | the package gives pixel averages only, no dwell |
+| BSD zoom | 1 min | **≤ 8.3 min** (bound) | **≤ 4.6–9.1 min** (bound) | completion-timestamp gaps (below); no dwell recorded |
 
 Real timings change **10 of 24** recommendations. On brass, 7 ROIs move from an EDS
 map to a point spectrum, because a 67.5-min map cannot pay for itself against a
 25-s point measurement. On polymer, 3 ROIs move from FIRE to AFM. The wire
 package records no timings, so it keeps the catalogue values. Each report lists the
 times it used and where they came from.
+
+**SEM frame times bounded from timestamps (`acquisition_costs.sem_frame_bounds`).** The
+package records no SEM dwell, but every frame carries a `timeStamp` at completion. That
+it marks completion is checked on the brass EDS cube: its stamp minus its `realTime`
+(4050 s) equals the stamp of its first pixel. A frame cannot take longer than the gap
+since the instrument's previous completed frame (channels of one scan, stamped up to
+1 s apart, count as one frame). Divided by the frame's pixel samples, the gap bounds
+the time per sample:
+
+| Sample | Bounding gap | Time per sample | SEM frame bound (1000², as acquired) |
+|---|---|---|---|
+| Brass | 499 s after the AFM frame (32 averages) | ≤ 15.6 µs | ≤ 8.3 min |
+| Polymer | 548 s between the 7.5 kV and 15 kV fine-area frames (16 averages) | ≤ 34.3 µs | ≤ 4.6 min (8 averages), ≤ 9.1 min (16) |
+
+The planner keeps the 1-min catalogue value, which lies inside both bounds; a catalogue
+value above the bound would be capped (`bounded_sem_minutes`, using the largest frame
+the sample was acquired with). It is only an upper bound, so the plans were tested over
+the whole range it allows: with a zoom costing 0.05 min, 1 min or the bound, **0 of 24**
+real recommendations change (brass 12 point EDS; polymer 11 point EDS + 1 AFM). The
+plans therefore do not depend on the unrecorded SEM time. Each report lists the bound
+under `sem_frame_bounds`.
 
 **Height model tuning on held-out halves.** Ridge, gradient-boosted trees, a small
 CNN and a ridge+CNN ensemble were trained on the residual of the physics model and
