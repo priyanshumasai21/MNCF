@@ -1,6 +1,6 @@
 1
 00:00:00,000 --> 00:00:04,500
-Hi, I'm Priyanshu Bhatia from team MOBLANDS.
+Hi, we are team MOBLANDS: Roofa Hafeez, Priyanshu Bhatia, Arshitha Rajkumar and Samiya.
 
 2
 00:00:04,500 --> 00:00:09,000
@@ -87,21 +87,50 @@ One click writes the report. Every number comes from the pipeline.
 Claude writes the explanation and cites only literature retrieved through Valency MCP.
 
 23
-00:01:52,000 --> 00:01:58,000
-On the real Quantum Design data it caught a 12-micrometre AFM misplacement. 148 tests pass.
+00:01:52,000 --> 00:01:57,000
+Here is the model's output on a synthetic brass test set: composition, BSD height, and registered AFM and EDS.
 
 24
-00:01:58,000 --> 00:02:01,500
-Next: an INL Virtual SEM adapter, and closing the gap on the polymer.
+00:01:57,000 --> 00:02:02,000
+The residual and per-pixel verdict show where BSD agrees with AFM, and where it needs EDS or AFM.
 
 25
-00:02:01,500 --> 00:02:05,000
-Then run the closed loop on the real FusionScope.
+00:02:02,000 --> 00:02:09,000
+Accuracy on known ground truth: stage errors recovered to 0.06 µm, BSD height within 0.46 nm of AFM.
 
 26
-00:02:05,000 --> 00:02:08,000
-Find the feature. Measure it once. Know why.
+00:02:09,000 --> 00:02:16,000
+In a closed loop the planner ends with the lowest error: 0.793, against 0.807 for point EDS and 0.971 for AFM everywhere.
 
 27
-00:02:08,000 --> 00:02:11,000
-The code is on GitHub. Thank you!
+00:02:16,000 --> 00:02:21,000
+Everything is checked by one command: 55 of 55 output checks and 206 unit tests pass.
+
+28
+00:02:21,000 --> 00:02:28,000
+On the real Quantum Design data it caught a 12-micrometre AFM misplacement and raised BSD–AFM correlation from 0.18 to 0.69.
+
+29
+00:02:28,000 --> 00:02:33,000
+Under real detector effects, EDS placement stays within 0.54 µm, down from 14–29 µm.
+
+30
+00:02:33,000 --> 00:02:38,000
+And the height error bars are honest: worst-case coverage on brass rose from 55 to 71 percent.
+
+31
+00:02:38,000 --> 00:02:43,000
+Next: run the SEM digital twin live, and put AFM on every phase so the error bars hold everywhere.
+
+32
+00:02:43,000 --> 00:02:47,000
+Then run the closed loop on the real FusionScope.
+
+33
+00:02:47,000 --> 00:02:50,000
+Find the feature. Measure it once. Know why.
+
+34
+00:02:50,000 --> 00:02:53,000
+The code is on GitHub. Thank you from all four of us!
+
