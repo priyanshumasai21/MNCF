@@ -1206,6 +1206,25 @@ def _field_references(al: SampleAlignment, f: Field, exclude: Iterable[str] = ()
     return out
 
 
+def _reference_trust(al: SampleAlignment, f: Field, names: Iterable[str]) -> float:
+    """How well the agreeing references are themselves placed: the best of their own
+    registration confidences (1 for a reference that defines the field's frame).
+
+    A map located inside references inherits their placement: if every reference
+    was itself placed badly (e.g. EDS maps registered to a BSD image striped by
+    charging), agreement among them only says where the bad placement put them.
+    """
+    best = 0.0
+    for n in names:
+        r = al.channel_results.get((f.field_id, n))
+        w = al.channel_warps.get((f.field_id, n))
+        if r is None and w is not None:  # a group member shares its leader's registration
+            r = next((v for (fid, _), v in al.channel_results.items()
+                      if fid == f.field_id and np.allclose(v.warp.M, w.M)), None)
+        best = max(best, 1.0 if r is None else float(r.confidence))
+    return best
+
+
 def _spm_widths(sample: CorrelativeSample, moving: Raster) -> list[float]:
     """Candidate true scan widths: the saved one, plus the width the scan would have at
     the pixel size of every other SPM scan in this sample (a scan saved with another
@@ -1252,7 +1271,7 @@ def _relocate_weak_spm(al: SampleAlignment, sample: CorrelativeSample, f: Field,
     if loc is None:
         old.metrics["consensus_locate"] = "no two references agree"
         return
-    conf = _consensus_confidence(loc)
+    conf = _consensus_confidence(loc) * _reference_trust(al, f, loc["agreeing"])
     warp = _placement_warp(moving, loc)
     cx, cy = loc["x_um"] + loc["width_um"] / 2, loc["y_um"] + loc["height_um"] / 2
     a, b = old.warp.correction_at(cx, cy), warp.correction_at(cx, cy)
@@ -1325,7 +1344,7 @@ def _second_route(al: SampleAlignment, parent: Field, p_ch: Channel, p_raster: R
     if loc is None:
         res.metrics["second_route"] = {"result": "no two references agree"}
         return res
-    conf_b = _consensus_confidence(loc)
+    conf_b = _consensus_confidence(loc) * _reference_trust(al, parent, loc["agreeing"])
     tol = max(1.0, 3 * loc["pixel_um"])
     warp_b = _placement_warp(moving, loc)
     r = moving.region

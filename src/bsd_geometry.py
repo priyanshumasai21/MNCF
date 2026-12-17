@@ -46,7 +46,7 @@ from scipy import ndimage
 from .data_loader import Modality
 from .registration import AlignedStack
 
-__all__ = ["BSDDecomposition", "decompose", "frankot_chellappa", "poisson_integrate",
+__all__ = ["BSDDecomposition", "decompose", "flat_field", "frankot_chellappa", "poisson_integrate",
            "plane_level", "height_metrics", "calibrate_gain", "best_orientation",
            "geometry_composition_residual", "BSDBenchmark", "leak_basis",
            "calibrate_gain_leak", "ridge_features", "fit_ridge_residual", "footprint_folds",
@@ -66,6 +66,52 @@ class BSDDecomposition:
     a_x: np.ndarray
     a_y: np.ndarray
     total: np.ndarray
+
+
+#: shading degrees :func:`run_bsd_benchmark` chooses from by 2-fold spatial CV against AFM
+#: (None: no correction). Over a small field a real slope trend and detector shading
+#: look the same, so the correction is kept only where held-out AFM pixels say it helps.
+FLAT_FIELD_DEGREES: tuple = (None, 1, 2)
+
+
+def _poly_design(shape, degree: int) -> np.ndarray:
+    ny, nx = shape
+    y, x = np.mgrid[-1:1:ny * 1j, -1:1:nx * 1j]
+    cols = [np.ones_like(x)]
+    for d in range(1, degree + 1):
+        cols += [x ** (d - i) * y ** i for i in range(d + 1)]
+    return np.stack(cols, -1)
+
+
+def flat_field(qs, degree: int | None = 1) -> list[np.ndarray]:
+    """Remove each quadrant's smooth detector shading (gain and vignetting).
+
+    An off-axis BSD segment sees its own side of the field slightly brighter, and the
+    segments differ in gain. Both multiply that quadrant only, so they look like a
+    slope that changes smoothly across the field and integrate into a tilt and a bowl.
+    The topographic term in each quadrant's share ``4 Q_i / ΣQ`` averages out over a
+    field, while the shading does not. So a low-order polynomial fitted to that share is
+    the shading, and each quadrant is divided by it (retrospective flat-field
+    correction: Tomaževič, Likar & Pernuš, IEEE TMI 2002; Peng et al., Nat. Commun.
+    2017). A real sample-wide tilt or bowl is removed with it, as AFM levelling does.
+    """
+    qs = [np.asarray(q, dtype=float) for q in qs]
+    if degree is None or len(qs) != 4 or qs[0].ndim != 2:
+        return qs
+    tot = (qs[0] + qs[1] + qs[2] + qs[3]) / 4.0
+    ok = np.isfinite(tot) & (np.abs(tot) > 1e-12 * np.nanmedian(np.abs(tot)))
+    for q in qs:
+        ok &= np.isfinite(q)
+    if ok.sum() < 50:
+        return qs
+    A = _poly_design(tot.shape, degree)
+    out = []
+    for q in qs:
+        share = np.where(ok, q / np.where(ok, tot, 1.0), np.nan)
+        coef = np.linalg.lstsq(A[ok], share[ok], rcond=None)[0]
+        shade = A @ coef
+        out.append(q / np.where(shade > 1e-6, shade, np.nan))
+    return out
 
 
 def decompose(q1, q2, q3, q4, smooth_px: float = 0.0) -> BSDDecomposition:
@@ -854,6 +900,41 @@ def _to_nm(stack: AlignedStack, name: str) -> np.ndarray:
     return a  # unknown units: assume nm (noted by caller)
 
 
+def _choose_flat_field(raw, stack: AlignedStack, afm: str | None) -> dict | None:
+    """Shading degree with the lowest 2-fold (left/right) held-out RMSE against AFM.
+
+    Same protocol as ``cross_validated``: gain fitted on one half of the AFM overlap and
+    scored on the other, both ways round. A correction must beat "none" by 2 %.
+    """
+    if afm is None or len(FLAT_FIELD_DEGREES) < 2:
+        return None
+    z_afm = _to_nm(stack, afm)
+    dx_nm, dy_nm = stack.grid.dx * 1e3, stack.grid.dy * 1e3
+    scores = {}
+    for d in FLAT_FIELD_DEGREES:
+        dec = decompose(*flat_field(raw, d))
+        mask = np.isfinite(dec.a_x) & np.isfinite(dec.a_y) & np.isfinite(z_afm)
+        if mask.mean() < 0.05:
+            return None
+        gx, gy = _afm_slopes(z_afm, dx_nm, dy_nm)
+        o, _ = best_orientation(dec.a_x, dec.a_y, gx, gy, mask)
+        z1 = frankot_chellappa(*_orient(dec.a_x, dec.a_y, o), dx_nm, dy_nm)
+        half = spatial_folds(mask, 1)[0][1] | ~mask
+        g_l, g_r = (calibrate_gain(z1, z_afm, mask & half),
+                    calibrate_gain(z1, z_afm, mask & ~half))
+        cv = heldout_metrics(np.where(half, g_r * z1, g_l * z1), z_afm,
+                             [mask & half, mask & ~half])
+        scores[d] = cv["rmse_nm"]
+    if scores.get(None) is None:
+        return None
+    best = min((d for d in scores if scores[d] is not None), key=lambda d: scores[d])
+    if best is not None and scores[best] > 0.98 * scores[None]:
+        best = None
+    return {"degree": best, "cv_rmse_nm": {str(k): (round(v, 4) if v is not None else None)
+                                            for k, v in scores.items()},
+            "method": "per-quadrant polynomial shading, chosen by 2-fold spatial CV"}
+
+
 def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                       integrator: str = "frankot_chellappa",
                       height_methods: list[str] | tuple | None = ("fc", DEFAULT_METHOD),
@@ -880,9 +961,17 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
         if "BSD_height" in stack.layers:
             bm.notes.append("only a saved BSD height reconstruction is available")
         return bm
-    dec = decompose(*(stack.layers[n] for n in q))
-    bm.composition = dec.composition
+    raw = [stack.layers[n] for n in q]
     afm = _afm_layer(stack)
+    flat = _choose_flat_field(raw, stack, afm)
+    if flat is not None:
+        bm.metrics["flat_field"] = flat
+        if flat["degree"] is not None:
+            bm.notes.append(f"BSD quadrant shading removed (degree {flat['degree']}): it "
+                            "lowers the cross-validated height error against AFM")
+    quads = flat_field(raw, flat["degree"]) if flat else raw
+    dec = decompose(*quads)
+    bm.composition = dec.composition
     valid_q = np.isfinite(dec.a_x) & np.isfinite(dec.a_y)
     dx_nm, dy_nm = stack.grid.dx * 1e3, stack.grid.dy * 1e3
 
@@ -953,7 +1042,7 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
             # every method on spatially held-out pixels (two 2-fold splits)
             methods = list(dict.fromkeys(list(height_methods or HEIGHT_METHODS)
                                          + [default_method]))
-            ho, best = heldout_benchmark(dec, [stack.layers[n] for n in q],
+            ho, best = heldout_benchmark(dec, quads,
                                          np.where(mask, z_afm, np.nan), mask, dx_nm, dy_nm,
                                          methods=methods, default=default_method)
             bm.metrics["held_out"] = ho
@@ -975,7 +1064,7 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                 bm.metrics["quadrant_orientation"]["height_fit_choice"] = {
                     "swap_xy": sw, "sign_x": sx * sg, "sign_y": sy * sg}
             if ridge_correction:
-                _ridge_benchmark(bm, dec, [stack.layers[n] for n in q], ax, ay,
+                _ridge_benchmark(bm, dec, quads, ax, ay,
                                  np.where(mask, z_afm, np.nan), mask, dx_nm, dy_nm,
                                  default_method)
         else:
