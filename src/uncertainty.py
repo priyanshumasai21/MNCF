@@ -652,7 +652,7 @@ def local_error_features(z_ref: np.ndarray, comp: np.ndarray) -> tuple[np.ndarra
     """
     zf = _fill(z_ref)
     n = max(zf.shape)
-    w = int(max(16, n // 8))
+    w = relief_window(zf.shape)
     relief = ndimage.gaussian_filter(_local_std(zf, w), max(4, n // 32))
     lc = np.log(np.clip(_fill(comp), 1e-6, None))
     cy, cx = np.gradient(ndimage.gaussian_filter(lc, 1.0))
@@ -670,10 +670,38 @@ def local_error_features(z_ref: np.ndarray, comp: np.ndarray) -> tuple[np.ndarra
 
 K_MODE = "max"  # band width from the worst cross-fit split (see fit)
 # Applicability domain: pixels whose regional BSD relief exceeds this quantile of the
-# relief seen in the cross-fit calibration errors are flagged as extrapolated, and σ is
-# widened there by (relief / limit) ** EXTRAP_GAMMA.
+# relief seen in the cross-fit calibration errors are flagged as extrapolated. σ there is
+# not widened beyond c · relief, which already grows with the relief: on the real fields
+# (tools/sigma_heldout.py, 12 held-out halves) an extra (relief / limit) ** 0.5 factor
+# over-covered the flagged pixels (68 % band: 0.83, 95 %: 0.97) and worsened the interval
+# score (Gneiting & Raftery 2007) on every field; leave-one-field-out picked no widening.
 EXTRAP_QUANTILE = 0.99
-EXTRAP_GAMMA = 0.5
+EXTRAP_GAMMA = 0.0
+
+
+def relief_window(shape) -> int:
+    """Window (px) of the regional relief: 1/8 of the field, at least 16 px."""
+    return int(max(16, max(shape) // 8))
+
+
+def spread_from_extrapolated(sigma: np.ndarray, extrap: np.ndarray, valid: np.ndarray,
+                             length_px: float) -> np.ndarray:
+    """Raise σ near extrapolated areas to their spread RMS σ.
+
+    The BSD height is integrated from slopes, so its error is mostly low-frequency
+    (84-89 % of the variance above 15 px on the real held-out halves where σ failed): an
+    area with more relief than AFM ever calibrated leaks its error into the low-relief
+    pixels around it. σ² of the extrapolated pixels is smoothed with a Gaussian of
+    ``length_px`` (normalised by all valid pixels, so the spill fades with distance and
+    with how little of the neighbourhood is extrapolated) and σ becomes the larger of the
+    two. Fields without extrapolated pixels are unchanged.
+    """
+    if not extrap.any():
+        return sigma
+    s2 = np.where(extrap & valid, np.nan_to_num(sigma) ** 2, 0.0)
+    den = ndimage.gaussian_filter(valid.astype(float), length_px)
+    spill = np.sqrt(ndimage.gaussian_filter(s2, length_px) / np.maximum(den, 1e-9))
+    return np.where(valid, np.maximum(sigma, spill), sigma)
 
 
 @dataclass
@@ -702,7 +730,8 @@ class LocalErrorModel:
         return np.maximum(self.c_relief * relief, self._edge_sigma(X))
 
     def sigma(self, X: np.ndarray, relief: np.ndarray) -> np.ndarray:
-        """σ, widened by (relief / limit) ** EXTRAP_GAMMA outside the calibrated range."""
+        """Pixel σ, × (relief / limit) ** EXTRAP_GAMMA outside the calibrated range (γ = 0:
+        no extra factor; :func:`spread_from_extrapolated` handles the spill instead)."""
         widen = np.maximum(1.0, relief / self.relief_cal) ** EXTRAP_GAMMA
         return self._base_sigma(X, relief) * widen
 
@@ -756,8 +785,10 @@ class LocalErrorModel:
         """σ map and the extrapolation mask (both NaN / False outside the BSD height)."""
         X, relief = local_error_features(z_ref, comp)
         s = self.sigma(X.reshape(-1, X.shape[-1]), relief.ravel()).reshape(relief.shape)
-        ok = np.isfinite(z_ref)
-        return np.where(ok, s, np.nan), ok & self.extrapolated(relief)
+        ok = np.isfinite(z_ref) & np.isfinite(s)
+        ex = ok & self.extrapolated(relief)
+        s = spread_from_extrapolated(s, ex, ok, relief_window(relief.shape))
+        return np.where(ok, s, np.nan), ex
 
     def to_dict(self) -> dict:
         return {"model": "max(c*relief, exp(b*[log edge, log slope, log1p dist]))",
@@ -766,7 +797,7 @@ class LocalErrorModel:
                 "k68": round(self.k68, 4), "k95": round(self.k95, 4),
                 "relief_cal_nm": round(self.relief_cal, 3),
                 "extrapolation": f"relief > q{EXTRAP_QUANTILE:g} of calibration relief; "
-                                 f"σ × (relief / limit)^{EXTRAP_GAMMA:g}"}
+                                 "σ² of those pixels spread over the relief window"}
 
 
 def fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, *, seed: int = 0,
@@ -863,11 +894,12 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
     * ``self_calibrate="auto"`` (default) or ``"local"`` with at least ``min_afm_px``
       AFM pixels: :class:`LocalErrorModel`, σ = max(c · regional relief, exp(β·f)) on
       edge / slope / boundary-distance features, fitted on 2-fold cross-fitted errors.
-      On the real PS/LDPE fields with held-out spatial halves it covers 76 % / 93 %
+      On the real PS/LDPE fields with held-out spatial halves it covers 82 % / 94 %
       (broad) and 71 % / 96 % (fine) at the 68 / 95 % bands and ranks errors at
-      Spearman 0.17 / 0.32, against 51 % / 84 %, 67 % / 95 % and 0.06 / 0.06 for the prior map
+      Spearman 0.15 / 0.32, against 51 % / 84 %, 67 % / 95 % and 0.06 / 0.06 for the prior map
       (``tools/sigma_heldout.py``). Pixels with more regional relief than the
-      calibration errors covered are returned in ``extrapolated`` and their σ is widened;
+      calibration errors covered are returned in ``extrapolated``; their σ² is spread
+      over the relief window, because the integrated height error is low-frequency;
     * ``self_calibrate="prior"``: the pooled prior :data:`DEFAULT_PRIOR` with its
       intercept refitted on this field's cross-fitted AFM errors (the previous default);
     * ``self_calibrate="full"``: every coefficient fitted on this field alone;
@@ -919,7 +951,7 @@ def predict_from_arrays(quads, dx_nm: float, dy_nm: float, z_afm: np.ndarray | N
         frac = float(extrap.sum() / max(1, np.isfinite(ens.z_ref_nm).sum()))
         if frac >= 0.05:
             notes.append(f"{100 * frac:.0f} % of the field has more BSD relief than any "
-                         "AFM-calibrated area: σ there is extrapolated (widened) and may "
+                         "AFM-calibrated area: σ there and around it is extrapolated and may "
                          "still be too small; an AFM frame there would pin the height down")
         calibrator = local
     else:
