@@ -77,3 +77,15 @@ def test_loop_scored_against_twin_surface(tmp_path):
                  sample_type="brass")
     assert twin.scans - n0 == 1  # one live twin scan for the one AFM action
     assert r.steps[-1].height_rmse_nm < r.steps[0].height_rmse_nm
+
+
+def test_zoom_bsd_does_not_degrade_polymer_height(data):
+    """Zoomed BSD frames carry the survey's detector physics (no composition leak on the
+    polymer), so merging them must not make the BSD height worse than the survey's."""
+    assert FAMILIES["ps_ldpe"].z_leak_um == 0.0 and FAMILIES["brass"].z_leak_um == 2.5
+    su = setup_family(data, "ps_ldpe", 0, n_rois=4)
+    assert su.instrument().z_leak_um == 0.0
+    r = run_loop(su.stack, su.rois, su.instrument(), policy="zoom_bsd_all", budget_min=4,
+                 sample_has=su.has, sample_type="ps_ldpe")
+    h0, h1 = r.steps[0].height_rmse_nm, r.steps[-1].height_rmse_nm
+    assert len(r.steps) == 5 and h1 <= h0 * 1.02

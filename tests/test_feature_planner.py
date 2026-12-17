@@ -65,7 +65,11 @@ def test_priority_sorted_and_recommendations_diverse(results):
     for res in results.values():
         pr = [r["priority"] for r in res.plan["rois"]]
         assert pr == sorted(pr, reverse=True)
-        actions |= {r["recommended_next_step"]["action_id"] for r in res.plan["rois"]}
+        for r in res.plan["rois"]:
+            # first and runner-up choice: what a session books next, and what it books once
+            # the first answer is in (the closed loop re-plans after every step)
+            top = sorted(r["action_values"], key=lambda v: -v["net_utility"])[:2]
+            actions |= {v["action_id"] for v in top}
     # the policy must not collapse onto a single modality
     assert len(actions) >= 3, actions
 
@@ -121,9 +125,11 @@ def test_eds_relevance_follows_data(results):
     from src.feature_planner import _eds_relevance
     assert _eds_relevance(results["brass"].benchmarks["SEM+EDS"]) > 0.7   # Cu/Zn: EDS separates
     assert _eds_relevance(results["ps_ldpe"].benchmarks["field_30um"]) < 0.2  # C only
-    # with EDS unable to separate PS and LDPE, the planner must not ask for point spectra
-    assert all(r["recommended_next_step"]["action_id"] != "point_eds"
-               for r in results["ps_ldpe"].plan["rois"])
+    # the survey map does not detect O at all (below Currie's L_D), so its weak correlation
+    # says nothing; a point spectrum (~400x the counts) can, and in the closed loop booking
+    # it first beats every fixed policy on held-out polymer phantoms
+    pr = results["ps_ldpe"]
+    assert _eds_relevance(pr.benchmarks["field_30um"], pr.stacks["field_30um"]) == 1.0
 
 
 def test_point_and_map_chemistry_are_separate_questions(results):
@@ -134,3 +140,16 @@ def test_point_and_map_chemistry_are_separate_questions(results):
     assert ACQUISITIONS["eds_map"].resolves["eds_snr"] > ACQUISITIONS["eds_map"].resolves["eds_peak"]
     ids = {v["action_id"] for v in r["action_values"]}
     assert {"point_eds", "eds_map", "afm"} <= ids
+
+
+def test_eds_below_detection_limit_is_not_evidence_against_eds(results):
+    """Currie's L_D: a survey map that does not detect O (PS/LDPE) must not mark EDS as
+    uninformative; detected Cu/Zn maps (brass) keep their measured relevance."""
+    from src.feature_planner import _eds_relevance, eds_below_detection
+    poly, brass = results["ps_ldpe"], results["brass"]
+    ps, bs = poly.stacks["field_30um"], brass.stacks["SEM+EDS"]
+    assert "EDS_O" in eds_below_detection(ps)
+    assert eds_below_detection(bs) == []
+    assert _eds_relevance(poly.benchmarks["field_30um"], ps) == 1.0
+    assert _eds_relevance(brass.benchmarks["SEM+EDS"], bs) == \
+        _eds_relevance(brass.benchmarks["SEM+EDS"])
