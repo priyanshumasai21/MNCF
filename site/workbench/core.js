@@ -45,6 +45,108 @@ export function normalize(a) {
   return o;
 }
 
+/* ---------- input clean-up ---------- */
+// Run on every loaded image before resampling. (1) Missing pixels (NaN/Inf, e.g. AFM dropouts or
+// masked TIFFs) would turn every later sum into NaN: they are filled with the median. (2) SEM
+// images usually carry an information bar at the bottom (Thermo/FEI, Zeiss, Tescan), which starts
+// with a row of one constant value: the image is cut above it (published sem2surface images:
+// 1103 rows, data rows 0-1023).
+export function prepareImage(data, w, h, opts = {}) {
+  const notes = [];
+  let bad = 0; const fin = [];
+  for (let i = 0; i < data.length; i += Math.max(1, Math.floor(data.length / 20000))) if (Number.isFinite(data[i])) fin.push(data[i]);
+  for (let i = 0; i < data.length; i++) if (!Number.isFinite(data[i])) bad++;
+  if (bad) {
+    fin.sort((a, b) => a - b); const med = fin.length ? fin[fin.length >> 1] : 0, o = Float32Array.from(data);
+    for (let i = 0; i < o.length; i++) if (!Number.isFinite(o[i])) o[i] = med;
+    data = o; notes.push(`${bad} missing (NaN) pixel(s) filled with the median`);
+  }
+  const levels = new Set(); for (let i = 0; i < data.length && levels.size < 64; i += Math.max(1, Math.floor(data.length / 20000))) levels.add(data[i]);
+  if (opts.truth !== true && h >= 64 && w >= 64 && levels.size >= 64) { // masks and label maps have constant rows of their own
+    for (let y = Math.floor(0.7 * h); y < h - 2; y++) {
+      const row = data.subarray(y * w, (y + 1) * w), v0 = row[0];
+      let flat = true; for (let x = 1; x < w; x++) if (row[x] !== v0) { flat = false; break; }
+      if (!flat) continue;
+      { const prev = data.subarray((y - 1) * w, y * w); let pflat = true; for (let x = 1; x < w; x++) if (prev[x] !== prev[0]) { pflat = false; break; } if (pflat) break; } // the bar starts right after real data
+      // a constant row inside real data (saturation) is followed by more data like it; a bar is not
+      const above = stats(data.subarray((y - 8) * w, y * w)), below = stats(data.subarray((y + 1) * w, h * w));
+      if (Math.abs(below.mean - above.mean) > 0.5 * (above.std + 1e-9) || below.std > 1.3 * above.std || below.std < 0.7 * above.std) {
+        notes.push(`information bar cut off: rows ${y}–${h - 1} of ${h}`);
+        data = data.slice(0, y * w); h = y; break;
+      }
+    }
+  }
+  const sp = opts.truth === true || opts.despike === false ? { count: 0 } : despike(data, w, h);
+  if (sp.count) { data = sp.data; notes.push(`${sp.count} isolated outlier pixel(s) (hot/dead pixels or spikes) replaced by the local median`); }
+  return { data, w, h, notes };
+}
+
+// Isolated outliers (hot/dead detector pixels, AFM spikes). A pixel is replaced by the median of
+// its 8 neighbours only when it lies outside the whole range of those neighbours by more than
+// DESPIKE.k robust noise sigmas AND by DESPIKE.frac of the image's 1-99 % range. A first version
+// (8 sigma from the 3 x 3 median) also "fixed" thousands of good pixels on sharp edges and smooth
+// height maps; with the neighbour-range rule it leaves clean BSD, EDS and AFM images untouched.
+// Images with few grey levels (masks, label maps) are left alone, and callers skip SE images
+// (despike: false): SE is speckled by nature (single-pixel highlights on 0.3 % of clean pixels).
+export const DESPIKE = { k: 8, frac: 0.1 };
+export function despike(a, w = N, h = w, k = DESPIKE.k) {
+  const step = Math.max(1, Math.floor(w * h / 50000)), vals = new Set(), sample = [], diffs = [];
+  for (let i = 0; i < w * h; i += step) { if (vals.size < 20) vals.add(a[i]); sample.push(a[i]); const x = i % w; if (x + 1 < w) diffs.push(Math.abs(a[i + 1] - a[i])); }
+  if (vals.size < 20) return { data: a, count: 0 };
+  sample.sort((x, y) => x - y); diffs.sort((x, y) => x - y);
+  const range = sample[Math.floor(0.99 * (sample.length - 1))] - sample[Math.floor(0.01 * (sample.length - 1))];
+  const sig = Math.max(1.4826 * diffs[diffs.length >> 1] / Math.SQRT2, 1e-12), thr = Math.max(k * sig, DESPIKE.frac * range);
+  let count = 0, o = null; const nb = new Float32Array(8);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let c = 0, lo = Infinity, hi = -Infinity;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { if (!dx && !dy) continue; const yy = y + dy, xx = x + dx; if (yy < 0 || yy >= h || xx < 0 || xx >= w) continue; const v = a[yy * w + xx]; nb[c++] = v; if (v < lo) lo = v; if (v > hi) hi = v; }
+    const v = a[y * w + x];
+    if (v > hi + thr || v < lo - thr) {
+      const t = Array.from(nb.subarray(0, c)).sort((p, q) => p - q);
+      (o ||= Float32Array.from(a))[y * w + x] = 0.5 * (t[(c - 1) >> 1] + t[c >> 1]); count++;
+    }
+  }
+  return { data: o || a, count };
+}
+// AFM clean-up before registration: spikes, scan-line offsets and single-line scars, then the plane.
+// Line offsets are removed only when the row-to-row jumps are clearly larger than the
+// column-to-column ones (LINE_RATIO), and only their fast part, so real slow relief stays.
+export const LINE_RATIO = 2, LINE_KEEP = 8, SCAR_RUN = 5;
+export function afmClean(a, n = N) {
+  const sp = despike(a, n, n);
+  let z = planeLevel(sp.data, n);
+  const medRows = (img, byRow) => { const m = new Float64Array(n), t = new Float32Array(n);
+    for (let j = 0; j < n; j++) { for (let i = 0; i < n; i++) t[i] = byRow ? img[j * n + i] : img[i * n + j]; t.sort(); m[j] = t[n >> 1]; } return m; };
+  const hp = m => { const o = new Float64Array(n); for (let j = 0; j < n; j++) { let s = 0, c = 0; for (let k = -3; k <= 3; k++) { const jj = j + k; if (jj >= 0 && jj < n) { s += m[jj]; c++; } } o[j] = m[j] - s / c; } return o; };
+  const rms = v => Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length);
+  const rowHp = hp(medRows(z, true)), colHp = hp(medRows(z, false)), ratio = rms(rowHp) / (rms(colHp) || 1e-12);
+  let lines = false, scars = 0;
+  if (ratio > LINE_RATIO) {
+    // row offsets from the median of row-to-row differences (robust to real relief, which changes
+    // sign along a row); only the fast part is removed
+    lines = true; const off = new Float64Array(n), t = new Float32Array(n), o = new Float32Array(n * n);
+    for (let y = 1; y < n; y++) { for (let x = 0; x < n; x++) t[x] = z[y * n + x] - z[(y - 1) * n + x]; t.sort(); off[y] = off[y - 1] + t[n >> 1]; }
+    const lo = new Float64Array(n); for (let y = 0; y < n; y++) { let s = 0, c = 0; for (let k = -LINE_KEEP; k <= LINE_KEEP; k++) { const yy = y + k; if (yy >= 0 && yy < n) { s += off[yy]; c++; } } lo[y] = s / c; }
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = z[y * n + x] - (off[y] - lo[y]);
+    z = o;
+  }
+  // scars: a pixel that sits far above (or below) both its upper and lower neighbours, in a row
+  const d = [];
+  for (let y = 1; y < n - 1; y += 2) for (let x = 0; x < n; x += 2) d.push(Math.abs(z[y * n + x] - z[(y - 1) * n + x]));
+  d.sort((p, q) => p - q); const sig = 1.4826 * (d[d.length >> 1] || 1e-12), o = Float32Array.from(z);
+  // a scar is a run along the row (>= SCAR_RUN px); single pixels are spikes, handled above
+  for (let y = 1; y < n - 1; y++) {
+    let run = 0;
+    for (let x = 0; x <= n; x++) {
+      const i = y * n + x, up = x < n ? z[i] - z[i - n] : 0, dn = x < n ? z[i] - z[i + n] : 0;
+      if (x < n && Math.sign(up) === Math.sign(dn) && Math.min(Math.abs(up), Math.abs(dn)) > 6 * sig) { run++; continue; }
+      if (run >= SCAR_RUN) for (let k = x - run; k < x; k++) { const j = y * n + k; o[j] = 0.5 * (z[j - n] + z[j + n]); scars++; }
+      run = 0;
+    }
+  }
+  return { data: planeLevel(o, n), spikes: sp.count, lines, lineRatio: ratio, scars };
+}
+
 /* ---------- resampling ---------- */
 export function resample(src, w, h, n = N) {
   const o = new Float32Array(n * n);
@@ -156,7 +258,7 @@ export function phaseCorrelate(ref, mov, n = N, opts = {}) {
   const py = Math.floor(bk / n), px = bk % n;
   // sub-pixel: matrix-multiply DFT upsampling around the integer peak
   // (Guizar-Sicairos, Thurman & Fienup 2008); no pull towards whole pixels
-  let [dx, dy] = upsampledPeak(Rr, Ri, px > n / 2 ? px - n : px, py > n / 2 ? py - n : py, sign, ups, n);
+  let [dx, dy] = opts.coarse ? [px > n / 2 ? px - n : px, py > n / 2 ? py - n : py] : upsampledPeak(Rr, Ri, px > n / 2 ? px - n : px, py > n / 2 ? py - n : py, sign, ups, n);
   // second peak and side-lobe statistics outside a 5 px neighbourhood
   let second = 0, s1 = 0, s2 = 0, ns = 0;
   for (let k = 0; k < n * n; k++) {
@@ -174,6 +276,7 @@ export function phaseCorrelate(ref, mov, n = N, opts = {}) {
   const confidence = Math.max(0, Math.min(1, (psr - 8) / 12));
   // The PSR scale above was calibrated with the default blur / whitening. Callers that use other
   // settings for the offset take the confidence from a default-settings run (registrationConfidence).
+  if (opts.coarse) return { dx, dy, peak: best, ratio, psr, confidence, inverted: sign < 0 };
   let r = Math.abs(pearson(ref, shiftImage(mov, dx, dy, n), interiorMask(dx, dy, n))), refined = false;
   // Gauss-Newton refinement on the pixels (benchmark over 20 phantoms: AFM 0.027 -> 0.010 px,
   // EDS 0.135 -> 0.058 px mean error). Only for pairs that measure the same quantity (aligned
@@ -252,6 +355,40 @@ export function registerChannel(ref, mov, opts = {}, n = N) {
   const p0 = phaseCorrelate(ref, mov, n, { refine: false });
   return { ...pc, psrTuned: pc.psr, psr: p0.psr, confidence: p0.confidence };
 }
+// Rotate by `deg` and scale by `scale` about the image centre (bilinear, edge clamp).
+export function warpRS(a, deg, scale, n = N) {
+  const t = deg * Math.PI / 180, c = (n - 1) / 2, ct = Math.cos(t), st = Math.sin(t), o = new Float32Array(n * n);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const X = (x - c) / scale, Y = (y - c) / scale;
+    let fx = c + ct * X + st * Y, fy = c - st * X + ct * Y;
+    fx = Math.min(n - 1, Math.max(0, fx)); fy = Math.min(n - 1, Math.max(0, fy));
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(n - 1, x0 + 1), y1 = Math.min(n - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
+    o[y * n + x] = (a[y0 * n + x0] * (1 - tx) + a[y0 * n + x1] * tx) * (1 - ty) + (a[y1 * n + x0] * (1 - tx) + a[y1 * n + x1] * tx) * ty;
+  }
+  return o;
+}
+// A second instrument's scan (AFM) is often a little rotated or scaled against the SEM. Search
+// rotation (±ROT_RANGE°) and scale (±SCALE_RANGE) for the best pixel match (|r| after the
+// whole-pixel shift, both images blurred 1 px so half-pixel offsets do not matter). Keep the warp
+// only when it removes more than RS_GAIN of the misfit (1 - r); only for pairs that measure the
+// same thing (AFM vs BSD height, r >= 0.5), since r means little across modalities.
+export const ROT_RANGE = 3, SCALE_RANGE = 0.04, RS_GAIN = 0.2;
+export function registerRotScale(ref, mov, opts = {}, n = N) {
+  const o = { ...opts, coarse: true }, rb = blur(ref, 1, n);
+  const fitAt = (d, s) => { const w = d || s !== 1 ? warpRS(mov, d, s, n) : mov, pc = phaseCorrelate(ref, w, n, o);
+    return Math.abs(pearson(rb, blur(shiftImage(w, pc.dx, pc.dy, n), 1, n), interiorMask(pc.dx, pc.dy, n))); };
+  const r0 = fitAt(0, 1);
+  const none = { angle: 0, scale: 1, warped: mov, r0, r: r0, used: false };
+  if (r0 < 0.5) return none;
+  let bestD = 0, bestS = 1, bestR = r0;
+  const tryAt = (d, s) => { const r = fitAt(d, s); if (r > bestR) { bestR = r; bestD = d; bestS = s; } };
+  for (let d = -ROT_RANGE; d <= ROT_RANGE + 1e-9; d += 0.75) if (d) tryAt(d, 1);
+  for (const f of [-1, -0.5, 0.5, 1]) tryAt(bestD, 1 + f * SCALE_RANGE);
+  const d0 = bestD; for (const dd of [-0.375, 0.375]) tryAt(d0 + dd, bestS);
+  const s0 = bestS; for (const ds of [-0.01, 0.01]) tryAt(bestD, s0 + ds);
+  const use = (bestD || bestS !== 1) && (1 - bestR) < (1 - RS_GAIN) * (1 - r0);
+  return use ? { angle: bestD, scale: bestS, warped: warpRS(mov, bestD, bestS, n), r0, r: bestR, used: true } : { ...none, r: bestR };
+}
 export function interiorMask(dx, dy, n = N) {
   const m = new Uint8Array(n * n), pad = 8;
   const x0 = Math.max(pad, Math.ceil(dx) + pad), x1 = Math.min(n - pad, n + Math.floor(dx) - pad);
@@ -266,6 +403,11 @@ export function interiorMask(dx, dy, n = N) {
 // (tools: docs/WORKBENCH_TUNING.md). EDS counts are shot-noise limited: a 2 px pre-blur with milder
 // whitening raised the EDS offset score 0.938 -> 0.949 on the tuning phantoms (worst 0.56 -> 0.80).
 export const REG_OPTS = { EDS: { blur: 2, whiten: 0.35 }, AFM: { blur: 2, whiten: 0.5 } };
+// AFM against a composition-only image (one BSD image, no SE, no quadrants): the shared signal is
+// weak and edge-like, and full whitening (pure phase correlation) was the most accurate option
+// (stress dev sets: mean error 31 px worst / 1.2 px typical -> 0.8 px, max 1.1 px). Its confidence
+// is taken from the same settings: true pairs PSR 9-14, unrelated pairs 5-8.
+export const REG_OPTS_AFM_COMP = { blur: 1, whiten: 1 };
 // The quadrant slopes carry detector noise that integration turns into height noise: a 1 px box
 // smoothing of the slopes raised BSD height r 0.990 -> 0.996 on the tuning phantoms.
 export const SLOPE_SMOOTH = 1;
@@ -281,11 +423,100 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
   const mx = stats(sx).mean, my = stats(sy).mean;
   for (let k = 0; k < n * n; k++) { sx[k] -= mx; sy[k] -= my; }
   const fx = slopeSmooth ? blur(sx, slopeSmooth, n) : sx, fy = slopeSmooth ? blur(sy, slopeSmooth, n) : sy;
-  const height = planeLevel(frankotChellappa(fx, fy, n), n);
+  const lv = levelHeight(frankotChellappa(fx, fy, n), n), height = lv.height;
   // SE is registered to the slope of the unsmoothed height: smoothing moved its sharpest edges
   // (512 px brass set: SE 0.003 -> 0.33 µm off with the smoothed height).
-  const heightSharp = slopeSmooth ? planeLevel(frankotChellappa(sx, sy, n), n) : height;
-  return { comp, sx, sy, height, heightSharp };
+  const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(sx, sy, n), n, lv.bowl).height : height;
+  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share };
+}
+// Curl energy of a slope field relative to its energy: 0 for a field that is the gradient of a
+// surface. Used to tell the detector layout from the data.
+export function curlRatio(gx, gy, n = N) {
+  const a = gradient(gy, n).gx, b = gradient(gx, n).gy;
+  let c = 0, e = 0;
+  for (let y = 2; y < n - 2; y++) for (let x = 2; x < n - 2; x++) { const i = y * n + x; c += (a[i] - b[i]) ** 2; e += gx[i] ** 2 + gy[i] ** 2; }
+  return c / (e || 1e-30);
+}
+// Least-squares quadratic surface removal ("remove curvature").
+export function quadLevel(a, n = N, mask = null) {
+  const bx = i => (i % n) / n - 0.5, by = i => Math.floor(i / n) / n - 0.5;
+  const basis = [() => 1, bx, by, i => bx(i) ** 2, i => bx(i) * by(i), i => by(i) ** 2];
+  const c = lsq(basis, a, mask ? (i => mask[i]) : (() => true), n), o = new Float32Array(n * n);
+  for (let i = 0; i < n * n; i++) { let v = 0; for (let j = 0; j < 6; j++) v += c[j] * basis[j](i); o[i] = a[i] - v; }
+  return o;
+}
+// Plane-level a BSD height; also remove the quadratic "bowl" when it carries most of the relief
+// (share >= BOWL_SHARE). BSD integration has no reliable long wavelengths: on the published
+// sem2surface images the integrated height was 53 % (Vickers) and 96 % (P33) one bowl, against
+// 20-40 % for the phantoms' true surfaces. Removing it always cost the phantoms' BSD height r
+// 0.998 -> 0.86-0.92, so it is removed only when it dominates. Pass force = true/false to override.
+export const BOWL_SHARE = 0.8;
+export function levelHeight(h, n = N, force = null) {
+  const p = planeLevel(h, n), q = quadLevel(p, n), vp = stats(p).std ** 2, vq = stats(q).std ** 2, share = vp ? 1 - vq / vp : 0;
+  const bowl = force ?? share >= BOWL_SHARE;
+  return { height: bowl ? q : p, bowl, share };
+}
+// Symmetric eigen-decomposition (Jacobi), for the small detector covariance matrix.
+function eigSym(M) {
+  const m = M.length, a = M.map(r => [...r]), V = a.map((_, i) => a.map((_, j) => +(i === j)));
+  for (let sweep = 0; sweep < 60; sweep++) {
+    let off = 0; for (let i = 0; i < m; i++) for (let j = i + 1; j < m; j++) off += a[i][j] ** 2;
+    if (off < 1e-24) break;
+    for (let p = 0; p < m; p++) for (let q = p + 1; q < m; q++) {
+      if (Math.abs(a[p][q]) < 1e-300) continue;
+      const th = 0.5 * Math.atan2(2 * a[p][q], a[q][q] - a[p][p]), c = Math.cos(th), s = Math.sin(th);
+      for (let k = 0; k < m; k++) { const x = a[k][p], y = a[k][q]; a[k][p] = c * x - s * y; a[k][q] = s * x + c * y; }
+      for (let k = 0; k < m; k++) { const x = a[p][k], y = a[q][k]; a[p][k] = c * x - s * y; a[q][k] = s * x + c * y; }
+      for (let k = 0; k < m; k++) { const x = V[k][p], y = V[k][q]; V[k][p] = c * x - s * y; V[k][q] = s * x + c * y; }
+    }
+  }
+  return a.map((_, i) => ({ value: a[i][i], vector: V.map(r => r[i]) })).sort((x, y) => y.value - x.value);
+}
+// Height from 3 or more BSD detectors at unknown positions (e.g. a 3-segment detector, or
+// quadrants whose labels are unknown or wrong). Same idea as the published multi-detector method
+// (Neggers et al., Ultramicroscopy 2021; sem2surface): the log-ratio of each detector to the mean
+// varies with the surface slope, so its two principal components span the slope field up to an
+// unknown rotation. The rotation is the one that makes the field integrable (least curl, closed
+// form); a general 2 x 2 mix was also tried and fitted the curl better but the real Vickers pyramid
+// worse (r 0.990 -> 0.968), so it was not used. Up vs down (the sign) cannot be told without
+// knowing where the detectors are: signAmbiguous is set, and a fit to AFM absorbs the sign.
+export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH) {
+  const K = imgs.length, comp = new Float32Array(n * n), Lm = new Float64Array(n * n);
+  const mean = imgs.map(a => Math.abs(stats(a).mean) || 1), L = imgs.map((a, k) => {
+    const o = new Float32Array(n * n), fl = 1e-3 * mean[k];
+    for (let i = 0; i < n * n; i++) { o[i] = Math.log(Math.max(fl, a[i]) / mean[k]); Lm[i] += o[i] / K; comp[i] += a[i] / K; }
+    return o;
+  });
+  for (const o of L) { let s = 0; for (let i = 0; i < n * n; i++) { o[i] -= Lm[i]; s += o[i]; } s /= n * n; for (let i = 0; i < n * n; i++) o[i] -= s; }
+  const Cv = L.map(a => L.map(b => { let s = 0; for (let i = 0; i < n * n; i++) s += a[i] * b[i]; return s / (n * n); }));
+  const ev = eigSym(Cv), pc = [0, 1].map(j => { const o = new Float32Array(n * n), v = ev[j].vector; for (let k = 0; k < K; k++) for (let i = 0; i < n * n; i++) o[i] += v[k] * L[k][i]; return o; });
+  const solve = (p1, p2) => { // rotation (cos t, sin t) minimising the curl of (c p1 - s p2, s p1 + c p2)
+    const g1 = gradient(p1, n), g2 = gradient(p2, n);
+    let uu = 0, uv = 0, vv = 0, e = 0;
+    for (let y = 2; y < n - 2; y++) for (let x = 2; x < n - 2; x++) { const i = y * n + x, U = g2.gx[i] - g1.gy[i], V = g1.gx[i] + g2.gy[i]; uu += U * U; uv += U * V; vv += V * V; e += p1[i] ** 2 + p2[i] ** 2; }
+    const tr = uu + vv, lam = tr / 2 - Math.sqrt((uu - vv) ** 2 / 4 + uv * uv);
+    let c = uv, s = lam - uu; if (Math.hypot(c, s) < 1e-30) { c = lam - vv; s = uv; } if (Math.hypot(c, s) < 1e-30) { c = 1; s = 0; }
+    const h = Math.hypot(c, s); return { c: c / h, s: s / h, curl: lam / (e || 1e-30) };
+  };
+  const slopes = (p1, p2, r) => { const gx = new Float32Array(n * n), gy = new Float32Array(n * n); for (let i = 0; i < n * n; i++) { gx[i] = r.c * p1[i] - r.s * p2[i]; gy[i] = r.s * p1[i] + r.c * p2[i]; } return { gx, gy }; };
+  const neg = pc[1].map(v => -v);
+  const sm = a => slopeSmooth ? blur(a, slopeSmooth, n) : a;
+  const p1 = sm(pc[0]), opts = [[p1, sm(pc[1])], [p1, sm(neg)]].map(([a, b]) => ({ a, b, r: solve(a, b) })), best = opts[0].r.curl <= opts[1].r.curl ? opts[0] : opts[1];
+  const { gx, gy } = slopes(best.a, best.b, best.r);
+  const raw = slopes(pc[0], best.b === opts[0].b ? pc[1] : neg, best.r);
+  const lv = levelHeight(frankotChellappa(gx, gy, n), n), height = lv.height;
+  const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(raw.gx, raw.gy, n), n, lv.bowl).height : height;
+  const share = (ev[0].value + ev[1].value) / (ev.reduce((s, e) => s + Math.max(0, e.value), 0) || 1);
+  return { comp, sx: gx, sy: gy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, curl: best.r.curl, curlOther: Math.max(opts[0].r.curl, opts[1].r.curl), slopeShare: share, signAmbiguous: true, detectors: K };
+}
+// Are the four quadrants labelled right? With the right labels (A opposite C, B opposite D) the
+// slopes integrate; swapped labels leave a large curl. Compare with the best layout found from the
+// data and switch only when the labelled one is clearly worse (LABEL_SWAP x the curl).
+export const LABEL_SWAP = 3;
+export function labelCheck(sep, imgs, n = N, slopeSmooth = SLOPE_SMOOTH) {
+  const sm = a => slopeSmooth ? blur(a, slopeSmooth, n) : a;
+  const curlLabelled = curlRatio(sm(sep.sx), sm(sep.sy), n), free = bsdSeparateN(imgs, n, slopeSmooth);
+  return { curlLabelled, curlFree: free.curl, swap: curlLabelled > LABEL_SWAP * free.curl, sep: free };
 }
 // Frankot-Chellappa with a mirror boundary. The mirror-extended 2n FFT it used to run is
 // equivalent to a DCT (height) / DST (slopes) on the n grid: same result to 1e-9, ~3x faster.
@@ -515,7 +746,7 @@ export function plan(layers, opts = {}) {
 export function phantom(seed = 7, opts = {}) {
   const n = N, r = rng(seed);
   const shift = opts.shift || [9.3, -5.6];
-  const seeds = Array.from({ length: 34 }, () => ({ x: r() * n, y: r() * n, zn: r() < 0.38 ? 1 : 0 }));
+  const seeds = Array.from({ length: opts.grains || 34 }, () => ({ x: r() * n, y: r() * n, zn: r() < (opts.znFrac ?? 0.38) ? 1 : 0 }));
   const comp = new Float32Array(n * n), bound = new Float32Array(n * n);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     let d1 = 1e9, d2 = 1e9, s1 = 0;
@@ -524,7 +755,7 @@ export function phantom(seed = 7, opts = {}) {
   }
   const compS = blur(comp, 1, n);
   const h = new Float32Array(n * n);
-  const bumps = Array.from({ length: 22 }, () => ({ x: r() * n, y: r() * n, s: 10 + r() * 28, a: (r() - 0.35) * 30 }));
+  const bumps = Array.from({ length: 22 }, () => ({ x: r() * n, y: r() * n, s: 10 + r() * 28, a: (r() - 0.35) * 30 * (opts.relief ?? 1) }));
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     let z = -6 * bound[y * n + x] + 3 * compS[y * n + x];
     for (const b of bumps) z += b.a * Math.exp(-((x - b.x) ** 2 + (y - b.y) ** 2) / (2 * b.s * b.s));
@@ -611,7 +842,7 @@ export function guessRole(name) {
   }
   if (/afm|height|topo/.test(s)) return 'AFM';
   if (/eds|edx|cu|zn|map|counts/.test(s)) return 'EDS';
-  const q = /bsd[_\- ]?(a|b|c|d|q?[1-4])\b|quad(?:rant)?[_\- ]?([a-d1-4])/.exec(s);
+  const q = /(?:bsd|bse)[_\- ]?(a|b|c|d|q?[1-4])(?![a-z0-9])|(?:quad(?:rant)?|detector|det|segment)[_\- ]?([a-d1-4])(?![a-z0-9])/.exec(s);
   if (q) { const k = (q[1] || q[2]).replace('q', ''); return 'BSD_' + ({ 1: 'A', 2: 'B', 3: 'C', 4: 'D' }[k] || k.toUpperCase()); }
   if (/bsd|bse|backscatter/.test(s)) return 'BSD';
   if (/se\b|_se|sem|secondary|inlens|etd/.test(s)) return 'SE';
@@ -703,8 +934,31 @@ export function normalizeTruth(j, n = N) {
 // Heavy/light phase map: BSD brightness smoothed by 1 px (removes single-pixel noise flips;
 // phase accuracy 0.993 -> 0.999 on the tuning phantoms), split at the Otsu threshold.
 export const PHASE_SMOOTH = 1;
-export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH) {
-  const c = smooth ? blur(comp, smooth, n) : comp, t = otsu(c), m = new Uint8Array(n * n);
+// Uneven brightness across the field (detector shading, a tilted or curved sample) moves the
+// phase split from one side of the image to the other. The fix models log brightness as
+// (phase step) x (heavy-phase label) + a smooth quadratic trend, fitted jointly and iterated with
+// the Otsu split, and divides out only the trend. Fitting the trend alone (without the label) also
+// took out real large grains (clean phantoms 1.000 -> 0.974), so the label term is required.
+export const PHASE_FLATTEN = true;
+export function flattenShading(comp, n = N, iters = 3) {
+  const s = stats(comp);
+  if (!(s.min > 0)) return comp; // not a positive intensity image: leave it
+  const L = new Float32Array(n * n); for (let i = 0; i < n * n; i++) L[i] = Math.log(comp[i]);
+  const bx = i => (i % n) / n - 0.5, by = i => Math.floor(i / n) / n - 0.5;
+  const trend = [bx, by, i => bx(i) ** 2, i => bx(i) * by(i), i => by(i) ** 2];
+  let cur = L;
+  for (let it = 0; it < iters; it++) {
+    const sm = blur(cur, 1, n), t = otsu(sm), lab = new Uint8Array(n * n); for (let i = 0; i < n * n; i++) lab[i] = sm[i] > t ? 1 : 0;
+    const c = lsq([() => 1, i => lab[i], ...trend], L, () => true, n), o = new Float32Array(n * n);
+    for (let i = 0; i < n * n; i++) { let v = 0; for (let j = 0; j < 5; j++) v += c[j + 2] * trend[j](i); o[i] = L[i] - v; }
+    cur = o;
+  }
+  const o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = Math.exp(cur[i]);
+  return o;
+}
+export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLATTEN) {
+  const c0 = flatten ? flattenShading(comp, n) : comp;
+  const c = smooth ? blur(c0, smooth, n) : c0, t = otsu(c), m = new Uint8Array(n * n);
   for (let i = 0; i < n * n; i++) m[i] = c[i] > t ? 1 : 0;
   return m;
 }
@@ -724,7 +978,7 @@ export function otsu(a) {
 // composition passes at >= 90 % of pixels in the right phase.
 // Each check also gets a 0..1 score: registration 1 - error / (2 x tolerance), floored at 0
 // (1 = exact, 0.5 = at the tolerance); height r (floored at 0); composition the share of pixels right.
-export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, trueHeight, trueComp, phaseSmooth = PHASE_SMOOTH }, n = N) {
+export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, trueHeight, trueComp, phaseSmooth = PHASE_SMOOTH, phaseFlatten = PHASE_FLATTEN }, n = N) {
   const checks = [], tol = px;
   const reg = (name, found, want) => {
     if (!want) return;
@@ -752,7 +1006,7 @@ export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMa
       relError: f.rmse / (f.relief || 1), pass: f.r >= 0.9, score: Math.max(0, f.r), note: 'checks the placement and the plane levelling' });
   }
   if (trueComp && comp) {
-    const pm = phaseMap(comp, n, phaseSmooth), tt = 0.5 * (stats(trueComp).min + stats(trueComp).max);
+    const pm = phaseMap(comp, n, phaseSmooth, phaseFlatten), tt = 0.5 * (stats(trueComp).min + stats(trueComp).max);
     let ok = 0, k = 0, inter = 0, uni = 0, np = 0, nt = 0;
     for (let i = 0; i < n * n; i++) if (inner[i]) {
       const a = pm[i] === 1, b = trueComp[i] > tt; k++; if (a === b) ok++; if (a && b) inter++; if (a || b) uni++; if (a) np++; if (b) nt++;

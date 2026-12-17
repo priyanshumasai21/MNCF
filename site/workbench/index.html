@@ -423,6 +423,9 @@ async function readFile(file) {
   return { data: out, w: bmp.width, h: bmp.height, note: '8-bit image: grey values, not physical units', eightBit: true };
 }
 function addChannel(name, data, w, h, note = '', role) {
+  const r0 = role || C.guessRole(name), prep = C.prepareImage(data, w, h, { truth: ['TRUE_HEIGHT', 'TRUE_COMP', 'ignore'].includes(r0), despike: /^(BSD|EDS$|AFM$)/.test(r0) });
+  ({ data, w, h } = prep);
+  if (prep.notes.length) note = [note, ...prep.notes].filter(Boolean).join('; ');
   const st = C.stats(data);
   channels.push({ id: nextId++, name, w, h, raw: data, grid: C.resample(data, w, h), role: role || C.guessRole(name), note, st });
 }
@@ -441,7 +444,7 @@ async function handleFiles(list) {
       catch (e) { msgs.push(`${f.name}: ${e.message}`); }
       continue;
     }
-    if (/^readme/i.test(f.name) || ext === 'md' || f.name.startsWith('.')) continue;
+    if (/^(readme|licen[cs]e|copying|notice)/i.test(f.name) || ext === 'md' || f.name.startsWith('.')) continue;
     try {
       if (f.size > 400e6) throw new Error('larger than 400 MB');
       const r = await readFile(f);
@@ -525,6 +528,7 @@ const TEST_SETS = [
   ['mixed_formats_sizes', 'PNG, 16-bit and float TIFF, CSV; non-square SE; 300 px AFM', 'mixed'],
   ['no_quadrants', 'SE + one BSD + EDS + AFM, no quadrants, all .npy', '.npy'],
   ['brass_512_correlative', 'Full-size brass: 512 px, 16-bit and float TIFF, 36 grains, 40 % Zn; AFM (+2.18, −1.31) µm, EDS (−0.75, +0.56) µm', 'TIFF'],
+  ['sem2surface_vickers', 'Published data (sem2surface, BSD-3 licence): a Vickers indent seen by 3 BSE detectors at unknown positions. The information bar is cut off and the indent comes out as a four-faced pyramid; no AFM, no answer key', 'TIFF'],
   ['brass_512_correlative_truth', 'Answer key for the set above: true height and Zn mask. Drop it after the set and the workbench scores against it (grain labels are skipped)', 'TIFF'],
 ];
 // Served next to this page on GitHub Pages (and locally); the claude.ai copy cannot serve zips, so it links to GitHub.
@@ -565,10 +569,20 @@ function analyse() {
   const fieldUm = Math.max(1e-6, +$('fieldUm').value || 60), px = fieldUm / N;
   const notes = [];
   let comp, height = null, refName, compSrc;
+  const dets = use.filter(c => /^BSD_[A-D]$/.test(c.role));
   if (q.every(Boolean)) {
-    const sep = C.bsdSeparate(q[0].grid, q[1].grid, q[2].grid, q[3].grid);
+    let sep = C.bsdSeparate(q[0].grid, q[1].grid, q[2].grid, q[3].grid);
     comp = sep.comp; height = sep.height; compSrc = 'BSD A+B+C+D'; refName = 'BSD sum';
     if (q.some(c => c.eightBit)) notes.push('Some BSD quadrants were read as 8-bit PNG/JPG, which loses the small differences between detectors that the height comes from. For quadrants, use 16-bit TIFF, .npy or CSV.');
+    // Check the quadrant labels: with the right labels the slopes integrate (little curl).
+    const lab = C.labelCheck(sep, q.map(c => c.grid));
+    if (lab.swap) { sep = lab.sep; height = sep.height; notes.push(`The quadrant labels do not fit the images (slope field ${fmt(lab.curlLabelled / lab.curlFree, 1)}× less integrable than the best layout), so the detector layout was found from the data instead. Height up vs down is then a guess${by('AFM')[0] ? ', fixed by the AFM fit' : ''}.`); }
+    result = { sep };
+  } else if (dets.length >= 3) {
+    const sep = C.bsdSeparateN(dets.map(c => c.grid));
+    comp = sep.comp; height = sep.height; compSrc = dets.map(c => c.role.slice(4)).join('+') + ' detectors'; refName = 'BSD sum';
+    notes.push(`${dets.length} BSD detectors: the slope directions were found from the data (the layout that makes the slopes integrable; curl ${fmt(100 * sep.curl, 1)} % of the slope energy), as in the published multi-detector method (Neggers et al. 2021). Height up vs down is a guess${by('AFM')[0] ? ', fixed by the AFM fit' : ''}.`);
+    if (dets.some(c => c.eightBit)) notes.push('Some BSD detectors were read as 8-bit PNG/JPG: use 16-bit TIFF, .npy or CSV for height.');
     result = { sep };
   } else {
     const alt = by('BSD')[0] || by('SE')[0] || use.find(c => c.role !== 'AFM' && c.role !== 'EDS') || use[0];
@@ -577,6 +591,7 @@ function analyse() {
     notes.push(q.some(Boolean) ? 'Only some BSD quadrants were given, so no height could be reconstructed: all four (A–D) are needed.' : 'No BSD quadrants: composition comes from ' + alt.name + ' and there is no BSD-derived height.');
     result = {};
   }
+  if (result.sep?.bowl) notes.push(`A bowl-shaped trend made up ${fmt(100 * result.sep.bowlShare, 0)} % of the BSD height and was removed: BSD integration cannot recover the longest wavelengths (detector shading reads as a bowl). Use AFM for overall form.`);
   const reg = [];
   const aligned = {};
   // SE contrast is mostly slope (and edges), not composition: match it to the slope magnitude
@@ -589,10 +604,22 @@ function analyse() {
     return [refName, comp];
   };
   for (const c of use) {
-    if (q.includes(c) || c.grid === comp) { reg.push({ name: c.name, role: c.role, ref: '—', dx: 0, dy: 0, confidence: null, r: null, note: q.includes(c) ? 'same scan as the reference' : 'reference' }); aligned[c.name] = c.grid; continue; }
-    const src = c.role === 'AFM' ? C.planeLevel(c.grid) : c.grid;
+    if (q.includes(c) || (result.sep && dets.includes(c)) || c.grid === comp) { reg.push({ name: c.name, role: c.role, ref: '—', dx: 0, dy: 0, confidence: null, r: null, note: c.grid === comp ? 'reference' : 'same scan as the reference' }); aligned[c.name] = c.grid; continue; }
+    let src = c.grid;
+    if (c.role === 'AFM') {
+      const cl = C.afmClean(c.grid); src = cl.data;
+      const fixed = [cl.lines ? 'scan-line offsets' : '', cl.scars ? `${cl.scars} scar pixel(s)` : '', cl.spikes ? `${cl.spikes} spike(s)` : ''].filter(Boolean);
+      if (fixed.length) notes.push(`${c.name}: removed ${fixed.join(', ')} before matching (AFM line levelling by median of row differences; slow relief kept).`);
+    }
     const [rn, ref] = refFor(c);
-    let pc = C.registerChannel(ref, src, C.REG_OPTS[c.role] || {});
+    const compOnly = c.role === 'AFM' && !height && !by('SE')[0];
+    let rsNote = '';
+    if (c.role === 'AFM' && height) { // small rotation / scale between the AFM and SEM scans
+      const rs = C.registerRotScale(ref, src, C.REG_OPTS.AFM);
+      if (rs.used) { src = rs.warped; rsNote = `rotated ${fmt(rs.angle, 2)}° and scaled ×${fmt(rs.scale, 3)} to match (match r ${fmt(rs.r0, 3)} → ${fmt(rs.r, 3)})`; }
+    }
+    // compOnly: confidence from the same settings (true pairs PSR 9-14, unrelated 5-8 on the stress sets)
+    let pc = compOnly ? C.phaseCorrelate(ref, src, C.N, C.REG_OPTS_AFM_COMP) : C.registerChannel(ref, src, C.REG_OPTS[c.role] || {});
     let via = rn;
     // Without a BSD height, AFM is matched to SE. SE brightness follows surface slope, so also match
     // the AFM slope magnitude to SE and keep the sharper peak (no-quadrant phantoms: 0.77 -> 0.97).
@@ -605,7 +632,7 @@ function analyse() {
       reg.push({ name: c.name, role: c.role, ref: rn, dx: 0, dy: 0, confidence: pc.confidence, r: null, note: 'no reliable match: left where it was loaded; check by eye' });
       aligned[c.name] = src; continue;
     }
-    const note = [pc.inverted ? 'contrast inverted vs reference' : '', pc.confidence < 0.25 ? 'weak peak: check by eye' : pc.r < 0.2 ? 'images look different: check by eye' : ''].filter(Boolean).join('; ');
+    const note = [rsNote, pc.inverted ? 'contrast inverted vs reference' : '', pc.confidence < 0.25 ? 'weak peak: check by eye' : pc.r < 0.2 ? 'images look different: check by eye' : ''].filter(Boolean).join('; ');
     reg.push({ name: c.name, role: c.role, ref: via, dx: pc.dx, dy: pc.dy, confidence: pc.confidence, r: pc.r, note, inverted: pc.inverted });
     aligned[c.name] = C.shiftImage(src, pc.dx, pc.dy);
   }
@@ -627,7 +654,7 @@ function analyse() {
     px, truth: truth || {},
     afm: afmReg ? [afmReg.dx * px, afmReg.dy * px] : null, eds: edsReg ? [edsReg.dx * px, edsReg.dy * px] : null,
     bsdHeight: height, afmAligned: afmC ? aligned[afmC.name] : null, afmMask: afmReg ? C.interiorMask(afmReg.dx, afmReg.dy) : null,
-    comp: q.every(Boolean) || by('BSD')[0] ? comp : null, trueHeight, trueComp }) : null;
+    comp: q.every(Boolean) || dets.length >= 3 || by('BSD')[0] ? comp : null, trueHeight, trueComp }) : null;
   Object.assign(result, { comp, compSrc, height, hfit, cls, reg, aligned, afmReg, edsReg, fieldUm, px, notes, planHeight, refName, afmName: afmC?.name, edsName: edsC?.name,
     acc, truthSource: truth?.source || (trueHeight || trueComp ? 'truth maps' : null), ms: Math.round(performance.now() - t0) });
   renderResults();
