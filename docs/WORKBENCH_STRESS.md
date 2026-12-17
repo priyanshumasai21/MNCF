@@ -3,7 +3,8 @@
 After the tuning in `docs/WORKBENCH_TUNING.md`, the workbench was tested on inputs it had never seen:
 
 - published microscope images from another group's paper, compared with that paper's own reconstruction;
-- 20 new kinds of synthetic input, chosen to break it.
+- 20 new kinds of synthetic input, chosen to break it;
+- a second round on the three weak spots that remained, with published methods and a CNN (section 5).
 
 Fixes were chosen on one set of seeds and reported on another. Every earlier test group was rerun to check that nothing got worse.
 
@@ -119,10 +120,125 @@ All 3 remaining wrong answers carry the "weak peak: check by eye" note.
 
 The "before" figures match `docs/WORKBENCH_TUNING.md`, so the harness reproduces the page.
 
+## 5. Round 2: the three weak spots (methods from the literature, and a CNN)
+
+Round 1 left three weak spots: the EDS offset with little signal, the AFM against a single BSD image, and
+height up vs down from detectors at unknown positions. Each was attacked with published methods. Decisions
+were made on 20 dev seeds per condition (500–519) and reported on 20 new held-out seeds (700–719), more than
+the 3 + 3 seeds of round 1, so that small differences are not noise.
+
+**Was the EDS problem really "too little information"?** No. A Fisher-information estimate for the 5 % counts
+case (about 2 counts per pixel, 32 % contrast, roughly 1500 px of phase boundary) gives a best possible error of
+about 0.1 px, against 0.41 px measured. The method, not the data, was the limit. Two faults were found:
+
+- the Hann taper window of the phase correlation throws away grains near the border, so with only a few Zn
+  grains the peak was sometimes the wrong one (5 of 20 dev sets off by 1–29 px);
+- the whitening boosts high frequencies that are pure shot noise at low counts.
+
+**EDS: masked normalised cross-correlation** (Padfield, *IEEE Trans. Image Process.* 2012). The correlation is
+normalised over the true overlap at every shift, so no taper window is needed. Both images are band-passed
+(1 px blur minus a 16 px box blur) so that shading does not dominate. Mean error, dev seeds (px):
+
+| Variant | Few Zn | 5 % counts | Clean | Combined | Mostly Zn |
+|---|---|---|---|---|---|
+| Phase correlation (round 1) | 2.44, 5 wrong | 0.41 | 0.052 | 0.12 | 0.92 |
+| Masked NCC, blur 1 | 0.25 | 0.28 | 0.069 | 0.36 | 3.9 (1 set) |
+| + least-squares sub-pixel fit | 0.26 | 0.27 | 0.054 | 0.32 | 3.9 |
+| **Masked NCC, band-pass 16** | **0.17** | **0.24** | 0.067 | 0.13 | 3.5 (1 set) |
+| + template-moving fit | 0.15 | 0.28 | 0.046 | 0.19 | 3.5 |
+
+The one failing "mostly Zn" set is entirely Zn: it has no contrast at all. Both methods report confidence 0 for
+it, which the workbench shows as "no reliable match". The sub-pixel refits did not help consistently, so they
+were not used. The phase correlation is more precise when the signal is strong. It is kept when it agrees with
+the masked NCC within 1 px, unless the signal is very weak (|ncc| < 0.4). On the dev sets any switch-over from
+0.35 to 0.5 scored the same (5 % counts: |ncc| 0.23–0.31). An earlier choice of 0.6 cost the published noisy
+and polymer sets 0.02–0.03 of EDS score, so it was moved to 0.4 inside that flat range; the dev scores did not
+change.
+
+Confidence is the peak-to-sidelobe ratio on |ncc|. Dev true pairs are at 8.8 or more (median 19). Unrelated
+pairs (EDS of another seed) are at 10.2 or less (95 % below 6.8). So confidence = (PSR − 8) / 10 keeps every
+unrelated pair below 0.25. A ratio on the squared score was tried first: unrelated pairs reached 29 there,
+above the weakest true pair (23), so it was dropped.
+
+**AFM against a single BSD image: a multi-feature matched filter.** The AFM sees the phase step and the relief
+at phase boundaries; the composition image shows the step only as brightness. So the AFM is matched against
+two features, the band-passed composition image and its boundary map |∇ composition|. The score is
+Σ ncc_k² (a multi-template matched filter), and normalised gradient fields (Haber & Modersitzki 2006) were tried
+as the generic alternative. Mean error, dev seeds (px):
+
+| Method | Mean | Wrong (> 1 px) |
+|---|---|---|
+| Phase correlation, full whitening (round 1) | 0.98 | 8 of 20 |
+| Masked NCC on the composition alone | 0.81 | 6 |
+| Normalised gradient fields | 0.13 | 0 |
+| **Composition + boundary map, band-pass 8** | **0.08** | **0** |
+| Same, band-pass 16 | 0.09 | 0 |
+
+True pairs have PSR 28 or more, unrelated pairs 7.1 or less: confidence = (PSR − 8) / 12.
+
+**A CNN for the same case (CoMIR, Pielawski et al., NeurIPS 2020).** Two small CNNs (4 conv layers, 16
+channels, dilations 1-2-4) turn the BSD and the AFM image into a shared representation. They are trained with an
+InfoNCE-style loss so that the correlation of the two maps peaks at the true offset against up to 88 other offsets.
+Training used 300 phantom pairs from a NumPy port of the generator with randomised grain count (15–160), Zn
+fraction (5–90 %), relief, groove depth, phase step (including negative), contrast, noise and shading. That is
+900 steps, about 20 minutes on a laptop CPU, on seeds disjoint from the test seeds. The weights run in plain
+JavaScript (`tools/cnn/comir.mjs`).
+
+| AFM vs single BSD | Dev (20) | Held-out (20) | Time per set |
+|---|---|---|---|
+| Phase correlation (round 1) | 0.98 px, 8 wrong | 5.6 px, 7 wrong | 0.1 s |
+| CNN (CoMIR-style) | 0.16 px, 0 wrong | 0.127 px, 0 wrong | 1.3 s |
+| **Matched filter (kept)** | **0.076 px, 0 wrong** | **0.073 px, 0 wrong** | 0.5 s |
+
+The CNN separates true and unrelated pairs most clearly (PSR 42 vs 10 or less). Its offsets are, however, half
+as precise, and it is slower. It is also tied to the generator it was trained on, while the matched filter
+assumes only that the AFM relief follows the phases and their boundaries. The workbench keeps the matched filter;
+the CNN and its training script are in `tools/cnn/` for comparison.
+
+**Height up vs down.** Turning every detector by 180° and turning the surface upside down give identical images,
+so no method can decide it from the images. The sem2surface code also leaves it to a manual "flip height"
+switch; their published Vickers map shows the indent raised (skewness +8.3), as ours did. Detector *order* does
+not help: a 180° turn keeps the order. What the workbench now does:
+
+- each detector's position is recovered from the data (its log-ratio residual regressed on the recovered
+  slopes). On 12 three-detector stress sets it matched the true positions to within 1°, or exactly 180° off
+  when the height came out upside down. On the published Vickers images it finds detectors at −36°, 83° and
+  −155°, 119–122° apart, as expected for a symmetric three-segment detector;
+- with an AFM, the BSD height is turned over when the fitted scale is negative;
+- the new "Detector A is on" setting (top / right / bottom / left) fixes the sign from one known position.
+  That is right on 12 of 12 stress sets whatever the azimuth, since the nearest side is never more than 45° off.
+  For the Vickers images, "left" or "flip" shows the indent as a pit.
+
+A third option, a default guess from the height skewness (indents, scratches and pores are pits), was rejected.
+It would be right on the Vickers indent but wrong on 10 of 12 stress phantoms, which are mostly raised bumps by
+construction. A prior like that depends on the sample, so it is not applied.
+
+**Results with the final settings**
+
+| Group | Round 1 | Round 2 |
+|---|---|---|
+| Stress, dev seeds (3 × 20 conditions) | 0.974, 294/297 | 0.989, 297/297 |
+| Stress, held-out seeds (3 × 20 conditions) | 0.973, 290/297 | **0.987, 295/297** |
+| Held-out offset checks wrong (of 120) | 3 (all flagged) | **0** |
+| Confidently wrong offsets | 0 | 0 |
+| Published sets (8) | 0.983 | 0.983 (every set identical) |
+| Tuning phantoms (30) | 0.9852, 144/144 | 0.9854, 144/144 |
+| Surprise phantoms (16, never tuned on) | 0.948, 74/78 (EDS 0.794) | **0.967, 76/78** (EDS 0.887) |
+
+No condition in any group scored lower. Held-out changes per condition: few Zn 0.962 → 0.982, mostly Zn
+0.930 → 0.983, 5 % EDS counts 0.945 → 0.961, single BSD 0.790 → 0.985.
+
 ## Limits (what is still weak, and why)
 
-- **EDS offset with very little information.** Few Zn grains (one small grain, 3–4 % of the field), mostly Zn, or 5 % of the EDS counts: EDS offset scores 0.66–0.82 on the test seeds. Every setting tried (blur 2–4, whitening 0–0.35) was within noise of the current one, so nothing was changed. The bad cases are flagged as low confidence.
-- **One BSD image, no SE, no quadrants.** The AFM shares only weak, edge-like signal with a composition image. The typical error is 0.8 px. On 2 of the 3 test seeds the peak is too weak and the AFM is left in place with "no reliable match".
-- **Shading.** On the test seeds, one shading case still scores 0.962 on the phase check.
-- **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is checked against the authors' reconstruction and the known pyramid shape only.
-- **Non-square images.** These are stretched onto the square grid. For BSD detectors that skews the slopes; the workbench column in section 1 used a central square crop.
+- **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
+  reported with confidence 0 ("no reliable match"), not with a guessed offset.
+- **Height up vs down without an AFM or a known detector side.** No image-only method can decide it (see
+  section 5). The workbench says so and shows the detector positions it found, so one known side fixes it.
+- **Shading and the combined case.** On the held-out seeds one shading set (0.818) and one combined set (0.834)
+  still fail the phase-map check. These are the only two held-out failures left, of 297 checks.
+- **The AFM boundary feature assumes relief at phase boundaries**, which polished and etched multi-phase samples
+  usually have. Where it is absent the composition feature alone still matches, as before.
+- **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
+  checked against the authors' reconstruction and the known pyramid shape only.
+- **Non-square images.** These are stretched onto the square grid. For BSD detectors that skews the slopes; the
+  workbench column in section 1 used a central square crop.
