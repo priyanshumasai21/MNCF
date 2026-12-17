@@ -125,3 +125,74 @@ def test_upsampled_peak_matches_complex_formula():
                 np.exp(2j * np.pi * np.outer(fx, -2.0 + off)))
     jy, jx = np.unravel_index(int(np.argmax(v)), v.shape)
     assert abs(cy - (3.0 + off[jy])) <= 1.5 / 20 and abs(cx - (-2.0 + off[jx])) <= 1.5 / 20
+
+
+def test_destripe_removes_scan_line_offsets_and_leaves_clean_frames():
+    """Charging-like random-walk line offsets are removed by row levelling (median of
+    differences); a frame without line artefacts is returned unchanged."""
+    from src.registration import STRIPE_RATIO, destripe, stripe_score
+    rng = np.random.default_rng(3)
+    clean = ndimage.gaussian_filter(rng.standard_normal((160, 200)), 3)
+    assert stripe_score(clean) < 2.0
+    assert destripe(clean) is not None and np.array_equal(destripe(clean), clean)
+    offs = np.cumsum(0.05 * rng.standard_normal(160))          # random walk per line
+    striped = clean + offs[:, None]
+    assert stripe_score(striped) > STRIPE_RATIO
+    fixed = destripe(striped)
+    assert stripe_score(fixed) < 2.0
+    # the texture survives: high correlation with the clean frame after removing rows' means
+    a = fixed - fixed.mean(1, keepdims=True)
+    b = clean - clean.mean(1, keepdims=True)
+    assert np.corrcoef(a.ravel(), b.ravel())[0, 1] > 0.95
+
+
+def test_charged_bsd_reference_no_longer_misplaces_eds():
+    """Brass phantom, seed 0, BSD quadrants with charging stripes: the EDS maps used to
+    be placed 28 µm off (confidence 0.006); with row levelling they land within 0.3 µm
+    of the injected error (0.45, 0.30) µm."""
+    import tempfile
+    from pathlib import Path
+    import src.synthetic as syn
+    from src.data_loader import load_all_samples
+    from src.registration import align_sample
+    orig = syn.render_bsd_quadrants
+    with tempfile.TemporaryDirectory() as tmp:
+        syn.render_bsd_quadrants = lambda *a, **k: syn.add_detector_artefacts(
+            orig(*a, **k), ("charging",))
+        try:
+            syn.write_synthetic_dataset(Path(tmp), which=("brass",), seed=0,
+                                        inject_errors=True)
+        finally:
+            syn.render_bsd_quadrants = orig
+        al = align_sample(load_all_samples(Path(tmp))["brass"])
+    r = al.channel_results[("SEM+EDS", "EDS_Cu")]
+    cx, cy = r.summary()["correction_um"]
+    tx, ty = syn.INJECTED_ERRORS_UM["brass"]["EDS"]
+    assert np.hypot(cx - tx, cy - ty) < 0.3 and r.confidence > 0.5
+
+
+def test_channelling_falls_back_to_the_se_route():
+    """Grain channelling contrast in every BSD quadrant misled the EDS-vs-BSD match
+    (seed 1: 15.5 µm off at confidence 0.006). The weak BSD placement is retried
+    against SE and the more confident route is kept: within 0.3 µm."""
+    import tempfile
+    from pathlib import Path
+    import src.synthetic as syn
+    from src.data_loader import load_all_samples
+    from src.registration import align_sample
+    orig = syn.render_bsd_quadrants
+    with tempfile.TemporaryDirectory() as tmp:
+        syn.render_bsd_quadrants = lambda *a, **k: syn.add_detector_artefacts(
+            orig(*a, **k), ("channelling",))
+        try:
+            syn.write_synthetic_dataset(Path(tmp), which=("brass",), seed=1,
+                                        inject_errors=True)
+        finally:
+            syn.render_bsd_quadrants = orig
+        al = align_sample(load_all_samples(Path(tmp))["brass"])
+    r = al.channel_results[("SEM+EDS", "EDS_Cu")]
+    routes = r.metrics["eds_routes"]
+    assert routes["kept"] == "SE" and routes["bsd"]["confidence"] < 0.3
+    cx, cy = r.summary()["correction_um"]
+    tx, ty = syn.INJECTED_ERRORS_UM["brass"]["EDS"]
+    assert np.hypot(cx - tx, cy - ty) < 0.3
