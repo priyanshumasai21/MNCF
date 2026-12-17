@@ -372,7 +372,7 @@ only to report. Mean score on the held-out seeds:
 
 | | Before | Round 1 | Round 2 |
 |---|---|---|---|
-| All 20 conditions | 0.870 | 0.973 | **0.987** |
+| All 20 conditions | 0.870 | 0.973 | **0.988** (297/297 pass) |
 | Wrong offsets (more than 1 px off), out of 120 | 13 | 3 (all flagged) | **0** |
 | Confidently wrong offsets | 0 | 0 | **0** |
 
