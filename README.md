@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (191 tests), and the
+> Status: **all three steps are implemented and tested** (193 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 191 tests
+pytest                                       # 193 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -564,7 +564,7 @@ We compare the planner with fixed policies on 8 brass ROIs over a 90-minute budg
 
 What this shows:
 - The budget-aware planner beats point EDS on every ROI on all six phantoms; the stop-early planner ties it on two and beats it on four. The budget-aware planner starts with point EDS where chemistry at the feature is the main unknown, then spends the remaining time on zoom BSD and EDS maps where they still add information; it books no AFM, because the calibrated BSD height is already good to about 1 nm.
-- The margins are small (0.005–0.026): point EDS everywhere is a strong baseline on brass. The planner's value is that it gets there without being told, and it picks zoom BSD instead on PS/LDPE, where EDS cannot separate the phases.
+- The margins are small (0.005–0.026): point EDS everywhere is a strong baseline on brass. The planner's value is that it gets there without being told, and on PS/LDPE it does the same once the survey's undetected O is treated as unknown rather than absent (below).
 - Earlier versions over-booked AFM, because they ignored the calibrated BSD height. Fixing that from the data, not by retuning the cost penalty, closed the gap (a larger penalty helped one phantom and hurt another).
 
 Run it:
@@ -579,14 +579,34 @@ python -m src.closed_loop --family all          # brass, PS/LDPE and Nb3Sn: repo
 
 | Policy | Brass | PS/LDPE | Nb3Sn |
 |---|---|---|---|
-| Planner, budget-aware | **0.794** | 0.968 | 0.789 |
-| Planner (stops when net utility ≤ 0) | 0.797 | 0.887 | **0.787** |
-| Point EDS on every ROI | 0.804 | **0.782** | 0.796 |
-| EDS map on every ROI | 0.896 | 0.872 | 0.936 |
-| AFM on every ROI | 0.944 | 0.858 | 0.995 |
-| Random actions (mean of 5) | 0.923 | 0.866 | 0.925 |
+| Planner, budget-aware | **0.794** | **0.732** | 0.789 |
+| Planner (stops when net utility ≤ 0) | 0.797 | 0.802 | **0.787** |
+| Point EDS on every ROI | 0.804 | 0.802 | 0.796 |
+| EDS map on every ROI | 0.896 | 0.865 | 0.936 |
+| AFM on every ROI | 0.944 | 0.901 | 0.995 |
+| Random actions (mean of 5) | 0.923 | 0.851 | 0.925 |
 
-On the wire the planner beats every fixed policy, as on brass. On the polymer the hand-set planner does not: it books zoom BSD on every ROI first, because the survey says EDS cannot separate the phases, while a 400× longer point spectrum can. Learned action values close part of this gap (below).
+On all three families the budget-aware planner now beats every fixed policy.
+
+**Polymer: two fixes that closed the gap to point EDS.** Earlier the planner lost to "point EDS on every ROI" on every polymer phantom (0.918 vs 0.808 on seeds 4–7). We found two causes.
+
+1. **A simulator bug.** Zoomed BSD frames were rendered with brass's composition leak (2.5 µm), while the polymer survey BSD has none. So every zoom frame made the polymer height worse (2.35 → 3.61 nm over 8 frames on seed 2). Each family now carries its own leak (`Family.z_leak_um`; 0 for PS/LDPE), and a test checks that zoom BSD no longer degrades the polymer height.
+2. **A reasoning error in the planner.** The planner treated a weak EDS–BSD correlation (|r| = 0.02) as proof that EDS cannot separate the phases. But the survey O map is below its detection limit: its net counts are under Currie's L_D = 2.71 + 4.65·√B (Currie, *Anal. Chem.* 1968; the same criterion as NIST's EDS detection limits, Newbury & Ritchie). A map that does not detect an element cannot show that the element fails to separate the phases. Its correlation is attenuated by counting noise (Spearman's correction for attenuation), so it is not evidence against EDS. A point spectrum collects about 400× the counts, so its detection limit is about 20× lower.
+
+    `feature_planner.eds_below_detection` now applies this test. When a mapped element is below L_D, EDS relevance is "unknown" (1.0) rather than "weak", and the hand-set 0.3 point-EDS discount for PS/LDPE is removed. Brass and Nb3Sn maps detect every element, so their plans are unchanged.
+
+Result on eight polymer phantoms, 90 min, overall error (`python -m src.closed_loop --family ps_ldpe --seeds 0 1 2 3 4 5 6 7`):
+
+| Policy | s0 | s1 | s2 | s3 | s4 | s5 | s6 | s7 | Mean |
+|---|---|---|---|---|---|---|---|---|---|
+| **Planner, budget-aware** | **0.732** | **0.807** | **0.661** | **0.691** | **0.670** | **0.760** | **0.793** | 0.686 | **0.725** |
+| Planner (stops when net utility ≤ 0) | 0.802 | 0.811 | 0.769 | 0.797 | 0.769 | 0.827 | 0.794 | 0.777 | 0.793 |
+| Point EDS on every ROI | 0.802 | 0.817 | 0.771 | 0.790 | 0.770 | 0.826 | 0.819 | 0.770 | 0.796 |
+| EDS map on every ROI | 0.865 | 0.865 | 0.880 | 0.855 | 0.870 | 0.868 | 0.853 | 0.872 | 0.866 |
+| Random actions (mean of 5) | 0.851 | 0.869 | 0.853 | 0.870 | 0.868 | 0.881 | 0.896 | 0.859 | 0.868 |
+| AFM on every ROI | 0.901 | 0.977 | 0.887 | 0.920 | 0.965 | 0.964 | 0.922 | 0.916 | 0.932 |
+
+The budget-aware planner beats point EDS on all eight phantoms (s7 by 0.016). It books point spectra first, then zoom BSD, then AFM. The polymer phantoms were not used to choose either fix: the detection-limit rule comes from the counting statistics, not from a fit. The stop-early planner ties point EDS (0.793 vs 0.796), because after the point spectra nothing else clears its cost penalty.
 
 **Learned action values (`src/learn_values.py`).** The planner's expected gains come from hand-set priors. `python -m src.learn_values` runs the closed loop on training phantoms (seeds 0–3: random, fixed and planner policies, 445 steps), records each action's expected gain and the realised drop in error against the hidden truth, and fits one multiplier per action (least squares, shrunk towards 1 for few records). The fit is in `models/learned_action_values.json`:
 
@@ -614,10 +634,10 @@ The learned values help the budget-aware planner on all four (it ranks by gain p
 | Tested on | Hand-set values | Learned on all three | Learned without this family |
 |---|---|---|---|
 | Brass, seeds 4–7 | 0.791 | **0.755** (better on 4/4) | 0.768 (better on 2/4, within 0.005 on 2) |
-| PS/LDPE, seeds 4–7 | 0.918 | 0.852 (better on 4/4) | **0.843** (better on 4/4) |
+| PS/LDPE, seeds 4–7 (before the polymer fixes) | 0.918 | 0.852 (better on 4/4) | **0.843** (better on 4/4) |
 | Nb3Sn, seeds 4–7 | 0.763 | 0.764 (tie: within 0.006) | 0.763 (tie) |
 
-So the values transfer to a material the fit never saw: they help brass and the polymer and leave the wire unchanged. On the polymer the learned planner (0.843) is still behind point EDS on every ROI (0.808). As on brass, the stop-early planner gets worse with learned values (0.819 → 0.881 over all twelve), so the values stay opt-in.
+So the values transfer to a material the fit never saw: they help brass and the polymer and leave the wire unchanged. These learned values were fitted before the two polymer fixes above. Since the fixes, the hand-set planner (0.727 on polymer seeds 4–7) beats both the learned planner and point EDS (0.796). As on brass, the stop-early planner gets worse with learned values (0.819 → 0.881 over all twelve), so the values stay opt-in.
 
 Re-tuning the stop-early planner's penalty for the learned values does not fix this. The best penalty on the training phantoms (0.06 per minute) scores 0.799 there, against 0.811 for hand-set values, but **0.871 vs 0.796 on the held-out phantoms**. The optimum is a knife edge (0.045 gives 0.874, 0.07 stops after 21 min), so the stop-early planner keeps hand-set values (table in `src/learn_values.py`).
 
