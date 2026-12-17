@@ -89,3 +89,5 @@ The phase check now also reports precision (share of pixels called heavy that ar
   pixel, so part of that error is in the test data, not the workbench.
 - The example folders in `docs/examples/workbench_*` were regenerated with the tuned workbench;
   each README gives its before and after accuracy score.
+- A later stress test on 20 new kinds of input, and a check on published three-detector SEM data, are in
+  `docs/WORKBENCH_STRESS.md`.
