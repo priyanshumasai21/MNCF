@@ -604,22 +604,78 @@ def _m_linear(ctx, cal):
     return pred, {"orientation": o, "gain": float(coef[0]), "lnC_nm": float(coef[1])}
 
 
-def _physics_slopes(ctx, cal):
+# Long-wavelength cutoff of the physics height (fraction of the field width), chosen per
+# field. Slopes integrate small biases into a long-wavelength drift (on the fine polymer
+# field the height above ~2.4 µm was anti-correlated with AFM), but where the slopes are
+# accurate the long wavelengths are real relief (a fixed cutoff of 0.5 cut synthetic brass
+# from r 0.989 to 0.934). So each calibration picks the cutoff by a 2-fold cross-check
+# inside its own pixels (halves along x and y, each way round): no cutoff unless one
+# predicts the other half better. Real package, 4 held-out halves (docs/HEIGHT_MODEL_
+# TUNING.md): r brass 0.718 -> 0.760, polymer broad 0.688 -> 0.692, fine 0.315 -> 0.373;
+# RMSE 22.4 -> 20.5, 29.2 -> 26.5, 12.34 -> 12.34 nm.
+PHYSICS_CUTOFFS = (np.inf, 1.0, 0.5, 0.25)
+CUTOFF_MARGIN = 0.0  # mean held-out r a cutoff must gain over none
+_MIN_HALF_PX = 400
+
+
+def _cal_halves(cal: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    ys, xs = np.where(cal)
+    out = []
+    for v, ax in ((xs, 1), (ys, 0)):
+        a = np.zeros_like(cal)
+        cut = int(np.median(v))
+        if ax == 1:
+            a[:, :cut] = True
+        else:
+            a[:cut, :] = True
+        h1, h2 = cal & a, cal & ~a
+        if h1.sum() >= _MIN_HALF_PX and h2.sum() >= _MIN_HALF_PX:
+            out += [(h1, h2), (h2, h1)]
+    return out
+
+
+def _physics_pq(ctx, cal):
     model = fit_quadrant_model(ctx.qs, ctx.gx, ctx.gy, ctx.phases, cal)
-    p, q = invert_quadrant_model(model, ctx.qs, ctx.phases)
-    return frankot_chellappa(p, q, ctx.dx, ctx.dy), model
+    return invert_quadrant_model(model, ctx.qs, ctx.phases), model
+
+
+def _choose_cutoff(ctx, cal, extra=()) -> float:
+    """Cutoff fraction with the best mean held-out r over halves of ``cal``."""
+    pairs = _cal_halves(cal & np.isfinite(ctx.afm))
+    if not pairs:
+        return np.inf
+    w = max(cal.shape) * max(ctx.dx, ctx.dy)
+    score = np.zeros(len(PHYSICS_CUTOFFS))
+    for fit, test in pairs:
+        (p, q), _ = _physics_pq(ctx, fit)
+        for k, f in enumerate(PHYSICS_CUTOFFS):
+            z = frankot_chellappa_tikhonov(p, q, ctx.dx, ctx.dy, cutoff=w * f)
+            pred, _ = _fit_bases([z, *extra], ctx.afm, fit)
+            r = heldout_metrics(pred, ctx.afm, [test])["pearson_r"]
+            score[k] += -1.0 if r is None or not np.isfinite(r) else r
+    score /= len(pairs)
+    k = int(np.argmax(score))
+    return float(PHYSICS_CUTOFFS[k]) if score[k] > score[0] + CUTOFF_MARGIN else np.inf
+
+
+def _physics_slopes(ctx, cal, extra=()):
+    f = _choose_cutoff(ctx, cal, extra)
+    (p, q), model = _physics_pq(ctx, cal)
+    w = max(p.shape) * max(ctx.dx, ctx.dy)
+    return frankot_chellappa_tikhonov(p, q, ctx.dx, ctx.dy, cutoff=w * f), model, f
 
 
 def _m_physics(ctx, cal):
-    z, model = _physics_slopes(ctx, cal)
+    z, model, f = _physics_slopes(ctx, cal)
     pred, coef = _fit_bases([z], ctx.afm, cal)
-    return pred, {"gain": float(coef[0]), "phases": sorted(k for k in model.weights if k >= 0)}
+    return pred, {"gain": float(coef[0]), "cutoff_frac": f,
+                  "phases": sorted(k for k in model.weights if k >= 0)}
 
 
 def _m_physics_lnc(ctx, cal):
-    z, model = _physics_slopes(ctx, cal)
+    z, model, f = _physics_slopes(ctx, cal, extra=(ctx.lnc,))
     pred, coef = _fit_bases([z, ctx.lnc], ctx.afm, cal)
-    return pred, {"gain": float(coef[0]), "lnC_nm": float(coef[1]),
+    return pred, {"gain": float(coef[0]), "lnC_nm": float(coef[1]), "cutoff_frac": f,
                   "phases": sorted(k for k in model.weights if k >= 0)}
 
 
@@ -631,7 +687,9 @@ HEIGHT_METHODS = {
                               "calibration half"),
     "linear": (_m_linear, "learned linear model: gain·z_FC + c·ln C + plane"),
     "physics": (_m_physics, "per-phase quadrant response model inverted for slopes, FC, gain"),
-    "physics_lnC": (_m_physics_lnc, "per-phase quadrant response model + c·ln C"),
+    "physics_lnC": (_m_physics_lnc, "per-phase quadrant response model + c·ln C, long "
+                                   "wavelengths damped when a cross-check inside the "
+                                   "calibration pixels says so"),
 }
 DEFAULT_METHOD = "physics_lnC"
 
