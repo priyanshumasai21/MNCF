@@ -28,12 +28,15 @@ Method
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from scipy import fft, ndimage
 
-__all__ = ["PlacementResult", "place_field", "bandpass", "masked_ncc"]
+__all__ = ["PlacementResult", "place_field", "bandpass", "masked_ncc", "pull_matrix",
+           "cached_pose", "save_pose", "file_sha256"]
 
 
 def bandpass(a: np.ndarray, hp: float, lp: float) -> np.ndarray:
@@ -234,3 +237,64 @@ def place_field(overview: np.ndarray, ov_px_um: tuple[float, float], fld: np.nda
     if not ok:
         res.y_px = res.x_px = res.y_um = res.x_um = None
     return res
+
+
+# =============================================================================
+# Pose -> coordinate map, and a cache of verified placements
+# =============================================================================
+
+KNOWN = Path(__file__).with_name("known_placements.json")
+
+
+def pull_matrix(pose: dict, ov_origin_um: tuple[float, float], dx_um: float,
+                fld_center_um: tuple[float, float]) -> np.ndarray:
+    """3x3 map from parent (overview) stage µm to the field's own metadata µm.
+
+    ``pose`` holds ``y_px``/``x_px`` (field centre in the square-pixel overview, pixel
+    size ``dx_um``), ``angle_deg``, ``mirror`` and ``scale`` (overview µm per field µm),
+    as :func:`place_field` returns them. Forward: a field offset d (µm) lands at
+    overview offset ``scale · R · F · d`` (F flips x when mirrored).
+    """
+    a = np.deg2rad(pose["angle_deg"])
+    c, s = np.cos(a), np.sin(a)
+    R = np.array([[c, s], [-s, c]])
+    Fm = np.diag([-1.0, 1.0]) if pose.get("mirror") else np.eye(2)
+    A = Fm @ R.T / pose["scale"]
+    co = np.array([ov_origin_um[0] + (pose["x_px"] + 0.5) * dx_um,
+                   ov_origin_um[1] + (pose["y_px"] + 0.5) * dx_um])
+    t = np.asarray(fld_center_um, float) - A @ co
+    M = np.eye(3)
+    M[:2, :2], M[:2, 2] = A, t
+    return M
+
+
+def file_sha256(p) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cached_pose(overview_path, field_path) -> dict | None:
+    """A verified placement for exactly these two files (matched by SHA-256), or None."""
+    if not KNOWN.exists():
+        return None
+    entries = json.loads(KNOWN.read_text())
+    want = None
+    for e in entries:
+        if Path(overview_path).name == e["overview_file"] and Path(field_path).name == e["field_file"]:
+            want = want or (file_sha256(overview_path), file_sha256(field_path))
+            if (e["overview_sha256"], e["field_sha256"]) == want:
+                return e
+    return None
+
+
+def save_pose(entry: dict) -> None:
+    entries = json.loads(KNOWN.read_text()) if KNOWN.exists() else []
+    entries = [e for e in entries if not (e["overview_sha256"] == entry["overview_sha256"]
+                                          and e["field_sha256"] == entry["field_sha256"])]
+    entries.append(entry)
+    KNOWN.write_text(json.dumps(entries, indent=1) + "\n")

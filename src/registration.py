@@ -168,6 +168,17 @@ def translation(tx: float, ty: float) -> np.ndarray:
 # Resampling
 # =============================================================================
 
+@dataclass
+class _Then:
+    """``second ∘ first``: apply ``first`` then ``second`` (displacement fields kept)."""
+
+    first: Warp
+    second: Warp
+
+    def apply(self, X, Y):
+        return self.second.apply(*self.first.apply(X, Y))
+
+
 def resample(src: Raster, grid: CommonGrid, warp: Warp | None = None, order: int = 1
              ) -> np.ndarray:
     """Resample ``src`` onto ``grid``; NaN outside the source footprint.
@@ -995,6 +1006,35 @@ class SampleAlignment:
     field_results: dict[str, RegistrationResult] = field(default_factory=dict)
     shared_scan: dict[tuple[str, str], str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # field -> (parent, 3x3 pull map parent-frame µm -> this field's frame µm) for fields
+    # placed in their parent from the images (separate sessions); such a field is the
+    # root of its own frame, so registrations inside it are unaffected
+    frame_links: dict[str, tuple[str, np.ndarray]] = field(default_factory=dict)
+
+    def frame_of(self, field_id: str) -> str:
+        """Id of the field whose frame ``field_id`` lives in (a linked field or a root)."""
+        f = field_id
+        while True:
+            if f in self.frame_links:
+                return f
+            p = self.sample.fields[f].parent_id
+            if p is None:
+                return f
+            f = p
+
+    def _to_top(self, frame: str) -> np.ndarray:
+        M = np.eye(3)
+        while frame in self.frame_links:
+            parent, pull = self.frame_links[frame]
+            M = np.linalg.inv(pull) @ M      # this frame -> parent's frame
+            frame = self.frame_of(parent)
+        return M
+
+    def frame_map(self, a: str, b: str) -> np.ndarray | None:
+        """3x3 map from frame ``a`` coordinates to frame ``b`` coordinates (None if same)."""
+        if a == b:
+            return None
+        return np.linalg.inv(self._to_top(b)) @ self._to_top(a)
 
     def confidence(self, field_id: str, name: str) -> float:
         key = (field_id, name)
@@ -1006,7 +1046,9 @@ class SampleAlignment:
                 if (field_id, lead) in self.channel_results else 1.0
         else:
             c = 1.0
-        fr = self.field_results.get(field_id)
+        # a frame link (image placement) relates frames; it does not weaken the field's
+        # own layers in its own frame
+        fr = None if field_id in self.frame_links else self.field_results.get(field_id)
         return float(c * (fr.confidence if fr else 1.0) ** 0.5)
 
     def summary(self) -> dict:
@@ -1050,7 +1092,41 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
                 # its TPS drift field is a local correction, too noisy to chain)
                 p_warp = Warp(al.channel_warps.get((f.parent_id, p_ch.name), A_P).M.copy())
                 moving = ref_raster
-                if not ref_raster.region.absolute:
+                placed = f.placement is not None and "pull_M" in f.placement
+                if placed:
+                    # image-based pose (rotation, scale, shift) from the parent's frame to
+                    # this field's own metadata frame; refine the shift only, on the
+                    # footprint where the pose puts the field, without the wide search
+                    # (a lattice-like sample would let it jump to a look-alike site)
+                    init = Warp(np.asarray(f.placement["pull_M"], float) @ A_P.M)
+                    bx0, by0, bx1, by1 = _true_bbox(ref_raster.region, init)
+                    px = max(max(p_raster.pixel_um), max(ref_raster.pixel_um))
+                    grid = CommonGrid.from_region(ScanRegion(bx0, by0, bx1 - bx0, by1 - by0), px)
+                    res = register(p_raster, moving, fixed_warp=p_warp, init=init,
+                                   model="translation", grid=grid, wide=False)
+                    res.metrics["parent_channel"] = p_ch.name
+                    res.metrics["placement"] = {k: v for k, v in f.placement.items()
+                                                if k != "pull_M"}
+                    shift = np.hypot(*(res.warp.M[:2, 2] - init.M[:2, 2]))
+                    if shift > 3 * px:  # refinement left the verified pose: keep the pose
+                        res.warp = Warp(init.M.copy())
+                        al.notes.append(f"{fid}: refinement moved {shift:.2f} µm off the "
+                                        "image placement; placement kept")
+                    # confidence from the placement's own checks: the refinement at the
+                    # overview's pixel size is weak evidence on its own
+                    z, q = f.placement.get("z"), f.placement.get("quarters_agree")
+                    if z is not None and q is not None:
+                        res.confidence = max(res.confidence,
+                                             float(min(1.0, z / 10.0) * q / 4.0))
+                    res.method = f"image_placement+{res.method}"
+                    al.notes.append(f"{fid}: placed in {f.parent_id} from the images "
+                                    f"({f.nesting_evidence})")
+                    al.field_results[fid] = res
+                    # the field keeps its own frame (everything inside it registers as
+                    # before); the pose links the two frames for stacks that mix them
+                    al.frame_links[fid] = (f.parent_id, res.warp.M.copy())
+                    A_F = Warp()
+                elif not ref_raster.region.absolute:
                     x, y, score = locate_in_parent(p_raster, ref_raster)
                     shift = translation(ref_raster.region.x_um - x, ref_raster.region.y_um - y)
                     init = Warp(shift @ A_P.M)
@@ -1058,11 +1134,13 @@ def align_sample(sample: CorrelativeSample, *, tps_spm: bool = True, model: str 
                                     f"at ({x:.4g}, {y:.4g}) µm, score {score:.2f}")
                 else:
                     init = Warp(A_P.M.copy())
-                res = register(p_raster, moving, fixed_warp=p_warp, init=init, model="translation")
-                res.metrics["parent_channel"] = p_ch.name
-                res = _second_route(al, parent, p_ch, p_raster, p_warp, moving, res)
-                al.field_results[fid] = res
-                A_F = Warp(res.warp.M)
+                if not placed:
+                    res = register(p_raster, moving, fixed_warp=p_warp, init=init,
+                                   model="translation")
+                    res.metrics["parent_channel"] = p_ch.name
+                    res = _second_route(al, parent, p_ch, p_raster, p_warp, moving, res)
+                    al.field_results[fid] = res
+                    A_F = Warp(res.warp.M)
             else:
                 A_F = Warp(A_P.M.copy())
                 al.notes.append(f"{fid}: no channel comparable with parent {f.parent_id}; "
@@ -1477,13 +1555,22 @@ def build_stack(al: SampleAlignment, field_id: str, pixel_um: float | None = Non
                 [min(c.pixel_size_um) for c in own if c.pixel_size_um]
         pixel_um = min(cands) if cands else f.region.width_um / 256
     A_F = al.field_warps.get(field_id, Warp())
-    # the field footprint in the true frame: invert the affine part
     inv = np.linalg.inv(A_F.M)
-    corners = np.array([[f.region.x_um, f.region.y_um, 1], [f.region.x_max_um, f.region.y_max_um, 1]])
-    tc = (inv @ corners.T).T
-    region = ScanRegion(min(tc[:, 0]), min(tc[:, 1]), abs(tc[1, 0] - tc[0, 0]),
-                        abs(tc[1, 1] - tc[0, 1]))
-    grid = CommonGrid.from_region(region, pixel_um)
+    # A field placed in its parent with rotation / scale (image placement across
+    # sessions) keeps its own frame: the stack grid is its own scan, and every layer is
+    # pulled through own -> true (A_F⁻¹) -> source. Otherwise the stack is in the true
+    # frame, as before.
+    bx0, by0, bx1, by1 = _true_bbox(f.region, A_F)
+    grid = CommonGrid.from_region(ScanRegion(bx0, by0, bx1 - bx0, by1 - by0), pixel_um)
+    home = al.frame_of(field_id)
+
+    def via(w: Warp | None, fid: str):
+        """Pull warp for a layer of ``fid`` on this stack's grid (frames linked by an
+        image placement differ by a rotation / scale / shift)."""
+        T = al.frame_map(home, al.frame_of(fid))
+        if T is None:
+            return w
+        return _Then(Warp(T), w or Warp())
 
     fields = [field_id]
     if include_ancestors:
@@ -1507,7 +1594,7 @@ def build_stack(al: SampleAlignment, field_id: str, pixel_um: float | None = Non
             if name in layers:
                 continue
             warp = al.channel_warps.get((fid, c.name), al.field_warps.get(fid, Warp()))
-            arr = resample(Raster.from_channel(c), grid, warp)
+            arr = resample(Raster.from_channel(c), grid, via(warp, fid))
             cov = float(np.isfinite(arr).mean())
             if cov < min_coverage:
                 continue

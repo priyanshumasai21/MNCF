@@ -595,6 +595,9 @@ class Field:
     children: list[str] = field(default_factory=list)
     nesting_evidence: str | None = None
     role: str | None = None
+    # image-based placement in the parent when saved coordinates cannot relate the two
+    # (src.overview_placement): {"pull_M": 3x3 parent-frame µm -> own metadata µm, ...}
+    placement: dict | None = None
 
     @property
     def size_um(self) -> float | None:
@@ -609,6 +612,8 @@ class Field:
             "region": self.region.to_dict() if self.region else None,
             "region_spread_um": self.region_spread_um, "parent_id": self.parent_id,
             "children": list(self.children), "nesting_evidence": self.nesting_evidence,
+            "placement": None if self.placement is None else
+            {k: v for k, v in self.placement.items() if k != "pull_M"},
             "channels": sorted(self.channels),
         }
 

@@ -1,0 +1,24 @@
+[
+ {
+  "sample": "nb3sn",
+  "overview_file": "se_700um_1000px.tif",
+  "field_file": "se_60um_4000px.tif",
+  "overview_sha256": "82616235be332859c463754035db69e4fb6b5176ac3e6b221671d3084e93aba1",
+  "field_sha256": "488fe4749297bcbbc2ae437f17eb7426fb7fdad522822b41a3bceaae6358ac57",
+  "pose": {
+   "y_px": 457.0,
+   "x_px": 346.0,
+   "angle_deg": 19.5,
+   "mirror": false,
+   "scale": 1.02
+  },
+  "overview_pixel_um": 0.7,
+  "checks": {
+   "score": 0.4653556467950532,
+   "runner_up": 0.38344123625810755,
+   "z": 8.917518212620234,
+   "quarters_agree": 4
+  },
+  "method": "src.overview_placement.place_field (SE filament fingerprint)"
+ }
+]

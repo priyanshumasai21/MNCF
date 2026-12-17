@@ -303,7 +303,35 @@ def _wire(root: Path) -> list[Field]:
         f20.parent_id = f60.field_id
         f20.nesting_evidence = "saved scan coordinates of the same experiment (Wire10)"
         f60.children.append(f20.field_id)
+    _nest_by_image_placement(over, f60, d / "se_700um_1000px.tif", d / "se_60um_4000px.tif")
     return [over, f60, f20]
+
+
+def _nest_by_image_placement(over: Field, fld: Field, ov_path: Path, fld_path: Path) -> None:
+    """Nest ``fld`` in ``over`` when a verified image placement exists for these files.
+
+    The two come from separate sessions, so saved coordinates cannot relate them (the
+    package metadata says so). A pose found by :func:`src.overview_placement.place_field`
+    and checked there (z-score, margin, quarters) is cached with the SHA-256 of both SE
+    files (``src/known_placements.json``, written by ``tools/place_wire_field.py --save``).
+    Without a matching entry the overview stays a separate experiment.
+    """
+    from .overview_placement import cached_pose, pull_matrix
+
+    if over.region is None or fld.region is None or not (ov_path.exists() and fld_path.exists()):
+        return
+    e = cached_pose(ov_path, fld_path)
+    if e is None:
+        return
+    M = pull_matrix(e["pose"], (over.region.x_um, over.region.y_um), e["overview_pixel_um"],
+                    fld.region.center_um)
+    ck = e["checks"]
+    fld.parent_id = over.field_id
+    fld.nesting_evidence = (f"image placement (SE filament fingerprint, z {ck['z']:.1f}, "
+                            f"{ck['quarters_agree']}/4 quarters agree); saved coordinates "
+                            "are from another session")
+    fld.placement = {"pull_M": M.tolist(), **e["pose"], **ck, "method": e["method"]}
+    over.children.append(fld.field_id)
 
 
 _LAYOUTS = {"brass": _brass, "ps_ldpe": _polymer, "nb3sn": _wire}
