@@ -14,7 +14,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (194 tests), and the
+> Status: **all three steps are implemented and tested** (197 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -57,7 +57,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 194 tests
+pytest                                       # 197 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -430,7 +430,7 @@ phase assignment to EDS.
 
 **Limitations:**
 
-* The phantoms are idealised (Gaussian noise, no charging, no channelling).
+* The default phantoms have ideal detectors. `src.synthetic.add_detector_artefacts` adds quadrant gain, vignetting, channelling and charging for stress tests (`tools/detector_artefacts.py`, below).
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
   ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
 * Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in.
@@ -490,11 +490,54 @@ the result is discounted by the dissenting reference's own confidence.
 
 | Field | r | RMSE / AFM rms |
 |---|---|---|
-| Brass (before → after the registration fix) | 0.18 → **0.69** | 44 → **25 nm** / 34 nm |
-| Polymer broad area | 0.51 | 39 nm / 45 nm |
-| Polymer fine area | 0.26 | 12.9 nm / 13.3 nm |
+| Brass (before → after the registration fix → with flat field) | 0.18 → 0.69 → **0.70** | 44 → 25 → **24.5 nm** / 34 nm |
+| Polymer broad area | 0.52 | 39 nm / 45 nm |
+| Polymer fine area | 0.26 → **0.35** (flat field) | 12.9 → **12.5 nm** / 13.3 nm |
 
 Brass works; polymer is weak because the domains are nearly flat (13 nm rms).
+
+**Real detectors (`tools/detector_artefacts.py`).** The default phantoms have ideal BSD
+quadrants. `src.synthetic.add_detector_artefacts` adds four real-detector effects:
+- quadrant gain imbalance (up to 8%);
+- vignetting (each off-axis segment sees its own side of the field 10% brighter);
+- channelling (grain contrast ±5%);
+- charging (a 3% line-to-line drift plus a 5% ramp).
+
+Gain imbalance and channelling cancel in the quadrant ratios, as expected. The other two broke the pipeline, and both are now fixed:
+
+1. **Vignetting bent the BSD height into a bowl.** A brightness gradient that differs
+   per quadrant reads as a slope that grows across the field. `bsd_geometry.flat_field`
+   fits a low-order polynomial to each quadrant's share of the total and divides it out
+   (retrospective flat-field correction: Tomaževič, Likar & Pernuš, IEEE TMI 2002;
+   Peng et al., *Nat. Commun.* 2017). Over a small field a real slope trend and shading
+   look the same, so the benchmark picks the degree (off, 1 or 2) by the same 2-fold
+   spatial CV against AFM that decides the composition-leak term. A correction must beat
+   "off" by 2%.
+2. **Charging gave a confidently wrong AFM placement** (on one of the three phantoms; seed 0). The stripes broke the EDS
+   registration (confidence 0.006). The AFM was then located inside those misplaced EDS
+   maps with confidence 0.82, and that beat the correct direct route (0.64), putting it
+   28 µm off. A placement located inside reference maps now inherits their own
+   placement confidence (`registration._reference_trust`). The direct route wins, and
+   the AFM lands within 0.03 µm of the truth, reported as contested (0.25).
+
+BSD height vs AFM (Pearson r), mean of phantom seeds 0–2:
+
+| Detector effects | Brass SEM+EDS | Brass AFM field | PS/LDPE |
+|---|---|---|---|
+| None (ideal) | 0.978 | 0.975 | 0.981 |
+| Vignetting, before → after | 0.270 → **0.972** | 0.268 → **0.897** | 0.324 → **0.972** |
+| Charging, before → after | seed 0 not scored (AFM misplaced) → **0.977** | 0.779 (seed 0: 0.391) → **0.975** | 0.980 → 0.980 |
+| All four, before → after | 0.367 → **0.966** | 0.379 → **0.893** | 0.321 → **0.971** |
+
+With ideal detectors the CV keeps the correction off, so the clean numbers are
+unchanged. On the real package it picks degree 2 for all three fields:
+- brass held-out RMSE 24.5 → 23.3 nm, r 0.726 → 0.749;
+- polymer broad held-out RMSE 31.3 → 28.7 nm;
+- polymer fine whole-field r 0.26 → 0.35.
+
+What is left: a fixed bowl cannot be told apart from vignetting over a small field
+(the brass AFM field keeps r 0.90, not 0.98). The charged EDS maps stay misplaced; they
+are now flagged by their 0.006 confidence rather than trusted.
 
 **Measured acquisition times** (`src/acquisition_costs.py`). The planner charges
 measured minutes, read from the instrument metadata, in place of hand-set guesses
