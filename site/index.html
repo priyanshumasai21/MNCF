@@ -408,7 +408,7 @@ const stats = [
   ['0.03 µm', 'typical stage error left after registration (phantoms)'],
   ['0.46 nm', 'BSD-derived height error vs AFM on 3.95 nm relief, held-out (0.87 nm before the composition-leak fix)'],
   ['<em>10</em> of 24', 'plans changed by real instrument times'],
-  ['202', 'unit tests; 14 output checks per real sample']
+  ['205', 'unit tests; 14 output checks per real sample']
 ];
 $('stats').innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
 
@@ -497,7 +497,7 @@ const lim = [
   ['SEM times (bounded)', 'No SEM dwell is recorded. Completion timestamps bound an SEM frame to ≤ 8.3 min (brass) and ≤ 4.6–9.1 min (polymer); with a zoom costing anything from 0.05 min to that bound, 0 of 24 real recommendations change', 'Log dwell times at acquisition to turn the bound into a value'],
   ['SEM twin not live', 'The whole loop now runs on the live SPM twin; the EDMORE SEM adapter is tested on a fake API only', 'Run it against the EDMORE app'],
   ['Stop-early planner with learned values (fixed)', 'Learned action values made the stop-early planner the worst policy (0.84–0.98): it booked the slowest, largest-gain AFM scan first. Re-tuning its penalty did not transfer. It now takes the best gain per minute among actions worth their time (cost-benefit greedy, Krause & Guestrin 2005), which brings it to 0.68–0.77, better on 12 of 12 held-out phantoms', 'With hand-set values it now stops later (uses more of the session); learned values stay opt-in because they come from synthetic phantoms'],
-  ['Real detector effects (fixed)', 'Phantoms with quadrant gain, vignetting, channelling and charging dropped BSD height to r 0.32–0.38, and charging gave a confidently wrong AFM placement on one phantom (28 µm off at confidence 0.82). A cross-validated flat-field correction, an AFM-referenced shading term kept only when it lowers held-out error (brass AFM field held-out r 0.91 → 0.96), and placement trust inherited from the reference maps bring them back to r 0.97–0.98', 'Charged EDS maps stay misplaced, flagged by their 0.006 confidence'],
+  ['Real detector effects (fixed)', 'Phantoms with quadrant gain, vignetting, channelling and charging dropped BSD height to r 0.32–0.38, and charging gave a confidently wrong AFM placement on one phantom (28 µm off at confidence 0.82). A cross-validated flat-field correction, an AFM-referenced shading term kept only when it lowers held-out error (brass AFM field held-out r 0.91 → 0.96), and placement trust inherited from the reference maps bring them back to r 0.97–0.98. Charged or channelled BSD no longer misplaces the EDS maps (14–29 µm before, now within 0.54 µm): scan-line levelling plus an SE route when the BSD match is weak', 'Under channelling the SE route is weak (confidence 0.1–0.3); one seed keeps the metadata placement, flagged at 0.10'],
   ['Polymer planning (fixed)', 'The planner now beats point EDS on all 8 polymer phantoms (0.725 vs 0.796; was 0.918 vs 0.808). Two fixes: zoom BSD frames no longer carry the brass composition leak, and an EDS map below its detection limit (Currie 1968) no longer counts as evidence against EDS', 'Check the detection limit on real polymer spectra']
 ];
 $('limtable').innerHTML = lim.map(r => `<tr>${r.map((c, i) => `<td${i ? '' : ' class="k"'}>${esc(c)}</td>`).join('')}</tr>`).join('');
