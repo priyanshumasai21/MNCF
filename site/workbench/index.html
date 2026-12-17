@@ -355,7 +355,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js';
+import * as C from './core.js?v=20261218b';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -419,7 +419,8 @@ const DESKTOP_ONLY = { h5: 'HDF5', hdf5: 'HDF5', he5: 'HDF5', nxs: 'NeXus', emd:
 async function readFile(file) {
   const ext = file.name.toLowerCase().split('.').pop();
   const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
-  if (C.isTiff(head)) return C.parseTiffAsync(await file.arrayBuffer());   // any extension, incl. instrument TIFFs
+  const tiffMagic = (head[0] === 0x49 && head[1] === 0x49 && head[2] === 42) || (head[0] === 0x4D && head[1] === 0x4D && head[3] === 42);
+  if (tiffMagic) return (C.parseTiffAsync || C.parseTiff)(await file.arrayBuffer());   // any extension, incl. instrument TIFFs
   if (ext === 'npy') return C.parseNpy(await file.arrayBuffer());
   if (ext === 'csv' || ext === 'txt' || ext === 'tsv' || ext === 'asc' || ext === 'dat') return C.parseCsv(await file.text());
   if (DESKTOP_ONLY[ext]) throw new Error(`${DESKTOP_ONLY[ext]} files are not read in the browser: export the image as TIFF, PNG, .npy or CSV, or run the Python pipeline (python evaluate.py --data <folder>)`);
