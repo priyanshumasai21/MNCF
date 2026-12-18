@@ -46,12 +46,20 @@ export function stressSet(seed, v) {
   if (v.afmNaN) for (let i = 0; i < afm.length; i++) if (r() < v.afmNaN) afm[i] = NaN;
   ch.AFM_height = afm;
   if (v.swap) { const a = ch.BSD_A; ch.BSD_A = ch.BSD_B; ch.BSD_B = a; }
+  let truthH = p.truth.height, truthC = p.truth.comp, aspect = 1, fieldUm = p.fieldUm;
+  if (v.crop) { // non-square field: keep w x h of the 256 x 256 scene, then stretch it onto the grid as the workbench does
+    const [w, h] = v.crop, x0 = (N - w) >> 1, y0 = (N - h) >> 1;
+    const cut = a => { const o = new Float32Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) o[y * w + x] = a[(y0 + y) * N + x0 + x]; return C.resample(o, w, h); };
+    for (const k of Object.keys(ch)) ch[k] = cut(ch[k]);
+    truthH = cut(truthH); truthC = cut(truthC);
+    aspect = h / w; fieldUm = p.fieldUm * w / N; // a grid pixel spans w/N x h/N scene pixels
+  }
   let chans = Object.entries(ch).map(([k, a]) => ({ name: k, role: C.guessRole(k), grid: a }));
   if (v.bsdOnly) { // single BSD image, no SE, no quadrants
     const s = new Float32Array(N * N); for (const c of chans.filter(c => c.role.startsWith('BSD_'))) for (let i = 0; i < N * N; i++) s[i] += c.grid[i] / 4;
     chans = chans.filter(c => !c.role.startsWith('BSD_') && c.role !== 'SE'); chans.push({ name: 'BSD', role: 'BSD', grid: s }); }
   const px = p.fieldUm / N;
-  return { chans, truth: { afmUm: sh.map(x => x * px), edsUm: es.map(x => x * px), fieldUm: p.fieldUm, height: p.truth.height, comp: p.truth.comp } };
+  return { chans, aspect, truth: { afmUm: sh.map(x => x * px), edsUm: es.map(x => x * px), fieldUm, height: truthH, comp: truthC } };
 }
 // The workbench analysis (site/workbench/index.html analyse()), with switches for the changes under test.
 export function run(set, P = {}) {
@@ -60,7 +68,8 @@ export function run(set, P = {}) {
   const by = r => chans.filter(c => c.role === r), q = ['A', 'B', 'C', 'D'].map(k => by('BSD_' + k)[0]);
   const dets = chans.filter(c => /^BSD_[A-D]$/.test(c.role)), px = (truth.fieldUm || 60) / N, info = {};
   let comp, height = null, sep = null;
-  if (q.every(Boolean)) { sep = C.bsdSeparate(...q.map(c => c.grid)); if (P.labelCheck) { const l = C.labelCheck(sep, q.map(c => c.grid)); info.curl = [l.curlLabelled, l.curlFree]; if (l.swap) { sep = l.sep; info.swapped = true; } } }
+  const aspect = P.aspect ? set.aspect || 1 : 1, pxY = px * aspect;
+  if (q.every(Boolean)) { sep = C.bsdSeparate(...q.map(c => c.grid), N, C.SLOPE_SMOOTH, aspect); if (P.labelCheck) { const l = C.labelCheck(sep, q.map(c => c.grid)); info.curl = [l.curlLabelled, l.curlFree]; if (l.swap) { sep = l.sep; info.swapped = true; } } }
   else if (P.ndet && dets.length >= 3) sep = C.bsdSeparateN(dets.map(c => c.grid));
   if (sep) { comp = sep.comp; height = sep.height; }
   else { const alt = by('BSD')[0] || by('SE')[0] || chans.find(c => !['AFM', 'EDS'].includes(c.role)); comp = alt.grid; }
@@ -77,7 +86,7 @@ export function run(set, P = {}) {
     info[role] = { conf: pc.confidence, psr: pc.psr };
     if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
     reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src2 || src, pc.dx, pc.dy); }
-  const acc = C.compareTruth({ px, truth, afm: reg.AFM ? [reg.AFM.dx * px, reg.AFM.dy * px] : null, eds: reg.EDS ? [reg.EDS.dx * px, reg.EDS.dy * px] : null,
+  const acc = C.compareTruth({ px, pxY, truth, afm: reg.AFM ? [reg.AFM.dx * px, reg.AFM.dy * pxY] : null, eds: reg.EDS ? [reg.EDS.dx * px, reg.EDS.dy * pxY] : null,
     bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null,
     comp: sep || by('BSD')[0] ? comp : null, trueHeight, trueComp, phaseFlatten: P.flatten ?? false });
   const out = { acc: acc.accuracy, passed: acc.passed, total: acc.total, info };
@@ -93,6 +102,8 @@ export const CONDS = {
   combo: { afmLines: 2, hot: 0.002, shading: 0.2, qnoise: 0.03, edsScale: 0.3 },
 };
 // Very noisy BSD (docs/WORKBENCH_STRESS.md section 7): table(cacheOf(NOISY, [700, 701, 702]), AFTER2)
+// Non-square fields (docs/WORKBENCH_STRESS.md section 10): table(cacheOf(WIDE, [700, 701, 702]), { ...AFTER2, aspect: true })
+export const WIDE = { wide_4x3: { crop: [256, 192] }, tall_3x4: { crop: [192, 256] }, wide_16x9: { crop: [256, 144] }, wide_2x1: { crop: [256, 128] } };
 export const NOISY = { noise_0p2: { qnoise: 0.2 }, noise_0p4: { qnoise: 0.4 }, noise_0p7: { qnoise: 0.7 }, noise_1p0: { qnoise: 1.0 } };
 export function cacheOf(conds, seeds) { const S = {}; for (const [k, v] of Object.entries(conds)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
 export function cache(seeds) { const S = {}; for (const [k, v] of Object.entries(CONDS)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
@@ -109,7 +120,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, NOISY, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
