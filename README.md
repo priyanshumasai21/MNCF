@@ -453,6 +453,12 @@ What changed in the workbench:
 * A shift with no reliable peak is not applied.
 * The AFM height fit is `g·BSD + c·ln C + plane`, with the same 2-fold cross-validated
   keep/drop rule. Cross-validated r and RMSE are reported next to the in-sample values.
+* Very noisy BSD (18 Dec): the slope ratios `(A − C) / (A + C)` no longer explode where noise
+  drives the sum towards zero (denominator floored at a quarter of its median), and when the
+  slope signal-to-noise estimated from the image itself is below 1 the quadrants are blurred
+  first. Test phantoms, BSD height r at quadrant noise 0.4 / 0.7 / 1.0: 0.66 / 0.02 / −0.13 →
+  0.80 / 0.70 / 0.60; all earlier stress conditions unchanged. Details in
+  `docs/WORKBENCH_STRESS.md` section 7.
 * File loading (18 Dec): TIFFs are recognised by their content, not their extension, and
   LZW, Deflate, PackBits, predictor 2/3, tiled, planar and big-endian TIFFs (8/16/32-bit
   integer and float) now decode in the browser. Any file can be picked; vendor formats
