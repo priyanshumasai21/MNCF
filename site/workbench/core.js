@@ -484,13 +484,37 @@ export function registerAFMComp(comp, afm, n = N) {
 // The quadrant slopes carry detector noise that integration turns into height noise: a 1 px box
 // smoothing of the slopes raised BSD height r 0.990 -> 0.996 on the tuning phantoms.
 export const SLOPE_SMOOTH = 1;
+// Per-pixel noise of an image (Immerkaer 1996: Laplacian-difference mask, mean absolute value).
+export function noiseSigma(a, n = N) {
+  let s = 0, m = 0;
+  for (let y = 1; y < n - 1; y++) for (let x = 1; x < n - 1; x++) {
+    const i = y * n + x, v = a[i - n - 1] - 2 * a[i - n] + a[i - n + 1] - 2 * a[i - 1] + 4 * a[i] - 2 * a[i + 1] + a[i + n - 1] - 2 * a[i + n] + a[i + n + 1];
+    if (Number.isFinite(v)) { s += Math.abs(v); m++; }
+  }
+  return m ? Math.sqrt(Math.PI / 2) * s / (6 * m) : 0;
+}
+// Very noisy BSD (18 Dec 2026). (A - C) / (A + C) explodes where noise drives A + C towards zero,
+// so the denominator is floored at a quarter of its median; and when the estimated per-pixel
+// signal-to-noise of the slopes is below NOISY_SNR the quadrants are blurred first (1 px, or
+// 2 px below 0.1). Stress phantoms (tools/workbench_stress.html, test seeds): clean unchanged;
+// quadrant noise 0.4 / 0.7 / 1.0: BSD height r 0.66 / 0.02 / -0.13 -> 0.80 / 0.70 / 0.60. docs/WORKBENCH_STRESS.md s.7.
+export const NOISY_SNR = 1;
+function bsdRatios(A, B, C, D, n) {
+  const sx = new Float32Array(n * n), sy = new Float32Array(n * n), ac = new Float32Array(n * n), bd = new Float32Array(n * n);
+  for (let k = 0; k < n * n; k++) { ac[k] = A[k] + C[k]; bd[k] = B[k] + D[k]; }
+  const med = a => { const s = Float32Array.from(a).sort(); return Math.abs(s[s.length >> 1]) || 1e-9; };
+  const fa = 0.25 * med(ac), fb = 0.25 * med(bd);
+  for (let k = 0; k < n * n; k++) { sx[k] = (A[k] - C[k]) / Math.max(ac[k], fa); sy[k] = (B[k] - D[k]) / Math.max(bd[k], fb); }
+  return { sx, sy };
+}
 export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
-  const comp = new Float32Array(n * n), sx = new Float32Array(n * n), sy = new Float32Array(n * n);
-  for (let k = 0; k < n * n; k++) {
-    const s = A[k] + B[k] + C[k] + D[k];
-    comp[k] = s / 4;
-    sx[k] = (A[k] - C[k]) / ((A[k] + C[k]) || 1e-9);
-    sy[k] = (B[k] - D[k]) / ((B[k] + D[k]) || 1e-9);
+  const comp = new Float32Array(n * n);
+  for (let k = 0; k < n * n; k++) comp[k] = (A[k] + B[k] + C[k] + D[k]) / 4;
+  let { sx, sy } = bsdRatios(A, B, C, D, n), preBlur = 0;
+  const nz = noiseSigma(sx, n), sd = stats(sx).std, snr = nz ? (sd * sd - nz * nz) / (nz * nz) : Infinity;
+  if (snr < NOISY_SNR) {
+    preBlur = snr < 0.1 ? 2 : 1;
+    ({ sx, sy } = bsdRatios(blur(A, preBlur, n), blur(B, preBlur, n), blur(C, preBlur, n), blur(D, preBlur, n), n));
   }
   // remove a global tilt (detector imbalance) before integration
   const mx = stats(sx).mean, my = stats(sy).mean;
@@ -500,7 +524,7 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
   // SE is registered to the slope of the unsmoothed height: smoothing moved its sharpest edges
   // (512 px brass set: SE 0.003 -> 0.33 µm off with the smoothed height).
   const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(sx, sy, n), n, lv.bowl).height : height;
-  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share };
+  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr };
 }
 // Curl energy of a slope field relative to its energy: 0 for a field that is the gradient of a
 // surface. Used to tell the detector layout from the data.
