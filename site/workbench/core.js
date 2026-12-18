@@ -397,6 +397,37 @@ export function interiorMask(dx, dy, n = N) {
   return m;
 }
 
+/* ---------- AFM image flipped or turned by quarter turns ---------- */
+// AFM software often stores the first row at the bottom (Nanoscope, Gwyddion export), and the AFM stage can be
+// turned 90° or 180° against the SEM. orientGrid applies one of the 8 square symmetries: k & 3 quarter turns
+// (counter-clockwise on screen) after a left-right mirror when k >= 4. Quarter turns swap the image sides, so on a
+// non-square AFM image only k = 0, 2, 4, 6 (mirrors and the half turn) are tried.
+export const ORIENT_NAMES = ['as loaded', 'turned 90°', 'turned 180°', 'turned 270°', 'mirrored left-right', 'mirrored, turned 90°', 'flipped top-bottom', 'mirrored, turned 270°'];
+export function orientGrid(a, k, n = N) {
+  if (!k) return a;
+  const o = new Float32Array(n * n), r = k & 3, m = k >= 4, L = n - 1;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    let u = x, v = y; // output (x, y) reads source (u, v): undo the turn, then the mirror
+    if (r === 1) { u = L - y; v = x; } else if (r === 2) { u = L - x; v = L - y; } else if (r === 3) { u = y; v = L - x; }
+    if (m) u = L - u;
+    o[y * n + x] = a[v * n + u];
+  }
+  return o;
+}
+export const ORIENT = { accept: 0.25, gain: 0.15 };
+// score(grid) -> confidence of the match of that AFM grid. Tries the other orientations only when the image as
+// loaded matches poorly (confidence < accept), and switches only to a clearly better one.
+export function findOrientation(score, afm, n = N, square = true, opts = ORIENT) {
+  const c0 = score(afm), tried = [[0, c0]];
+  if (c0 >= opts.accept) return { k: 0, data: afm, conf0: c0, conf: c0, tried };
+  let best = 0, bc = c0, bd = afm;
+  for (let k = 1; k < 8; k++) { if (!square && (k & 1)) continue;
+    const g = orientGrid(afm, k, n), c = score(g); tried.push([k, c]);
+    if (c > bc) { best = k; bc = c; bd = g; } }
+  const use = best && bc >= opts.accept && bc >= c0 + opts.gain;
+  return use ? { k: best, data: bd, conf0: c0, conf: bc, tried } : { k: 0, data: afm, conf0: c0, conf: c0, tried };
+}
+
 /* ---------- AFM scan smaller than the SEM field ---------- */
 // An AFM scan usually covers a small part of the SEM field (say 20 µm of 60 µm). Given the AFM field
 // width, the AFM is shrunk to its size on the grid (m = frac * n px) and its place is found by masked
