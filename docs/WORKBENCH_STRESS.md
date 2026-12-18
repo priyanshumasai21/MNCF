@@ -319,6 +319,36 @@ registration is unchanged.
 **Still open:** at noise ≥ 0.7 the height stays below r 0.9. Little is left to recover there: the Wiener
 filter finds signal above the noise in only 3–4 % of the frequency bands (11–12 % at noise 0.2).
 
+## 10. Non-square fields (19 December 2026)
+
+Every channel is stretched onto the 256 × 256 grid. For a non-square field (say 1024 × 768 SEM) a grid
+pixel is then not square, but the workbench used one pixel size, field width / 256, for both axes. Two
+things went wrong:
+
+- **offsets in y** were converted to µm with the x pixel size, so on a 4:3 field every y offset came out
+  4/3 too large;
+- **BSD slopes in y** were integrated as if the pixels were square, which skews the height.
+
+Now the field's aspect (rows / columns of the BSD or SE reference image) sets the grid pixel height:
+`pxY = px × aspect`. Offsets in y use `pxY`, `bsdSeparate(…, aspect)` scales the y slope by the aspect before
+integration, `compareTruth` scores errors in grid pixels per axis, and the results, JSON and report give both
+pixel sizes with a note. Square fields are untouched (aspect 1).
+
+Stress conditions `WIDE` in `tools/workbench_stress.html`: the 256 × 256 scene cropped to 256 × 192 (4:3),
+192 × 256 (3:4), 256 × 144 (16:9) and 256 × 128 (2:1), then stretched onto the grid as the workbench does;
+the truth maps are treated the same way and the field width is the crop's width.
+
+| Test seeds 700–702 | checks, before → after | accuracy | AFM offset score | EDS offset score | BSD height r |
+|---|---|---|---|---|---|
+| 4:3 | 11/15 → **15/15** | 0.791 → **0.994** | 0.41 → 0.99 | 0.55 → 0.98 | 0.993 → 0.999 |
+| 3:4 | 11/15 → **15/15** | 0.785 → **0.993** | 0.40 → 0.99 | 0.54 → 0.97 | 0.993 → 0.999 |
+| 16:9 | 10/15 → **15/15** | 0.657 → **0.987** | 0.06 → 0.99 | 0.25 → 0.95 | 0.977 → 0.998 |
+| 2:1 | 10/15 → **15/15** | 0.638 → **0.981** | 0.00 → 0.99 | 0.23 → 0.92 | 0.968 → 0.998 |
+
+Square sets score exactly as before (clean 0.995, combined 0.969, noise 1.0 0.884 on the test seeds). On the
+workbench page, a 256 × 192 brass set dropped in as .npy passes 5/5 (AFM 0.02 px, EDS 0.22 px, height r 0.998,
+phase 99.9 %), and the built-in sample still passes 5/5.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -331,5 +361,6 @@ filter finds signal above the noise in only 3–4 % of the frequency bands (11�
   usually have. Where it is absent the composition feature alone still matches, as before.
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
   checked against the authors' reconstruction and the known pyramid shape only.
-- **Non-square images.** These are stretched onto the square grid. For BSD detectors that skews the slopes; the
-  workbench column in section 1 used a central square crop.
+- **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel covers the same
+  field (a channel with a different shape is stretched onto it), and the slope directions found for 3 or more
+  free detectors are not corrected for non-square pixels.
