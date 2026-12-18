@@ -80,7 +80,7 @@ export function run(set, P = {}) {
   let comp, height = null, sep = null;
   const aspect = P.aspect ? set.aspect || 1 : 1, pxY = px * aspect;
   if (q.every(Boolean)) { sep = C.bsdSeparate(...q.map(c => c.grid), N, C.SLOPE_SMOOTH, aspect); if (P.labelCheck) { const l = C.labelCheck(sep, q.map(c => c.grid)); info.curl = [l.curlLabelled, l.curlFree]; if (l.swap) { sep = l.sep; info.swapped = true; } } }
-  else if (P.ndet && dets.length >= 3) sep = C.bsdSeparateN(dets.map(c => c.grid));
+  else if (P.ndet && dets.length >= 3) sep = C.bsdSeparateN(dets.map(c => c.grid), N, C.SLOPE_SMOOTH, P.aspectN ? aspect : 1);
   if (sep) { comp = sep.comp; height = sep.height; }
   else { const alt = by('BSD')[0] || by('SE')[0] || chans.find(c => !['AFM', 'EDS'].includes(c.role)); comp = alt.grid; }
   const trueHeight = truth.height || all.find(c => c.role === 'TRUE_HEIGHT')?.grid || null, trueComp = truth.comp || all.find(c => c.role === 'TRUE_COMP')?.grid || null;
@@ -155,6 +155,8 @@ export const BIGROT = { rot5: { rot: 5 }, rot8: { rot: 8 }, rotm12: { rot: -12 }
 // Turned smaller scan, width blank (section 16): table(cacheOf(DETROT, [700, 701, 702]), { ...AFTER2, autoSub: true, orient: true, wideRot: true, detRot: true })
 export const DETROT = { third_turn6: { afmSub: 1 / 3, afmTurn: 6 }, third_turnm10: { afmSub: 1 / 3, afmTurn: -10 }, half_turn15: { afmSub: 0.5, afmTurn: 15 }, quarter_turn8: { afmSub: 0.25, afmTurn: 8 }, third_turnm18: { afmSub: 1 / 3, afmTurn: -18 }, half_turn4: { afmSub: 0.5, afmTurn: 4 } };
 export const SUBRS = { afm_third: { afmSub: 1 / 3 }, afm_third_turn2: { afmSub: 1 / 3, afmTurn: 2 }, afm_third_turnm3: { afmSub: 1 / 3, afmTurn: -3 }, afm_third_width4: { afmSub: 1 / 3, afmWidthErr: 1.04 }, afm_quarter_turn2_widthm3: { afmSub: 0.25, afmTurn: 2, afmWidthErr: 0.97 }, afm_half_turn1: { afmSub: 0.5, afmTurn: 1 } };
+// 3 free detectors on non-square fields (section 19): table(cacheOf(WIDE3, [700, 701, 702]), { ...AFTER2, aspect: true, aspectN: true })
+export const WIDE3 = { wide_4x3_det3: { crop: [256, 192], det3: true }, tall_3x4_det3: { crop: [192, 256], det3: true }, wide_16x9_det3: { crop: [256, 144], det3: true }, wide_2x1_det3: { crop: [256, 128], det3: true }, wide_2x1_det3_noisy: { crop: [256, 128], det3: true, qnoise: 0.03 } };
 export const WIDE = { wide_4x3: { crop: [256, 192] }, tall_3x4: { crop: [192, 256] }, wide_16x9: { crop: [256, 144] }, wide_2x1: { crop: [256, 128] } };
 export const NOISY = { noise_0p2: { qnoise: 0.2 }, noise_0p4: { qnoise: 0.4 }, noise_0p7: { qnoise: 0.7 }, noise_1p0: { qnoise: 1.0 } };
 export function cacheOf(conds, seeds) { const S = {}; for (const [k, v] of Object.entries(conds)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
@@ -172,7 +174,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, WIDE3, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
