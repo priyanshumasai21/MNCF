@@ -569,6 +569,41 @@ and a single BSD image the turned search runs but accepts nothing, so those stil
 workbench page a 20 µm scan turned −12° with the width blank was found as 19.93 µm, turned −12.00°, 0.05 px from the
 truth; the built-in sample still passes 5/5.
 
+## 17. Scan size on noisy or single-BSD inputs (19 December 2026)
+
+With the AFM width left blank, section 13 found the right width on noisy BSD (quadrant noise 0.4) but rejected it:
+its confidence needs both a sharp peak (PSR) and a match r of at least 0.6. The match r is a poor test here: it
+rises for any small patch, even an AFM map of another sample (r 0.42–0.46 at 15 % of the field), while a true noisy
+or single-BSD 1/3 scan gives only r 0.47–0.69. The peak sharpness separates them much better (dev seeds 500–502):
+
+| | PSR at the best width |
+|---|---|
+| true 1/3 scan, noisy BSD | 17.2–19.5 |
+| true 1/3 scan, single BSD image | 12.9–13.9 |
+| AFM map of another sample (24 pairs; clean, noisy and single-BSD references) | 3.8–10.2 |
+
+So when no width reaches the usual confidence, `detectSubField` now takes the width with the sharpest peak if its
+PSR is at least 12, and refines it by PSR (±4 %, ±2 %). A first bar of 10 let one of the 24 unrelated pairs through
+(PSR 10.2), so it was raised to 12 before the test seeds were run. The fallback is not used inside the turned-scan
+search of section 16, where trying 10 angles lifted unrelated maps to PSR 11.7. A check that the match stays in
+place when the width changes by ±7 % was tried and did not separate the two (the 10.2 pair moved only 0.8 px).
+
+Check on 24 new unrelated pairs (seeds 540–563): highest PSR 6.2, none accepted. Width blank, checks passed
+(section 13 → now):
+
+| | test seeds 700–702 | fresh seeds 900–902 |
+|---|---|---|
+| 1/3 scan, noisy BSD | 11 → **15** of 15 | 11 → **15** of 15 |
+| 1/3 scan, single BSD image | 6 → **9** of 12 | 6 → **11** of 12 |
+| 1/2, 1/3, 1/4, 1/6 scans | unchanged | unchanged |
+
+On noisy BSD the width is found within 5 % (0.33–0.35 of the field) and the AFM offset score rises 0.32 → 0.87 (test)
+and 0.24 → 0.77 (fresh). With a single BSD image the width comes out 0–14 % too large (0.33–0.38) and one test set was
+still not accepted, so the placement is less precise (offset score 0 → 0.22 test, 0 → 0.57 fresh); entering the width
+there still gives 12 of 12. The page marks these matches "weak match: check by eye". On the workbench page a 20 µm
+scan on noisy BSD, width blank, was estimated at 20.74 µm and placed 0.13 px from the truth; the built-in sample
+still passes 5/5.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -581,9 +616,9 @@ truth; the built-in sample still passes 5/5.
   usually have. Where it is absent the composition feature alone still matches, as before.
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
   checked against the authors' reconstruction and the known pyramid shape only.
-- **AFM width left blank.** Found automatically for clean inputs (section 13), but not on very noisy BSD or a
-  single BSD image, or reliably for scans under 1/5 of the field: enter the width there. A turned scan is found too (section 16),
-  but that search takes about 25 s.
+- **AFM width left blank.** Found automatically for clean and noisy-BSD inputs (sections 13 and 17) and for turned
+  scans (section 16, about 25 s). Less precise with a single BSD image (width up to 14 % off), not reliable for scans
+  under 1/5 of the field, and not for a turned scan on noisy or single-BSD inputs: enter the width there.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11), and the slope directions found for 3 or more free detectors are not corrected for non-square pixels.
