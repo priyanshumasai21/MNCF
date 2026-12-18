@@ -53,6 +53,7 @@ export function stressSet(seed, v) {
       afm[y * N + x] = C.sampleBilinear(h, cx - 0.5 + ct * u - st * w, cy - 0.5 + st * u + ct * w) + 0.004 * x - 0.003 * y + 0.4 * g(); }
     afmFieldUm = v.afmSub * p.fieldUm * (v.afmWidthErr || 1); afmCentre = [cx - N / 2, cy - N / 2];
   }
+  if (v.afmOrient) afm = C.orientGrid(afm, v.afmOrient); // AFM saved flipped / turned: the workbench must undo it
   ch.AFM_height = afm;
   if (v.swap) { const a = ch.BSD_A; ch.BSD_A = ch.BSD_B; ch.BSD_B = a; }
   let truthH = p.truth.height, truthC = p.truth.comp, aspect = 1, fieldUm = p.fieldUm;
@@ -85,7 +86,15 @@ export function run(set, P = {}) {
   const trueHeight = truth.height || all.find(c => c.role === 'TRUE_HEIGHT')?.grid || null, trueComp = truth.comp || all.find(c => c.role === 'TRUE_COMP')?.grid || null;
   const reg = {}, aligned = {}, se = by('SE')[0]?.grid;
   for (const role of ['AFM', 'EDS']) { const c = by(role)[0]; if (!c) continue;
-    let src2 = null; const src = role === 'AFM' ? (P.afmClean ? C.afmClean(c.grid).data : C.planeLevel(c.grid)) : c.grid, o = C.REG_OPTS[role];
+    let src2 = null; let src = role === 'AFM' ? (P.afmClean ? C.afmClean(c.grid).data : C.planeLevel(c.grid)) : c.grid; const o = C.REG_OPTS[role];
+    if (role === 'AFM' && P.orient) { // AFM saved flipped or turned by quarter turns: pick the orientation that matches
+      const hr = sep?.heightReg || height, refs = height ? [hr] : [comp, C.edgeMap(comp)], sub = P.subField && truth.afmFieldUm && truth.afmFieldUm < 0.97 * truth.fieldUm;
+      const full = g => height ? C.registerChannel(hr, g, o).confidence : Math.max(C.registerAFMComp(comp, g).confidence, se ? C.registerChannel(se, g, o).confidence : 0);
+      const R = sub || P.autoSub ? C.prepSubRefs(refs, N) : null, frac = sub ? truth.afmFieldUm / truth.fieldUm : 0;
+      let f = C.findOrientation(sub ? g => C.placeSubField(R, g, frac, frac / aspect).confidence : full, src);
+      if (!sub && P.autoSub && f.conf < C.ORIENT.accept) { const f2 = C.findOrientation(g => C.detectSubField(R, g, 1 / aspect)?.confidence ?? 0, src); if (f2.k) f = f2; }
+      info.orient = [f.k, +f.conf0.toFixed(2), +f.conf.toFixed(2)]; src = f.data;
+    }
     let pc;
     if (role === 'AFM' && P.autoSub && !(P.subField && truth.afmFieldUm)) { // field width not given: try full field, then detect a smaller scan
       const full = height ? C.registerChannel(sep?.heightReg || height, src, o) : C.registerAFMComp(comp, src);
@@ -131,6 +140,9 @@ export const CONDS = {
 // AFM scan smaller than the SEM field (docs/WORKBENCH_STRESS.md section 11): table(cacheOf(SUB, [700, 701, 702]), { ...AFTER2, subField: true })
 export const SUB = { afm_half: { afmSub: 0.5 }, afm_third: { afmSub: 1 / 3 }, afm_quarter: { afmSub: 0.25 }, afm_sixth: { afmSub: 1 / 6 }, afm_third_noisy: { afmSub: 1 / 3, qnoise: 0.4 }, afm_third_bsdonly: { afmSub: 1 / 3, bsdOnly: true } };
 // Turned / mis-sized AFM sub-fields (section 12): table(cacheOf(SUBRS, [700, 701, 702]), { ...AFTER2, subField: true, subRS: true })
+// AFM flipped or turned by quarter turns (section 14): table(cacheOf(ORIENT, [700, 701, 702]), { ...AFTER2, orient: true })
+export const ORIENT = { flip_tb: { afmOrient: 6 }, flip_lr: { afmOrient: 4 }, turn90: { afmOrient: 1 }, turn180: { afmOrient: 2 }, turn270: { afmOrient: 3 }, transpose: { afmOrient: 5 },
+  flip_tb_shift: { afmOrient: 6, bigShift: true }, flip_tb_bsdonly: { afmOrient: 6, bsdOnly: true }, flip_tb_third: { afmOrient: 6, afmSub: 1 / 3 }, turn90_third: { afmOrient: 1, afmSub: 1 / 3 }, flip_tb_noisy: { afmOrient: 6, qnoise: 0.4 } };
 export const SUBRS = { afm_third: { afmSub: 1 / 3 }, afm_third_turn2: { afmSub: 1 / 3, afmTurn: 2 }, afm_third_turnm3: { afmSub: 1 / 3, afmTurn: -3 }, afm_third_width4: { afmSub: 1 / 3, afmWidthErr: 1.04 }, afm_quarter_turn2_widthm3: { afmSub: 0.25, afmTurn: 2, afmWidthErr: 0.97 }, afm_half_turn1: { afmSub: 0.5, afmTurn: 1 } };
 export const WIDE = { wide_4x3: { crop: [256, 192] }, tall_3x4: { crop: [192, 256] }, wide_16x9: { crop: [256, 144] }, wide_2x1: { crop: [256, 128] } };
 export const NOISY = { noise_0p2: { qnoise: 0.2 }, noise_0p4: { qnoise: 0.4 }, noise_0p7: { qnoise: 0.7 }, noise_1p0: { qnoise: 1.0 } };
@@ -149,7 +161,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
