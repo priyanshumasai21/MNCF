@@ -536,11 +536,13 @@ export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFI
 // by at least minGain over the plain placement. Two extra free parameters raise r by chance more on a
 // small patch, so the gain needed grows as 1/size below a third of the field (a 1/6 scan once took a 5 %
 // size change for +0.025), and the search is skipped when the plain placement has no confidence.
-export const SUBFIELD_RS = { deg: 3, scale: 0.05, minGain: 0.02, refFrac: 1 / 3 };
+export const SUBFIELD_RS = { deg: 3, scale: 0.05, minGain: 0.02, refFrac: 1 / 3, psrOk: 12 };
 export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUBFIELD_RS, deg0 = 0) {
   const R = prepSubRefs(refs, n), at = (d, s) => placeSubField(R, afm, frac * s, fracY * s, n, SUBFIELD, deg0 + d);
   const base = at(0, 1); if (!base) return null;
-  if (!(base.confidence > 0)) return { ...base, scale: 1, rsUsed: false, r0: base.r };
+  // skipped when the plain placement is not a match at all; a clearly sharp peak (PSR >= SUBFIELD_DETECT.minPsr, the
+  // noisy and single-BSD scans of section 17) counts as a match even when the confidence is 0
+  if (!(base.confidence > 0) && !(opts.psrOk && base.psr >= opts.psrOk)) return { ...base, scale: 1, rsUsed: false, r0: base.r };
   const minGain = opts.minGain * Math.max(1, opts.refFrac / Math.min(frac, fracY));
   let best = base, bs = 1, bd = 0;
   const tryAt = (d, s) => { if (Math.abs(d) > opts.deg + 1e-9 || Math.abs(s - 1) > opts.scale + 1e-9) return; const p = at(d, s); if (p && p.r > best.r) { best = p; bs = s; bd = d; } };
@@ -557,7 +559,7 @@ export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUB
 // SUBFIELD_DETECT.minConf is used. Dev seeds: unrelated AFM maps (24 pairs, full field to 1/4 scans)
 // reached at most 0.03 after the size search; true 1/3 scans on noisy BSD (quadrant noise 0.4) 0.20-0.42,
 // clean ones 0.91-1.
-export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12 };
+export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, rRefine: true };
 export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT, deg = 0) {
   const R = prepSubRefs(refs, n), tried = [];
   const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, deg); if (p) tried.push({ f, p }); return p; };
@@ -576,7 +578,14 @@ export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DE
   let sp = null, sf = 0; for (const t of tried) if (!sp || t.p.psr > sp.psr) { sp = t.p; sf = t.f; }
   if (!(sp && opts.minPsr && sp.psr >= opts.minPsr)) return { ...best, frac: bf, accepted: false, tried: tried.length };
   for (const step of [0.04, 0.02]) { const f0 = sf; for (const f of [f0 * (1 - step), f0 * (1 + step)]) { if (f >= 0.97) continue; const p = at(f); if (p && p.psr > sp.psr) { sp = p; sf = f; } } }
-  return { ...sp, frac: sf, accepted: true, byPsr: true, tried: tried.length };
+  // PSR is flat within a few % of the true width; the match r peaks there more sharply (dev seeds, single-BSD 1/3
+  // scans: r 0.414-0.482 at 0.333-0.335 of the field, 0.36-0.44 at 0.35). So refine the width locally by r (±12 %),
+  // keeping only widths whose peak is still clearly sharp.
+  let rp = sp, rf = sf;
+  if (opts.rRefine) for (const k of [0.88, 0.92, 0.96, 1.04, 1.08, 1.12, 0]) {
+    if (k === 0) { for (const st of [0.02, 0.01]) { const f0 = rf; for (const f of [f0 * (1 - st), f0 * (1 + st)]) { if (f >= 0.97) continue; const p = at(f); if (p && p.psr >= opts.minPsr && p.r > rp.r) { rp = p; rf = f; } } } break; }
+    const f = sf * k; if (f >= 0.97 || f < 0.1) continue; const p = at(f); if (p && p.psr >= opts.minPsr && p.r > rp.r) { rp = p; rf = f; } }
+  return { ...rp, frac: rf, accepted: true, byPsr: true, tried: tried.length };
 }
 
 // Width blank and the scan also turned (sections 13 and 15 together). detectSubField assumes no turn, and a full
