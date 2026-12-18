@@ -428,6 +428,27 @@ export function findOrientation(score, afm, n = N, square = true, opts = ORIENT)
   return use ? { k: best, data: bd, conf0: c0, conf: bc, tried } : { k: 0, data: afm, conf0: c0, conf: c0, tried };
 }
 
+/* ---------- AFM turned by more than a few degrees ---------- */
+// registerRotScale and placeSubFieldRS search only ±3°, and registerRotScale gives up when the match as loaded
+// is weak (r < 0.5). When the AFM is remounted it can be turned 5-20°. findRotation(score) takes
+// score(deg) -> { confidence, psr } of the match with the AFM turned by deg and searches ±range in steps (refined
+// to step/4). Confidence saturates at 1 within a few degrees of the right angle, so the angles are ranked by the
+// peak-to-sidelobe ratio (PSR), which keeps rising up to the right angle (dev seed, AFM turned 8°: PSR 11.7 as
+// loaded, 30.0 at the right angle; untouched AFM: 30.6 at 0°, at most 21.5 elsewhere). It switches only when the
+// best angle's PSR is at least `psrGain` times the PSR as loaded and its confidence is at least `accept`.
+export const WIDE_ROT = { range: 20, step: 2.5, accept: 0.25, psrGain: 1.25, strongGain: 2, strongPsr: 10, strongConf: 0.1 };
+export function findRotation(score, opts = WIDE_ROT) {
+  const s0 = score(0) || { confidence: 0, psr: 0 }, tried = [[0, s0.confidence, s0.psr]];
+  let bd = 0, b = s0;
+  const at = d => { const q = score(d); if (!q) return; tried.push([d, q.confidence, q.psr]); if (q.psr > b.psr) { b = q; bd = d; } };
+  for (let d = -opts.range; d <= opts.range + 1e-9; d += opts.step) if (Math.abs(d) > 1e-9) at(d);
+  if (bd) for (const st of [opts.step / 2, opts.step / 4]) { const d0 = bd; at(d0 - st); at(d0 + st); }
+  // Or a much sharper peak with a little less confidence (dev seed: AFM turned 8° and shifted 15 µm, so the overlap
+  // is small: PSR 4.9 as loaded -> 10.7 at the right angle, confidence 0.23).
+  const use = bd && ((b.confidence >= opts.accept && b.psr >= opts.psrGain * s0.psr) || (b.confidence >= opts.strongConf && b.psr >= opts.strongPsr && b.psr >= opts.strongGain * s0.psr));
+  return { deg: use ? bd : 0, conf0: s0.confidence, psr0: s0.psr, conf: use ? b.confidence : s0.confidence, psr: use ? b.psr : s0.psr, tried };
+}
+
 /* ---------- AFM scan smaller than the SEM field ---------- */
 // An AFM scan usually covers a small part of the SEM field (say 20 µm of 60 µm). Given the AFM field
 // width, the AFM is shrunk to its size on the grid (m = frac * n px) and its place is found by masked
@@ -516,16 +537,16 @@ export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFI
 // small patch, so the gain needed grows as 1/size below a third of the field (a 1/6 scan once took a 5 %
 // size change for +0.025), and the search is skipped when the plain placement has no confidence.
 export const SUBFIELD_RS = { deg: 3, scale: 0.05, minGain: 0.02, refFrac: 1 / 3 };
-export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUBFIELD_RS) {
-  const R = prepSubRefs(refs, n), at = (d, s) => placeSubField(R, afm, frac * s, fracY * s, n, SUBFIELD, d);
+export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUBFIELD_RS, deg0 = 0) {
+  const R = prepSubRefs(refs, n), at = (d, s) => placeSubField(R, afm, frac * s, fracY * s, n, SUBFIELD, deg0 + d);
   const base = at(0, 1); if (!base) return null;
   if (!(base.confidence > 0)) return { ...base, scale: 1, rsUsed: false, r0: base.r };
   const minGain = opts.minGain * Math.max(1, opts.refFrac / Math.min(frac, fracY));
-  let best = base, bs = 1;
-  const tryAt = (d, s) => { if (Math.abs(d) > opts.deg + 1e-9 || Math.abs(s - 1) > opts.scale + 1e-9) return; const p = at(d, s); if (p && p.r > best.r) { best = p; bs = s; } };
+  let best = base, bs = 1, bd = 0;
+  const tryAt = (d, s) => { if (Math.abs(d) > opts.deg + 1e-9 || Math.abs(s - 1) > opts.scale + 1e-9) return; const p = at(d, s); if (p && p.r > best.r) { best = p; bs = s; bd = d; } };
   for (const d of [-opts.deg, -opts.deg / 2, 0, opts.deg / 2, opts.deg]) for (const s of [1 - opts.scale, 1, 1 + opts.scale]) if (d || s !== 1) tryAt(d, s);
-  for (const step of [opts.deg / 4, opts.deg / 8]) { const d0 = best.deg, s0 = bs; tryAt(d0 - step, s0); tryAt(d0 + step, s0); }
-  for (const step of [opts.scale / 2, opts.scale / 4]) { const d0 = best.deg, s0 = bs; tryAt(d0, s0 - step); tryAt(d0, s0 + step); }
+  for (const step of [opts.deg / 4, opts.deg / 8]) { const d0 = bd, s0 = bs; tryAt(d0 - step, s0); tryAt(d0 + step, s0); }
+  for (const step of [opts.scale / 2, opts.scale / 4]) { const d0 = bd, s0 = bs; tryAt(d0, s0 - step); tryAt(d0, s0 + step); }
   const used = best !== base && best.r - base.r >= minGain;
   return used ? { ...best, scale: bs, rsUsed: true, r0: base.r } : { ...base, scale: 1, rsUsed: false, r0: base.r, rBest: best.r };
 }
