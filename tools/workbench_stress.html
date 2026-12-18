@@ -46,10 +46,12 @@ export function stressSet(seed, v) {
   if (v.afmNaN) for (let i = 0; i < afm.length; i++) if (r() < v.afmNaN) afm[i] = NaN;
   let afmFieldUm = null, afmCentre = null;
   if (v.afmSub) { // AFM scan of a smaller field (fraction v.afmSub of the width) somewhere inside the SEM field
-    const m = v.afmSub * N, wx0 = r() * (N - m), wy0 = r() * (N - m), h = p.truth.height;
+    const m = v.afmSub * N, h = p.truth.height, t = (v.afmTurn || 0) * Math.PI / 180, ct = Math.cos(t), st = Math.sin(t);
+    const pad = t ? Math.abs(Math.sin(t)) * m + 1 : 0, wx0 = pad + r() * (N - m - 2 * pad), wy0 = pad + r() * (N - m - 2 * pad), cx = wx0 + m / 2, cy = wy0 + m / 2;
     afm = new Float32Array(N * N);
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) afm[y * N + x] = C.sampleBilinear(h, wx0 + (x + 0.5) * m / N - 0.5, wy0 + (y + 0.5) * m / N - 0.5) + 0.004 * x - 0.003 * y + 0.4 * g();
-    afmFieldUm = v.afmSub * p.fieldUm; afmCentre = [wx0 + m / 2 - N / 2, wy0 + m / 2 - N / 2];
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const u = (x + 0.5 - N / 2) * m / N, w = (y + 0.5 - N / 2) * m / N;
+      afm[y * N + x] = C.sampleBilinear(h, cx - 0.5 + ct * u - st * w, cy - 0.5 + st * u + ct * w) + 0.004 * x - 0.003 * y + 0.4 * g(); }
+    afmFieldUm = v.afmSub * p.fieldUm * (v.afmWidthErr || 1); afmCentre = [cx - N / 2, cy - N / 2];
   }
   ch.AFM_height = afm;
   if (v.swap) { const a = ch.BSD_A; ch.BSD_A = ch.BSD_B; ch.BSD_B = a; }
@@ -87,7 +89,8 @@ export function run(set, P = {}) {
     let pc;
     if (role === 'AFM' && P.subField && truth.afmFieldUm && truth.afmFieldUm < 0.97 * truth.fieldUm) {
       const frac = truth.afmFieldUm / truth.fieldUm, refs = height ? [sep?.heightReg || height] : [comp, C.edgeMap(comp)];
-      const sp = C.placeSubField(refs, src, frac, frac / aspect);
+      const sp = P.subRS ? C.placeSubFieldRS(refs, src, frac, frac / aspect) : C.placeSubField(refs, src, frac, frac / aspect);
+      info.rs = [sp.deg, sp.scale, +(sp.r0 ?? sp.r).toFixed(3), +sp.r.toFixed(3)];
       info.AFM = { conf: sp.confidence, psr: sp.psr }; reg.AFM = { dx: sp.dx, dy: sp.dy }; aligned.AFM = sp.aligned; info.afmMask = sp.mask; continue;
     }
     if (role === 'EDS' && P.edsNcc) pc = C.registerEDS(comp, src);
@@ -118,6 +121,8 @@ export const CONDS = {
 // Non-square fields (docs/WORKBENCH_STRESS.md section 10): table(cacheOf(WIDE, [700, 701, 702]), { ...AFTER2, aspect: true })
 // AFM scan smaller than the SEM field (docs/WORKBENCH_STRESS.md section 11): table(cacheOf(SUB, [700, 701, 702]), { ...AFTER2, subField: true })
 export const SUB = { afm_half: { afmSub: 0.5 }, afm_third: { afmSub: 1 / 3 }, afm_quarter: { afmSub: 0.25 }, afm_sixth: { afmSub: 1 / 6 }, afm_third_noisy: { afmSub: 1 / 3, qnoise: 0.4 }, afm_third_bsdonly: { afmSub: 1 / 3, bsdOnly: true } };
+// Turned / mis-sized AFM sub-fields (section 12): table(cacheOf(SUBRS, [700, 701, 702]), { ...AFTER2, subField: true, subRS: true })
+export const SUBRS = { afm_third: { afmSub: 1 / 3 }, afm_third_turn2: { afmSub: 1 / 3, afmTurn: 2 }, afm_third_turnm3: { afmSub: 1 / 3, afmTurn: -3 }, afm_third_width4: { afmSub: 1 / 3, afmWidthErr: 1.04 }, afm_quarter_turn2_widthm3: { afmSub: 0.25, afmTurn: 2, afmWidthErr: 0.97 }, afm_half_turn1: { afmSub: 0.5, afmTurn: 1 } };
 export const WIDE = { wide_4x3: { crop: [256, 192] }, tall_3x4: { crop: [192, 256] }, wide_16x9: { crop: [256, 144] }, wide_2x1: { crop: [256, 128] } };
 export const NOISY = { noise_0p2: { qnoise: 0.2 }, noise_0p4: { qnoise: 0.4 }, noise_0p7: { qnoise: 0.7 }, noise_1p0: { qnoise: 1.0 } };
 export function cacheOf(conds, seeds) { const S = {}; for (const [k, v] of Object.entries(conds)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
@@ -135,7 +140,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
