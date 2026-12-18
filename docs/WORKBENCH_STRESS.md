@@ -390,7 +390,40 @@ passes 5/5.
 than a pixel once in three test sets. Without BSD quadrants (single BSD image) the composition alone places a 1/3
 scan within a pixel in only part of the cases; confidence is 0 there, so the page says to check by eye. With noisy
 quadrants the placements were right but confidence was low (0–0.21). Rotation between the AFM and SEM scans is
-not searched in this mode.
+searched from section 12 on (±3°, ±5 % size).
+
+## 12. Turned or mis-sized AFM scan inside the field (19 December 2026)
+
+Section 11 assumed the stated AFM field width is exact and the AFM scan is not turned against the SEM. In
+practice scanner calibration is a few % off, and the sample is often turned by a few degrees between the
+instruments. The plain placement still landed within a pixel, but less precisely, and the AFM map was drawn in
+at the wrong size and angle.
+
+`placeSubFieldRS` now searches turn (±3°) and size (±5 %) on a coarse grid (5 × 3), then refines (±0.75°, ±0.375°,
+±2.5 %, ±1.25 %). The turned patch is sampled with its corners masked out, so the masked correlation uses only
+real AFM pixels. The reference spectra are computed once and reused (about 1.5 s per AFM on a laptop). The result
+is kept only when it raises the match r by at least 0.02, more for scans smaller than a third of the field
+(0.02 × (1/3) / fraction), and the search is skipped when the plain placement has confidence 0. Both guards were
+added after the first test-seed run showed a 1/6 scan taking a 5 % size change for +0.025 r, and a single-BSD case
+with r 0.20 taking a −3° turn; so fresh seeds 900–902 are reported as well.
+
+Conditions `SUBRS` in `tools/workbench_stress.html`. AFM offset score / AFM vs true height r, plain → with the search:
+
+| | test seeds 700–702 | fresh seeds 900–902 |
+|---|---|---|
+| AFM 1/3, not turned | 0.959 / 0.998 → same | 0.943 / 0.998 → same |
+| AFM 1/3, turned 2° | 0.867 / 0.985 → **0.962 / 0.998** | 0.837 / 0.982 → **0.907 / 0.998** |
+| AFM 1/3, turned −3° | 0.832 / 0.972 → **0.951 / 0.998** | 0.773 / 0.968 → **0.910 / 0.997** |
+| AFM 1/3, width stated 4 % too large | 0.713 / 0.980 → **0.955 / 0.998** | 0.791 / 0.982 → **0.944 / 0.997** |
+| AFM 1/4, turned 2°, width 3 % too small | 0.876 / 0.972 → **0.918 / 0.994** | 0.844 / 0.962 → **0.900 / 0.995** |
+| AFM 1/2, turned 1° | 0.888 / 0.993 → **0.943 / 0.998** | 0.934 / 0.993 → **0.960 / 0.999** |
+| AFM 1/6, not turned | 0.677 / 0.987 → same | 0.914 / 0.991 → same |
+
+Every condition passes all 15 checks with and without the search (the plain placement was already within a pixel);
+what improves is the precision of the offset and how well the AFM map lines up (r up to 0.998). The turn is found
+within 0.4° and the size within 1–2 %. Section 11's 1/2, 1/4, noisy and single-BSD cases score the same as before.
+On the workbench page, an AFM scan turned 2.5° whose width was stated 3 % too large was found turned 2.63° and sized
+×0.963 (match r 0.72 → 0.93), 0.01 px from the truth; the built-in sample still passes 5/5.
 
 ## Limits (what is still weak, and why)
 
