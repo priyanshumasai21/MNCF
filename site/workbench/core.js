@@ -507,6 +507,14 @@ function bsdRatios(A, B, C, D, n) {
   for (let k = 0; k < n * n; k++) { sx[k] = (A[k] - C[k]) / Math.max(ac[k], fa); sy[k] = (B[k] - D[k]) / Math.max(bd[k], fb); }
   return { sx, sy };
 }
+// Noisy quadrants: divide the differences by a smoothed sum of all four images, so detector noise
+// enters the slopes linearly (white, no heavy tails from a near-zero denominator).
+function bsdRatiosLinear(A, B, C, D, n, r = 2) {
+  const s = new Float32Array(n * n); for (let k = 0; k < n * n; k++) s[k] = (A[k] + B[k] + C[k] + D[k]) / 2;
+  const S = blur(s, r, n), fl = 0.25 * Math.abs(stats(S).mean || 1e-9), sx = new Float32Array(n * n), sy = new Float32Array(n * n);
+  for (let k = 0; k < n * n; k++) { const d = Math.max(S[k], fl); sx[k] = (A[k] - C[k]) / d; sy[k] = (B[k] - D[k]) / d; }
+  return { sx, sy };
+}
 export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
   const comp = new Float32Array(n * n);
   for (let k = 0; k < n * n; k++) comp[k] = (A[k] + B[k] + C[k] + D[k]) / 4;
@@ -520,11 +528,19 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
   const mx = stats(sx).mean, my = stats(sy).mean;
   for (let k = 0; k < n * n; k++) { sx[k] -= mx; sy[k] -= my; }
   const fx = slopeSmooth ? blur(sx, slopeSmooth, n) : sx, fy = slopeSmooth ? blur(sy, slopeSmooth, n) : sy;
-  const lv = levelHeight(frankotChellappa(fx, fy, n), n), height = lv.height;
+  let wiener = null, hRaw, heightReg = null;
+  if (snr < NOISY_SNR && HEIGHT_WIENER.on) {
+    const r0 = bsdRatiosLinear(A, B, C, D, n, HEIGHT_WIENER.den), m0x = stats(r0.sx).mean, m0y = stats(r0.sy).mean;
+    for (let k = 0; k < n * n; k++) { r0.sx[k] -= m0x; r0.sy[k] -= m0y; }
+    wiener = frankotWiener(r0.sx, r0.sy, noiseSigma(r0.sx, n), noiseSigma(r0.sy, n), n);
+    hRaw = wiener.height;
+    heightReg = levelHeight(frankotChellappa(fx, fy, n), n).height;
+  } else hRaw = frankotChellappa(fx, fy, n);
+  const lv = levelHeight(hRaw, n), height = lv.height;
   // SE is registered to the slope of the unsmoothed height: smoothing moved its sharpest edges
   // (512 px brass set: SE 0.003 -> 0.33 µm off with the smoothed height).
-  const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(sx, sy, n), n, lv.bowl).height : height;
-  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr };
+  const heightSharp = wiener ? height : slopeSmooth ? levelHeight(frankotChellappa(sx, sy, n), n, lv.bowl).height : height;
+  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr, wiener: wiener ? wiener.kept : null, heightReg: heightReg || height };
 }
 // Curl energy of a slope field relative to its energy: 0 for a field that is the gradient of a
 // surface. Used to tell the detector layout from the data.
@@ -619,7 +635,7 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH) {
 // guess from the height distribution. flipSep turns the result upside down.
 export function flipSep(sep) {
   const neg = a => a && a.map(v => -v);
-  return { ...sep, sx: neg(sep.sx), sy: neg(sep.sy), height: neg(sep.height), heightSharp: neg(sep.heightSharp), azimuths: sep.azimuths?.map(a => a > 0 ? a - 180 : a + 180) };
+  return { ...sep, sx: neg(sep.sx), sy: neg(sep.sy), height: neg(sep.height), heightSharp: neg(sep.heightSharp), heightReg: neg(sep.heightReg), azimuths: sep.azimuths?.map(a => a > 0 ? a - 180 : a + 180) };
 }
 // side: 'top' | 'right' | 'bottom' | 'left' (image coordinates, y down): flip when detector A's
 // recovered direction points more than 90 degrees away from it.
@@ -669,6 +685,55 @@ export function frankotChellappa(gx, gy, n = N) {
   let m = 0; for (let i = 0; i < n * n; i++) m += Z[i]; m /= n * n;
   for (let i = 0; i < n * n; i++) o[i] = Z[i] - m;
   return o;
+}
+// Wiener-filtered Frankot-Chellappa for noisy slopes. Per-pixel slope noise (sigma, from
+// noiseSigma) integrates to height noise that grows as 1/frequency^2, so it swamps the broad relief
+// rather than the fine detail; a fixed blur only removes the fine part. Here the slope spectrum is
+// split into radial bands; in each band the noise power expected from white noise of the measured
+// sigma is compared with the measured power, and the band is scaled by max(0, 1 - noise/power)
+// (the Wiener gain) before integration.
+// Used when the slope signal-to-noise is below NOISY_SNR; the differences are then divided by the
+// 2 px-smoothed quadrant sum (bsdRatiosLinear). Stress dev seeds 500-502, quadrant noise 0.4 / 0.7 /
+// 1.0: BSD height r 0.92 / 0.81 / 0.70 -> 0.93 / 0.84 / 0.76. The theoretical gain (alpha = 1) was
+// best: alpha 0.5 / 1.5 / 2 gave r 0.53 / 0.75 / 0.35 at noise 1.0; 32, 64 or 128 bands the same.
+// The Wiener height is smooth, so the AFM is still matched to the blurred-quadrant height
+// (heightReg): matching it to the Wiener height cut AFM placement at noise 1.0 from 0.88 to 0.31.
+export const HEIGHT_WIENER = { on: true, bins: 64, den: 2, alpha: 1 };
+const _fcNoise = {};
+function fcNoiseProfile(n, bins) {
+  const key = n + ':' + bins; if (_fcNoise[key]) return _fcNoise[key];
+  const r = rng(12345), g = () => { let u = 0; while (!u) u = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * r()); };
+  const a = new Float64Array(n * n), b = new Float64Array(n * n); for (let i = 0; i < n * n; i++) { a[i] = g(); b[i] = g(); }
+  const X = dctAxis(dctAxis(a, 1, n), 0, n, false, true), Y = dctAxis(dctAxis(b, 0, n), 1, n, false, true);
+  const px = new Float64Array(bins), py = new Float64Array(bins), c = new Float64Array(bins);
+  for (let v = 0; v < n; v++) for (let u = 0; u < n; u++) { const k = _fcBin(u, v, n, bins); px[k] += X[v * n + u] ** 2; py[k] += Y[v * n + u] ** 2; c[k]++; }
+  for (let k = 0; k < bins; k++) { px[k] /= c[k] || 1; py[k] /= c[k] || 1; }
+  return (_fcNoise[key] = { px, py });
+}
+const _fcBin = (u, v, n, bins) => Math.min(bins - 1, Math.floor(Math.hypot(u, v) / (n * Math.SQRT2) * bins));
+export function frankotWiener(gx, gy, sigX, sigY, n = N, bins = HEIGHT_WIENER.bins) {
+  const X = dctAxis(dctAxis(Float64Array.from(gx), 1, n), 0, n, false, true);
+  const Y = dctAxis(dctAxis(Float64Array.from(gy), 0, n), 1, n, false, true);
+  const prof = fcNoiseProfile(n, bins), P = new Float64Array(bins), c = new Float64Array(bins);
+  for (let v = 0; v < n; v++) for (let u = 0; u < n; u++) { const k = _fcBin(u, v, n, bins); P[k] += X[v * n + u] ** 2 + Y[v * n + u] ** 2; c[k]++; }
+  const G = new Float64Array(bins); let kept = 0, tot = 0;
+  for (let k = 0; k < bins; k++) { P[k] /= c[k] || 1; const Nk = HEIGHT_WIENER.alpha * (sigX * sigX * prof.px[k] + sigY * sigY * prof.py[k]); G[k] = P[k] > 0 ? Math.max(0, 1 - Nk / P[k]) : 0; kept += G[k] * c[k]; tot += c[k]; }
+  for (let v = 0; v < n; v++) for (let u = 0; u < n; u++) { const i = v * n + u, w = G[_fcBin(u, v, n, bins)]; X[i] *= w; Y[i] *= w; }
+  const Z = new Float64Array(n * n);
+  for (let v = 0; v < n; v++) {
+    const sv = Math.sin(Math.PI * v / n);
+    for (let u = 0; u < n; u++) {
+      if (!u && !v) continue;
+      const su = Math.sin(Math.PI * u / n), k = v * n + u, d = su * su + sv * sv;
+      if (d < 1e-12) continue;
+      Z[k] = -((u ? su * X[k] : 0) + (v ? sv * Y[k] : 0)) / d;
+    }
+  }
+  dctAxis(dctAxis(Z, 0, n, true), 1, n, true);
+  const o = new Float32Array(n * n);
+  let m = 0; for (let i = 0; i < n * n; i++) m += Z[i]; m /= n * n;
+  for (let i = 0; i < n * n; i++) o[i] = Z[i] - m;
+  return { height: o, gain: G, kept: kept / tot };
 }
 // DCT-II (and its inverse) along one axis via an n-point FFT (Makhoul 1980); dst=true gives
 // DST-II with frequency u (1..n-1) stored at index u, via DST[u] = DCT[(-1)^x a][n-u].

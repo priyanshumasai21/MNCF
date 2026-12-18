@@ -355,7 +355,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261219a';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261219b';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -613,7 +613,7 @@ function analyse() {
     notes.push(q.some(Boolean) ? 'Only some BSD quadrants were given, so no height could be reconstructed: all four (A–D) are needed.' : 'No BSD quadrants: composition comes from ' + alt.name + ' and there is no BSD-derived height.');
     result = {};
   }
-  if (result.sep?.preBlur) notes.push(`The BSD quadrants are very noisy (estimated slope signal-to-noise ${fmt(result.sep.slopeSnr, 2)} per pixel), so they were blurred by ${result.sep.preBlur} px before the slopes were taken. Fine detail in the BSD height is lost; check against AFM where you can.`);
+  if (result.sep?.preBlur) notes.push(`The BSD quadrants are very noisy (estimated slope signal-to-noise ${fmt(result.sep.slopeSnr, 2)} per pixel), so they were blurred by ${result.sep.preBlur} px before the slopes were taken${result.sep.wiener != null ? `, and the height was integrated with a Wiener filter set by that noise (${fmt(100 * result.sep.wiener, 0)} % of the frequency bands kept)` : ''}. Fine detail in the BSD height is lost; check against AFM where you can.`);
   if (result.sep?.bowl) notes.push(`A bowl-shaped trend made up ${fmt(100 * result.sep.bowlShare, 0)} % of the BSD height and was removed: BSD integration cannot recover the longest wavelengths (detector shading reads as a bowl). Use AFM for overall form.`);
   const reg = [];
   const aligned = {};
@@ -622,7 +622,7 @@ function analyse() {
   let slopeMag = null;
   if (height) { const g = C.gradient(result.sep.heightSharp || height); slopeMag = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); }
   const refFor = c => {
-    if (c.role === 'AFM') return height ? ['BSD-derived height', height] : (by('SE')[0] ? ['SE', by('SE')[0].grid] : [refName, comp]);
+    if (c.role === 'AFM') return height ? ['BSD-derived height', result.sep?.heightReg || height] : (by('SE')[0] ? ['SE', by('SE')[0].grid] : [refName, comp]);
     if (c.role === 'SE' && slopeMag) return ['BSD slope |∇h|', slopeMag];
     return [refName, comp];
   };
