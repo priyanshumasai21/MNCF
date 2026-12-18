@@ -494,6 +494,47 @@ search on, and no image was re-oriented there. On the workbench page an AFM file
 and placed 0.01 px from the truth, and a 1/3 scan turned 90° was found 0.04 px from the truth; the built-in sample
 still passes 5/5.
 
+## 15. AFM turned by more than 3° (19 December 2026)
+
+The rotation searches of sections 3 and 12 cover ±3°, and the full-field one gives up when the match as loaded is
+weak. A sample remounted between the SEM and the AFM is often turned 5–20°. From about 8° the AFM placement failed
+(test seeds: AFM offset score 0 at 12°, 15° and 18°).
+
+`findRotation` now searches ±20° in 2.5° steps, refined to 0.6°, for every AFM (about 20 extra phase
+correlations, well under a second; for a smaller scan with its width given, 20 template matches). The angles are
+ranked by the peak-to-sidelobe ratio (PSR), not by confidence: confidence saturates at 1 within a few degrees of the
+right angle, so it could not tell 0° from 8°, while PSR keeps rising up to the right angle (dev seed, AFM turned 8°:
+PSR 11.7 as loaded, 30.0 at the right angle; untouched AFM: 30.6 at 0°, at most 21.5 elsewhere). The turn is used
+only when its PSR is at least 1.25× the PSR as loaded with confidence ≥ 0.25, or at least 2× (and ≥ 10) with
+confidence ≥ 0.1. The second rule was added after a dev seed with an 8° turn and a 15 µm shift, where the right
+angle reached confidence 0.23 (PSR 4.9 → 10.7). The ±3° searches then refine the angle as before.
+
+A ranking by confidence (first version) fixed 8 of 11 conditions on dev seeds but missed some 5–8° turns. Conditions
+`BIGROT` in `tools/workbench_stress.html`. Checks passed on test seeds 700–702, before → after:
+
+| | checks | AFM offset score | AFM vs true height r |
+|---|---|---|---|
+| full field turned 5° | 15 → 15 of 15 | 0.761 → **0.997** | 0.974 → 0.998 |
+| turned 8° | 13 → **15** | 0.192 → **0.984** | 0.921 → 0.998 |
+| turned −12° | 9 → **15** | 0 → **0.983** | 0.803 → 0.997 |
+| turned 18° | 9 → **15** | 0 → **0.989** | 0.555 → 0.995 |
+| turned 8°, large shift | 10 → **15** | 0 → **0.926** | 0.443 → 0.997 |
+| turned 8°, single BSD image | 6 → **12** of 12 | 0 → **0.954** | 0.799 → 0.998 |
+| turned 8°, noisy BSD | 12 → **15** | 0.138 → **0.953** | 0.921 → 0.998 |
+| 1/3 scan turned 6° | 14 → **15** | 0.699 → **0.957** | 0.937 → 0.997 |
+| 1/3 scan turned −10° | 10 → **15** | 0 → **0.956** | 0.838 → 0.998 |
+| 1/2 scan turned 15° | 9 → **15** | 0 → **0.967** | 0.596 → 0.999 |
+| 1/4 scan turned 8° | 12 → **15** | 0.480 → **0.936** | 0.856 → 0.996 |
+
+The angle was found within 0.2° on full fields (then refined further). The 41 other conditions (standard, noisy
+BSD, sub-field and flipped sets; test seeds) gave exactly the same results with the search on; the only AFM turned
+there was the existing 2° condition, turned the right way. On the workbench page an AFM turned 11° was found at
+−11.25° and placed 0.07 px from the truth, and a 1/3 scan turned 10° (width given) was found at 9.75°, 0.07 px from
+the truth; the built-in sample still passes 5/5.
+
+Not covered: a turned AFM scan smaller than the field with its width left blank (the size detection of section 13
+assumes no turn), and turns beyond ±20° other than quarter turns (section 14).
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -507,7 +548,7 @@ still passes 5/5.
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
   checked against the authors' reconstruction and the known pyramid shape only.
 - **AFM width left blank.** Found automatically for clean inputs (section 13), but not on very noisy BSD or a
-  single BSD image, or reliably for scans under 1/5 of the field: enter the width there.
+  single BSD image, reliably for scans under 1/5 of the field, or for a scan turned more than 3°: enter the width there.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11), and the slope directions found for 3 or more free detectors are not corrected for non-square pixels.
