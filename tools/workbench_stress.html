@@ -72,8 +72,8 @@ export function run(set, P = {}) {
     if (role === 'EDS' && P.edsNcc) pc = C.registerEDS(comp, src);
     else if (role === 'AFM' && !height) { pc = !se && P.afmNcc ? C.registerAFMComp(comp, src) : !se && P.afmComp ? C.phaseCorrelate(comp, src, N, C.REG_OPTS_AFM_COMP) : C.registerChannel(se || comp, src, o);
       if (se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.registerChannel(se, m, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
-    else if (role === 'AFM' && P.rotScale) { const rs = C.registerRotScale(height, src, o); info.rs = [rs.angle, rs.scale, rs.r0, rs.r]; pc = C.registerChannel(height, rs.warped, o); if (rs.used) { pc = { ...pc }; src2 = rs.warped; } }
-    else pc = C.registerChannel(role === 'AFM' ? height : comp, src, o);
+    else if (role === 'AFM' && P.rotScale) { const hr = sep?.heightReg || height; const rs = C.registerRotScale(hr, src, o); info.rs = [rs.angle, rs.scale, rs.r0, rs.r]; pc = C.registerChannel(hr, rs.warped, o); if (rs.used) { pc = { ...pc }; src2 = rs.warped; } }
+    else pc = C.registerChannel(role === 'AFM' ? (sep?.heightReg || height) : comp, src, o);
     info[role] = { conf: pc.confidence, psr: pc.psr };
     if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
     reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src2 || src, pc.dx, pc.dy); }
