@@ -349,6 +349,49 @@ Square sets score exactly as before (clean 0.995, combined 0.969, noise 1.0 0.88
 workbench page, a 256 × 192 brass set dropped in as .npy passes 5/5 (AFM 0.02 px, EDS 0.22 px, height r 0.998,
 phase 99.9 %), and the built-in sample still passes 5/5.
 
+## 11. AFM scan smaller than the SEM field (19 December 2026)
+
+The workbench assumed the AFM covers the same field as the SEM images. In practice an AFM scan is usually a
+small part of the SEM field (say 20 µm of 60 µm), and then every AFM check failed: offset score 0 and AFM vs
+true height r 0.25–0.30.
+
+There is now an optional **AFM field width (µm)** next to the field width (or `afm_field_um` in truth.json).
+When it is smaller than the field, `placeSubField` shrinks the AFM to its size on the grid (box-averaged, then
+sampled) and finds that patch inside the whole reference by masked normalised cross-correlation, with the true
+window mean and variance at every position (template matching, Padfield 2012), on band-passed images. The
+reference is the BSD height, or the phase image plus its boundary map when there are no quadrants. The AFM is then
+drawn into the grid at that place; fits, the agreement map and the truth checks use its support only. The
+offset is the AFM frame centre from the field centre, the same meaning as a full-field offset. `fitHeight`'s
+two-fold cross-validation now splits at the mask's median column when the mask sits mostly on one side.
+
+Confidence needs both a clear peak (PSR) and a strong match (r): unrelated AFM maps (dev seeds 510–525) reached
+PSR 14 at r 0.50, and r 0.78 at PSR 8.4 on a 1/6 field, while true pairs had r ≥ 0.87 and PSR ≥ 8.9. So
+confidence = min((PSR − 7)/6, (r − 0.6)/0.25), clamped to 0–1; every unrelated map scored below 0.25 ("check
+by eye").
+
+Stress conditions `SUB` in `tools/workbench_stress.html` (AFM window at a random place, upsampled to 256 px, AFM
+noise and tilt as usual):
+
+| Test seeds 700–702 | checks, before → after | accuracy | AFM offset score | AFM vs true height r | confidence |
+|---|---|---|---|---|---|
+| AFM 1/2 of the width | 9/15 → **15/15** | 0.656 → **0.992** | 0 → 0.98 | 0.30 → 0.999 | 1, 1, 1 |
+| AFM 1/3 | 9/15 → **15/15** | 0.648 → **0.987** | 0 → 0.96 | 0.26 → 0.998 | 1, 1, 1 |
+| AFM 1/4 | 9/15 → **15/15** | 0.646 → **0.983** | 0 → 0.94 | 0.25 → 0.997 | 1, 1, 1 |
+| AFM 1/6 | 9/15 → **14/15** | 0.654 → **0.928** | 0 → 0.68 | 0.29 → 0.987 | 0.92, 0.59, 1 |
+| AFM 1/3, BSD noise 0.4 | 9/15 → **15/15** | 0.609 → **0.933** | 0 → 0.88 | 0.26 → 0.997 | 0.07, 0.21, 0 |
+| AFM 1/3, single BSD image | 6/12 → **10/12** | 0.561 → **0.866** | 0 → 0.61 | 0.26 → 0.876 | 0, 0, 0 |
+
+Full-field inputs take the old path and score as before (clean 0.995, combined 0.969, AFM rotated 2° 0.992). On
+the workbench page, a 20 µm AFM scan inside a 60 µm brass field (dropped in as .npy with truth.json) is found
+0.05 µm (0.22 px) from the truth; all four checks pass and BSD height vs AFM r = 0.99. The built-in sample still
+passes 5/5.
+
+**Still weak:** a very small scan (1/6 of the field, about 43 grid pixels) has few features and was off by more
+than a pixel once in three test sets. Without BSD quadrants (single BSD image) the composition alone places a 1/3
+scan within a pixel in only part of the cases; confidence is 0 there, so the page says to check by eye. With noisy
+quadrants the placements were right but confidence was low (0–0.21). Rotation between the AFM and SEM scans is
+not searched in this mode.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -361,6 +404,6 @@ phase 99.9 %), and the built-in sample still passes 5/5.
   usually have. Where it is absent the composition feature alone still matches, as before.
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
   checked against the authors' reconstruction and the known pyramid shape only.
-- **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel covers the same
-  field (a channel with a different shape is stretched onto it), and the slope directions found for 3 or more
-  free detectors are not corrected for non-square pixels.
+- **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
+  covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
+  section 11), and the slope directions found for 3 or more free detectors are not corrected for non-square pixels.
