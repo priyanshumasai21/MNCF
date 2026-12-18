@@ -259,6 +259,27 @@ Reproduce with `table(cacheOf(NOISY, [700, 701, 702]), AFTER2)` in `tools/workbe
 
 Full workbench analysis (registration, BSD height, composition; test seeds): noise 0.4, accuracy 0.889 → **0.926** (checks 9/15 → **12/15**); noise 0.7, 0.534 → **0.880** (4/15 → **9/15**); noise 0.2 unchanged (0.981, 15/15). All 19 earlier stress conditions give the identical BSD height (the smoothing never switches on there), and the built-in brass sample still scores 0.995 (5/5).
 
+## 8. Phase map on noisy BSD (19 December 2026)
+
+After section 7 the weakest check under heavy noise was the heavy-phase map (smoothed by a fixed 1 px,
+split at Otsu): 0.84 / 0.79 / 0.71 of pixels right at quadrant noise 0.4 / 0.7 / 1.0. The best box width
+follows the image's own noise: the Immerkær noise of the shading-flattened brightness over the step between
+the two Otsu classes (about 0.05 on clean images, 1.0 / 1.4 / 1.6 at noise 0.4 / 0.7 / 1.0), divided by the
+box width 2r + 1. `phaseMap` now takes the smallest radius 1–6 px that brings it under 0.06
+(`PHASE_SMOOTH = 'auto'`, `phaseSmoothRadius`). Chosen on the dev seeds (500–502), reported on the test seeds:
+
+| Test seeds 700–702 | phase right, before → after | checks | accuracy |
+|---|---|---|---|
+| quadrant noise 0.2 | 0.994 → 0.994 | 15/15 → 15/15 | 0.981 → 0.981 |
+| quadrant noise 0.4 | 0.843 → **0.961** | 12/15 → **15/15** | 0.926 → **0.949** |
+| quadrant noise 0.7 | 0.792 → **0.981** | 9/15 → **12/15** | 0.880 → **0.918** |
+| quadrant noise 1.0 | 0.711 → **0.972** | 9/15 → **12/15** | 0.822 → **0.874** |
+
+All 20 conditions of section 2 keep r = 1 and the same phase map, except raw (not despiked) hot pixels
+0.964 → 0.992 and the combined case 0.976 → 0.988, where the noise picks r = 2; every check still passes.
+The built-in brass sample still passes 5/5 (phase 100 %). What fails at noise ≥ 0.7 now is the BSD height
+(r 0.82 / 0.70) and the EDS offset, set by the noise itself.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
