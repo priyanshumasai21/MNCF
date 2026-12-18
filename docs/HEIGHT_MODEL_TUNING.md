@@ -443,3 +443,23 @@ median over the splits keeps that fold at 1 and still finds the fine field's nee
 Phantoms (IS68 + IS95, 4 folds, seeds 0/1): brass and PS/LDPE unchanged, Nb3Sn -0.3 % /
 +2.1 %. The Nb3Sn third-phase inclusion that the AFM half misses stays under-covered (worst
 fold 0.35 at 95 %): no AFM pixel measures it, so no calibration can learn its error.
+
+## Residual AFM misalignment (19 Dec 2026)
+
+`refine_afm_alignment` (`AFM_REFINE`): plain height (gain · FC + ln C, oriented) fitted on the
+overlap; AFM warped rigidly (bilinear) to maximise its plane-levelled correlation with it on
+the overlap eroded by 5 px; 5×5 integer-shift grid, then Nelder-Mead over (dy, dx, deg);
+refit and repeat once. Kept when the gain is ≥ 0.003 and |shift| ≤ 0.9 · 3 px, |rot| ≤ 0.9 · 2°.
+
+| Version | Result |
+|---|---|
+| unbounded search | real brass ran to 53 px / 14° (rejected by the final check only) |
+| bounded, accept at the bounds | real brass stuck at 2.9 px / 2.0°: held-out r 0.756 -> **0.574**; PS/LDPE noise ×10 0.746 -> 0.727 |
+| bounded, reject at the bounds (kept) | real brass / broad unchanged, fine 0.253 -> 0.262 (RMSE 12.73 -> 12.59 nm); stress 26 better, 0 worse |
+
+Stress sweep (48 cases, seeds 0/1), held-out r: misreg 2 px Nb3Sn 0.900 -> 0.985, brass
+0.947 -> 0.992, PS/LDPE 0.975 -> 0.987; rotation 1° Nb3Sn 0.961 -> 0.984, brass 0.967 ->
+0.992, PS/LDPE 0.983 -> 0.992; AFM noise ×5 brass 0.951 -> 0.982; small 96 px brass 0.963 ->
+0.986; low relief brass 0.901 -> 0.919. Against the true height (the warp cannot flatter
+itself there): misreg Nb3Sn 0.987 -> 0.995, brass 0.991 -> 0.995, PS/LDPE 0.990 -> 0.994.
+Full pipeline: all checks pass; brass 0.756 / 23.16 nm and broad 0.797 / 27.34 nm unchanged.
