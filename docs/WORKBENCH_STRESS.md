@@ -673,6 +673,55 @@ because the AFM is now matched to a slightly different height map; the EDS offse
 (AFM 0.02 px from the truth, BSD height vs AFM r = 1.00, detector directions found to within the stated 180°
 ambiguity); the sample still passes 5 of 5.
 
+## 20. EDS map drifted during acquisition (19 December 2026)
+
+An EDS map takes minutes, so the stage or beam drifts while it is taken. The map then comes out a little turned,
+stretched along one axis or sheared against the SEM, and one shift no longer fits the whole field. Eleven new
+conditions (`DRIFT` in `tools/workbench_stress.html`) probe this and related scan distortions: AFM thermal drift
+(rows sliding sideways, 2–4 %), AFM x/y scale mismatch (+4 %, −6 %), EDS sheared 3 %, stretched 5 % in x or turned
+3°, and EDS taken at 64 × 64 or 32 × 32 pixels. Three more were added before the test seeds were run: EDS turned 2°
+at 10 % counts, a mix (1.5° turn, 3 % stretch, 2 % shear), and a −3° turn at 64 × 64.
+
+Before: all AFM drift and low-resolution EDS conditions passed every check. The turned or stretched EDS did not:
+EDS offset score 0.33 (turned) and 0.35 (stretched), 2 of 3 inputs wrong.
+
+Fix (`registerAffine` in core.js, `EDS_AFFINE`): before the EDS is registered, a search over turn (±3°), x and y
+stretch (±6 %) and shear (±4 %), coordinate descent with two halving rounds (about 40 registrations). A warp is kept
+only when (a) the EDS already matches the composition at r ≥ 0.5 without it, (b) it removes more than 20 % of the
+misfit (1 − r), and (c) it still removes 20 % when both are re-scored with the EDS registration the page really uses
+(masked NCC). Check (c) was added after the first dev run, where the search "corrected" 2 of 3 few-Zn inputs, probably because their
+plain phase correlation had picked a wrong shift (those inputs pass 15/15 with or without the search now). The
+r ≥ 0.5 floor was raised from 0.3 after one of 24 unrelated EDS maps (from another phantom) was warped at r 0.36.
+With 0.5, 0 of 54 unrelated maps are warped (the highest is r 0.41).
+
+Dev seeds 500–502: every one of the 20 standard, 4 noisy-BSD, 4 non-square and 8 other DRIFT conditions is unchanged
+(the warp is never used there). The 3 drift conditions:
+
+| Condition | Checks | EDS offset score | Accuracy |
+|---|---|---|---|
+| EDS sheared 3 % | 15 → 15 | 0.899 → 0.975 | 0.978 → 0.994 |
+| EDS stretched 5 % in x | 13 → 15 | 0.354 → 0.954 | 0.869 → 0.989 |
+| EDS turned 3° | 13 → 15 | 0.327 → 0.968 | 0.864 → 0.992 |
+
+Test seeds 700–702:
+
+| Condition | Checks | EDS offset score | Accuracy |
+|---|---|---|---|
+| EDS sheared 3 % | 15 → 15 | 0.671 → 0.930 | 0.933 → 0.985 |
+| EDS stretched 5 % in x | 13 → 15 | 0.290 → 0.898 | 0.857 → 0.978 |
+| EDS turned 3° | 12 → 15 | 0.160 → 0.940 | 0.831 → 0.987 |
+| EDS turned −3°, 64 × 64 px | 12 → 15 | 0.116 → 0.905 | 0.822 → 0.980 |
+| EDS drift mix | 14 → 15 | 0.475 → 0.937 | 0.894 → 0.986 |
+| EDS turned 2°, 10 % counts | 13 → 14 | 0.451 → 0.573 | 0.889 → 0.913 |
+| clean, few Zn, mostly Zn, very low EDS, combo | unchanged | unchanged | unchanged |
+
+Low-count EDS that is also turned is only partly fixed: the warp is kept on 1 of 3 inputs, because noise hides the
+gain. On the workbench page an EDS map turned 3° is corrected (found −3.00°, match r 0.904 → 0.982) and placed
+0.16 px from the truth; the page says so in the EDS row. The sample still passes 5 of 5 (no warp used).
+
+AFM drift was already handled well enough: AFM sheared 4 % or stretched ±4–6 % still passes every check (AFM offset
+score 0.80–0.90), as does EDS at 64 × 64 or 32 × 32 pixels.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -692,3 +741,6 @@ ambiguity); the sample still passes 5 of 5.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
+- **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (section 20) when it already
+  matches the composition at r ≥ 0.5; at about 10 % counts the correction is kept on only 1 input in 3. Drift that
+  bends the map (not a straight turn, stretch or shear) is not modelled.
