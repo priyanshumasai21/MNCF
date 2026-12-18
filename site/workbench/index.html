@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261219h';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261219i';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -662,18 +662,20 @@ function analyse() {
     }
     // AFM scan smaller than the field: shrink it to its size on the grid and find it by template matching
     // No width given: if the AFM does not match the whole field, look for it as a smaller scan of unknown size
-    let subUm = afmFieldUm && afmFieldUm < 0.97 * fieldUm ? afmFieldUm : null, detNote = '';
+    let subUm = afmFieldUm && afmFieldUm < 0.97 * fieldUm ? afmFieldUm : null, detNote = '', detDeg = 0;
     if (c.role === 'AFM' && !afmFieldUm) {
       const full = height ? C.registerChannel(ref, src, C.REG_OPTS.AFM || {}) : C.registerAFMComp(comp, src);
       if (!full || full.confidence < 0.25) {
-        const d = C.detectSubField(height ? [ref] : [comp, C.edgeMap(comp)], src, (c.h / c.w) / aspect);
-        if (d && d.accepted) { subUm = d.frac * fieldUm; detNote = `AFM field width was blank and the scan did not match the whole field; its width was estimated at ${fmt(subUm, 2)} µm (${fmt(100 * d.frac, 1)} % of the field). Enter the true width if known`; }
+        const dRefs = height ? [ref] : [comp, C.edgeMap(comp)];
+        let d = C.detectSubField(dRefs, src, (c.h / c.w) / aspect);
+        if (!(d && d.accepted)) { const d2 = C.detectSubFieldRot(dRefs, src, (c.h / c.w) / aspect); if (d2 && d2.accepted) d = d2; } // the scan may also be turned
+        if (d && d.accepted) { subUm = d.frac * fieldUm; detDeg = d.deg || 0; detNote = `AFM field width was blank and the scan did not match the whole field; its width was estimated at ${fmt(subUm, 2)} µm (${fmt(100 * d.frac, 1)} % of the field)${detDeg ? `, turned ${fmt(detDeg, 2)}°` : ''}. Enter the true width if known`; }
       }
     }
     if (c.role === 'AFM' && subUm) {
       const frac = subUm / fieldUm, fracY = subUm * (c.h / c.w) / (fieldUm * aspect);
       const refs = height ? [ref] : [comp, C.edgeMap(comp)];
-      const sp = C.placeSubFieldRS(refs, src, frac, Math.min(0.97, fracY), N, C.SUBFIELD_RS, subUm === afmFieldUm ? subDeg0 : 0);
+      const sp = C.placeSubFieldRS(refs, src, frac, Math.min(0.97, fracY), N, C.SUBFIELD_RS, subUm === afmFieldUm ? subDeg0 : detDeg);
       if (sp) {
         const note = [orientNote, detNote, `AFM scan ${fmt(subUm, 2)} µm wide found inside the ${fmt(fieldUm, 2)} µm field by template matching`, sp.rsUsed ? `turned ${fmt(sp.deg, 2)}° and sized ×${fmt(sp.scale, 3)} to match (match r ${fmt(sp.r0, 3)} → ${fmt(sp.r, 3)})` : '', sp.confidence < 0.05 ? 'no reliable match: best guess only, check by eye' : sp.confidence < 0.25 ? 'weak match: check by eye' : ''].filter(Boolean).join('; ');
         reg.push({ name: c.name, role: c.role, ref: height ? rn : rn + ' (phase + boundaries)', dx: sp.dx, dy: sp.dy, confidence: sp.confidence, r: sp.r, note, inverted: sp.inverted, subField: true, afmFieldUm: subUm, detected: !!detNote });

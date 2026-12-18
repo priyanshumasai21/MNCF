@@ -558,15 +558,35 @@ export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUB
 // reached at most 0.03 after the size search; true 1/3 scans on noisy BSD (quadrant noise 0.4) 0.20-0.42,
 // clean ones 0.91-1.
 export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15 };
-export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT) {
+export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT, deg = 0) {
   const R = prepSubRefs(refs, n), tried = [];
-  const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n); if (p) tried.push({ f, p }); return p; };
+  const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, deg); if (p) tried.push({ f, p }); return p; };
   const better = (a, b) => !b || a.confidence > b.confidence + 1e-9 || (Math.abs(a.confidence - b.confidence) <= 1e-9 && a.r > b.r);
   let best = null, bf = 0;
   for (const f of opts.fracs) { const p = at(f); if (p && better(p, best)) { best = p; bf = f; } }
   if (!best) return null;
   for (const step of [0.04, 0.02]) { const f0 = bf; for (const f of [f0 * (1 - step), f0 * (1 + step)]) { if (f >= 0.97) continue; const p = at(f); if (p && better(p, best)) { best = p; bf = f; } } }
   return { ...best, frac: bf, accepted: best.confidence >= opts.minConf, tried: tried.length };
+}
+
+// Width blank and the scan also turned (sections 13 and 15 together). detectSubField assumes no turn, and a full
+// width search at every angle would take about a minute. So: a coarse search over turn (±20° in 4° steps) and width
+// (90 % to 15 % in 15 % steps), ranked by PSR, which unlike confidence still rises when the size or angle is a little
+// off; then the full width search at the best angle and a turn refinement (±2°, ±1°, ±0.5°) at that width.
+// Used only when detectSubField at 0° is not accepted.
+export const SUBFIELD_DETECT_ROT = { range: 20, step: 4, fracs: Array.from({ length: 12 }, (_, i) => 0.9 * 0.85 ** i).filter(f => f >= 0.15) };
+export function detectSubFieldRot(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT_ROT) {
+  const R = prepSubRefs(refs, n);
+  let bp = null, bd = 0;
+  for (let d = -opts.range; d <= opts.range + 1e-9; d += opts.step) { if (Math.abs(d) < 1e-9) continue;
+    for (const f of opts.fracs) { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, d); if (p && (!bp || p.psr > bp.psr)) { bp = p; bd = d; } } }
+  if (!bp) return null;
+  let best = detectSubField(R, afm, aspectY, n, SUBFIELD_DETECT, bd);
+  if (!best) return null;
+  for (const st of [opts.step / 2, opts.step / 4, opts.step / 8]) { const d0 = best.deg;
+    for (const d of [d0 - st, d0 + st]) { const p = placeSubField(R, afm, best.frac, Math.min(0.97, best.frac * aspectY), n, SUBFIELD, d);
+      if (p && (p.confidence > best.confidence + 1e-9 || (Math.abs(p.confidence - best.confidence) <= 1e-9 && p.r > best.r))) best = { ...best, ...p, frac: best.frac }; } }
+  return { ...best, accepted: best.confidence >= SUBFIELD_DETECT.minConf };
 }
 
 /* ---------- BSD photometric stereo ---------- */
