@@ -532,8 +532,42 @@ there was the existing 2° condition, turned the right way. On the workbench pag
 −11.25° and placed 0.07 px from the truth, and a 1/3 scan turned 10° (width given) was found at 9.75°, 0.07 px from
 the truth; the built-in sample still passes 5/5.
 
-Not covered: a turned AFM scan smaller than the field with its width left blank (the size detection of section 13
-assumes no turn), and turns beyond ±20° other than quarter turns (section 14).
+Not covered: turns beyond ±20° other than quarter turns (section 14). A turned smaller scan with the width left
+blank is handled in section 16.
+
+## 16. Turned smaller scan with the width left blank (19 December 2026)
+
+Section 13 finds the size of a smaller AFM scan when its width is left blank, but assumes the scan is not turned;
+section 15 finds a turn, but for a smaller scan only when its width is given. A scan that was both smaller and
+turned, with the width blank, failed every AFM check (offset score 0).
+
+A full width search at every angle would take about a minute, so `detectSubFieldRot` runs a coarse search first:
+turn ±20° in 4° steps and width 90 % to 15 % of the field in 15 % steps, ranked by the peak-to-sidelobe ratio,
+which still rises when the size or angle is a little off (confidence does not). It then runs the full width search
+of section 13 at the best angle, and refines the turn (±2°, ±1°, ±0.5°) at that width; the turn and size search
+of section 12 follows as before. It runs only when the width is blank, the AFM does not match the whole field, and
+the plain size search finds nothing; then it takes about 25 s. The same acceptance rule as section 13 applies
+(confidence at least 0.15). The page says the estimated width and turn.
+
+False matches: 16 AFM maps from a different sample (full field turned 7°, and 1/2, 1/3, 1/4 scans turned 0–10°)
+reached at most confidence 0.07, so none was accepted.
+
+Conditions `DETROT` in `tools/workbench_stress.html`, width blank. Checks passed, before → after:
+
+| | dev seeds 500–502 | test seeds 700–702 | turn found (test) |
+|---|---|---|---|
+| 1/3 scan turned 6° | 9 → **15** of 15 | 9 → **15** | 5.5–6.5° |
+| 1/3 scan turned −10° | 9 → **15** | 9 → **15** | −10° |
+| 1/3 scan turned −18° | 9 → **15** | 9 → **15** | −18 to −18.5° |
+| 1/2 scan turned 15° | 9 → **15** | 9 → **15** | 15° |
+| 1/2 scan turned 4° | 9 → **15** | 9 → **15** | 4° |
+| 1/4 scan turned 8° | 9 → **15** | 9 → **15** | 7.5–8° |
+
+Widths were found within 3 % (0.33–0.34 for 1/3 scans). Test seeds, AFM offset score 0 → 0.92–0.97 and AFM vs true
+height r 0.13–0.31 → 0.996–0.998. The six width-blank conditions of section 13 give the same results; on noisy BSD
+and a single BSD image the turned search runs but accepts nothing, so those still need the width entered. On the
+workbench page a 20 µm scan turned −12° with the width blank was found as 19.93 µm, turned −12.00°, 0.05 px from the
+truth; the built-in sample still passes 5/5.
 
 ## Limits (what is still weak, and why)
 
@@ -548,7 +582,8 @@ assumes no turn), and turns beyond ±20° other than quarter turns (section 14).
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
   checked against the authors' reconstruction and the known pyramid shape only.
 - **AFM width left blank.** Found automatically for clean inputs (section 13), but not on very noisy BSD or a
-  single BSD image, reliably for scans under 1/5 of the field, or for a scan turned more than 3°: enter the width there.
+  single BSD image, or reliably for scans under 1/5 of the field: enter the width there. A turned scan is found too (section 16),
+  but that search takes about 25 s.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11), and the slope directions found for 3 or more free detectors are not corrected for non-square pixels.
