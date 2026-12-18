@@ -278,7 +278,46 @@ box width 2r + 1. `phaseMap` now takes the smallest radius 1–6 px that brings 
 All 20 conditions of section 2 keep r = 1 and the same phase map, except raw (not despiked) hot pixels
 0.964 → 0.992 and the combined case 0.976 → 0.988, where the noise picks r = 2; every check still passes.
 The built-in brass sample still passes 5/5 (phase 100 %). What fails at noise ≥ 0.7 now is the BSD height
-(r 0.82 / 0.70) and the EDS offset, set by the noise itself.
+(r 0.82 / 0.70); see section 9.
+
+## 9. BSD height on noisy BSD: Wiener-filtered integration (19 December 2026)
+
+After section 8 every failed check under heavy noise was the BSD height (r below the 0.9 pass mark). White slope
+noise integrates to height noise that grows as 1/frequency², so it swamps the broad relief rather than the fine
+detail, and the fixed 1–2 px pre-blur of section 7 cannot reach it. When the slope signal-to-noise is below
+`NOISY_SNR`, `bsdSeparate` now:
+
+1. divides the quadrant differences by the 2 px-smoothed sum of all four images (`bsdRatiosLinear`), so the
+   detector noise enters the slopes linearly (no heavy tails from a near-zero A + C);
+2. measures the slope noise (Immerkær) and integrates with `frankotWiener`: in 64 radial frequency bands the
+   power expected from white noise of that sigma is compared with the measured power, and the band is scaled by
+   max(0, 1 − noise/power) before the Frankot–Chellappa step (Wiener 1949; the noise profile of the DCT/DST
+   basis is computed once from a seeded unit-noise image).
+
+The AFM is still matched to the blurred-quadrant height (`heightReg`): the Wiener height is smooth, and matching
+it directly cut AFM placement at noise 1.0 from 0.88 to 0.31 on the dev seeds.
+
+Dev seeds (500–502): the theoretical gain (alpha = 1) was best. Noise weights 0.5 / 1.5 / 2 / 3 gave height r
+0.53 / 0.75 / 0.35 / 0.12 at noise 1.0, against 0.76 for 1; 32, 64 or 128 bands scored the same.
+Dividing by the raw A + C instead (step 1 left out) made it worse than before (0.70 → 0.58).
+
+| Test seeds 700–702 | BSD height r, before → after | checks | accuracy |
+|---|---|---|---|
+| quadrant noise 0.2 | 0.978 → 0.979 | 15/15 → 15/15 | 0.981 → 0.982 |
+| quadrant noise 0.4 | 0.930 → 0.934 | 15/15 → 15/15 | 0.949 → 0.950 |
+| quadrant noise 0.7 | 0.817 → **0.850** | 12/15 → 12/15 | 0.918 → **0.925** |
+| quadrant noise 1.0 | 0.703 → **0.756** | 12/15 → 12/15 | 0.874 → **0.884** |
+
+AFM placement is unchanged (0.985 / 0.968 / 0.948 / 0.925), and all 20 conditions of section 2 give identical
+scores (the filter only switches on for very noisy slopes). The built-in sample still passes 5/5.
+
+**Tried and not kept:** registering EDS to the BSD sum smoothed by the phase-map radius. Depending on the radius it
+moved the dev-seed EDS score at noise 0.4 from 0.83 to 0.73–0.93, but always lowered it at 0.7 and 1.0
+(0.88 → 0.70–0.84, 0.81 → 0.61–0.78), so EDS
+registration is unchanged.
+
+**Still open:** at noise ≥ 0.7 the height stays below r 0.9. Little is left to recover there: the Wiener
+filter finds signal above the noise in only 3–4 % of the frequency bands (11–12 % at noise 0.2).
 
 ## Limits (what is still weak, and why)
 
