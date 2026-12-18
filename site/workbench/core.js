@@ -557,7 +557,7 @@ export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUB
 // SUBFIELD_DETECT.minConf is used. Dev seeds: unrelated AFM maps (24 pairs, full field to 1/4 scans)
 // reached at most 0.03 after the size search; true 1/3 scans on noisy BSD (quadrant noise 0.4) 0.20-0.42,
 // clean ones 0.91-1.
-export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15 };
+export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12 };
 export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT, deg = 0) {
   const R = prepSubRefs(refs, n), tried = [];
   const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, deg); if (p) tried.push({ f, p }); return p; };
@@ -566,7 +566,17 @@ export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DE
   for (const f of opts.fracs) { const p = at(f); if (p && better(p, best)) { best = p; bf = f; } }
   if (!best) return null;
   for (const step of [0.04, 0.02]) { const f0 = bf; for (const f of [f0 * (1 - step), f0 * (1 + step)]) { if (f >= 0.97) continue; const p = at(f); if (p && better(p, best)) { best = p; bf = f; } } }
-  return { ...best, frac: bf, accepted: best.confidence >= opts.minConf, tried: tried.length };
+  if (best.confidence >= opts.minConf) return { ...best, frac: bf, accepted: true, tried: tried.length };
+  // Fallback for noisy or single-BSD references: confidence also needs match r >= 0.6, but r rises for any small
+  // patch (AFM maps of another sample: r 0.42-0.46 at 15 % of the field) while staying 0.47-0.69 at the true size of a
+  // noisy-BSD or single-BSD 1/3 scan. The peak sharpness separates them better: PSR 12.9-19.5 at the true size;
+  // AFM maps of another sample reached at most 10.2 (24 pairs with clean, noisy and single-BSD references, dev seeds;
+  // a first bar of 10 let that one through). So the sharpest width is used if its PSR is at least minPsr (12).
+  // Not used inside detectSubFieldRot: trying 10 angles, unrelated maps reached PSR 11.7 there.
+  let sp = null, sf = 0; for (const t of tried) if (!sp || t.p.psr > sp.psr) { sp = t.p; sf = t.f; }
+  if (!(sp && opts.minPsr && sp.psr >= opts.minPsr)) return { ...best, frac: bf, accepted: false, tried: tried.length };
+  for (const step of [0.04, 0.02]) { const f0 = sf; for (const f of [f0 * (1 - step), f0 * (1 + step)]) { if (f >= 0.97) continue; const p = at(f); if (p && p.psr > sp.psr) { sp = p; sf = f; } } }
+  return { ...sp, frac: sf, accepted: true, byPsr: true, tried: tried.length };
 }
 
 // Width blank and the scan also turned (sections 13 and 15 together). detectSubField assumes no turn, and a full
@@ -581,7 +591,7 @@ export function detectSubFieldRot(refs, afm, aspectY = 1, n = N, opts = SUBFIELD
   for (let d = -opts.range; d <= opts.range + 1e-9; d += opts.step) { if (Math.abs(d) < 1e-9) continue;
     for (const f of opts.fracs) { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, d); if (p && (!bp || p.psr > bp.psr)) { bp = p; bd = d; } } }
   if (!bp) return null;
-  let best = detectSubField(R, afm, aspectY, n, SUBFIELD_DETECT, bd);
+  let best = detectSubField(R, afm, aspectY, n, { ...SUBFIELD_DETECT, minPsr: 0 }, bd);
   if (!best) return null;
   for (const st of [opts.step / 2, opts.step / 4, opts.step / 8]) { const d0 = best.deg;
     for (const d of [d0 - st, d0 + st]) { const p = placeSubField(R, afm, best.frac, Math.min(0.97, best.frac * aspectY), n, SUBFIELD, d);
