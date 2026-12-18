@@ -1188,6 +1188,88 @@ def apply_transfer_calibration(dec, quads, cal: dict, dx_nm, dy_nm) -> np.ndarra
 FUSIONSCOPE_QUADRANT_ORIENTATION = (False, -1, -1)
 
 
+# Residual AFM-to-BSD misalignment (sub-pixel shift and a small rotation) left after the
+# registration step. The plain calibrated height (gain * Frankot-Chellappa + ln C) is fitted
+# on the overlap, the AFM is warped rigidly to maximise its correlation with that height,
+# and the fit is repeated once. Kept only when the correlation gain is clear.
+AFM_REFINE = True
+AFM_REFINE_MAX_PX = 3.0
+AFM_REFINE_MAX_DEG = 2.0
+AFM_REFINE_MIN_GAIN = 0.003
+
+
+def _warp_rigid(a, valid, dy, dx, deg):
+    """Rotate about the centre by ``deg`` and shift by (dy, dx) px; NaN where unsupported."""
+    t = np.deg2rad(deg)
+    R = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    c = (np.array(a.shape) - 1) / 2.0
+    off = c - R @ c - R @ np.array([dy, dx])
+    f = ndimage.affine_transform(np.where(valid, a, 0.0), R, offset=off, order=1, cval=0.0)
+    w = ndimage.affine_transform(valid.astype(float), R, offset=off, order=1, cval=0.0)
+    return np.where(w > 0.999, f / np.maximum(w, 1e-12), np.nan)
+
+
+def _plane_corr(a, b, m):
+    m = m & np.isfinite(a) & np.isfinite(b)
+    if m.sum() < 200:
+        return -1.0
+    pa, pb = plane_level(a, m)[m], plane_level(b, m)[m]
+    return float(np.corrcoef(pa, pb)[0, 1])
+
+
+def refine_afm_alignment(dec, quads, z_afm, valid, dx_nm, dy_nm):
+    """Warp the AFM by the rigid shift + rotation that best matches the BSD height.
+
+    Returns ``(z_afm_warped, info)``; the AFM is returned unchanged when the gain in
+    correlation is below :data:`AFM_REFINE_MIN_GAIN` or the fit hits its bounds.
+    """
+    from scipy import optimize
+    good = valid & np.isfinite(z_afm)
+    if good.sum() < 500:
+        return z_afm, {"applied": False, "reason": "overlap too small"}
+    p = np.zeros(3)
+    z_cur = z_afm
+    r0 = None
+    for _ in range(2):
+        m = valid & np.isfinite(z_cur)
+        ctx = _plain_ctx(dec, quads, dx_nm, dy_nm, np.where(m, z_cur, np.nan))
+        _, o, _, coef = ctx.oriented("fc", m, extra=(ctx.lnc,))
+        proxy = coef[0] * ctx.z("fc", o) + coef[1] * ctx.lnc
+        core = ndimage.binary_erosion(good, iterations=int(AFM_REFINE_MAX_PX) + 2)
+        if core.sum() < 500:
+            core = good
+        if r0 is None:
+            r0 = _plane_corr(proxy, z_afm, core)
+        def f(v):
+            over = max(np.max(np.abs(v[:2])) - AFM_REFINE_MAX_PX, abs(v[2]) - AFM_REFINE_MAX_DEG)
+            if over > 0:  # stay inside the bounds: a residual misalignment is small
+                return 1.0 + over
+            return -_plane_corr(proxy, _warp_rigid(z_afm, good, *v), core)
+        best = min(((float(f(np.r_[a, b, 0.0])), np.r_[a, b, 0.0])
+                    for a in (-2, -1, 0, 1, 2) for b in (-2, -1, 0, 1, 2)),
+                   key=lambda t: t[0])[1]
+        x0 = best if f(best) < f(p) else p
+        res = optimize.minimize(f, x0, method="Nelder-Mead",
+                                options={"xatol": 0.02, "fatol": 1e-5, "initial_simplex":
+                                         x0 + np.array([[0, 0, 0], [0.5, 0, 0], [0, 0.5, 0],
+                                                        [0, 0, 0.5]])})
+        p = res.x
+        z_cur = _warp_rigid(z_afm, good, *p)
+    r1 = _plane_corr(proxy, z_cur, core)
+    info = {"shift_px": [round(float(p[0]), 3), round(float(p[1]), 3)],
+            "rotation_deg": round(float(p[2]), 3),
+            "corr_before": round(r0, 4), "corr_after": round(r1, 4)}
+    # an optimum at the edge of the bounds means the true match lies outside them (real
+    # brass: 2.9 px and 2.0 deg there, held-out r 0.76 -> 0.57), so it is not trusted
+    inside = (np.all(np.abs(p[:2]) <= 0.9 * AFM_REFINE_MAX_PX)
+              and abs(p[2]) <= 0.9 * AFM_REFINE_MAX_DEG)
+    ok = inside and r1 - r0 >= AFM_REFINE_MIN_GAIN
+    if not inside:
+        info["reason"] = "optimum at the bounds"
+    info["applied"] = bool(ok)
+    return (z_cur if ok else z_afm), info
+
+
 def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                       integrator: str = "frankot_chellappa",
                       height_methods: list[str] | tuple | None = ("fc", DEFAULT_METHOD),
@@ -1283,6 +1365,14 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
         if stack.units.get(afm) is None:
             bm.notes.append(f"{afm} units unknown; assumed nm")
         z_afm = _to_nm(stack, afm)
+        if AFM_REFINE:
+            z_afm, info = refine_afm_alignment(dec, quads, z_afm, valid_q, dx_nm, dy_nm)
+            bm.metrics["afm_fine_alignment"] = info
+            if info.get("applied"):
+                bm.notes.append(
+                    f"AFM re-aligned to the BSD height by {info['shift_px']} px and "
+                    f"{info['rotation_deg']} deg (height correlation {info['corr_before']} -> "
+                    f"{info['corr_after']})")
         mask = valid_q & np.isfinite(z_afm)
         if mask.mean() < 0.05:
             bm.status = "AFM and BSD overlap < 5 %"
