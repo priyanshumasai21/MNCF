@@ -425,6 +425,43 @@ within 0.4° and the size within 1–2 %. Section 11's 1/2, 1/4, noisy and singl
 On the workbench page, an AFM scan turned 2.5° whose width was stated 3 % too large was found turned 2.63° and sized
 ×0.963 (match r 0.72 → 0.93), 0.01 px from the truth; the built-in sample still passes 5/5.
 
+## 13. AFM scan of unknown size (19 December 2026)
+
+Sections 11 and 12 need the AFM field width. When it is left blank the workbench used to assume the AFM covers the
+whole field, so a smaller scan failed every AFM check. Now, when the width is blank and the AFM matches the whole
+field with confidence below 0.25, `detectSubField` tries widths from 90 % down to 15 % of the field on a log grid
+7 % apart, refines around the best (±4 %, ±2 %), and keeps the width with the highest confidence (ties: higher r).
+It is used only if that confidence is at least 0.15; the turn and size search of section 12 then runs at that width.
+The page says the width was estimated and gives it in µm, so the user can check it or enter the true value.
+
+The first version used a grid about 17 % apart. On the test seeds it missed the 1/3 scan on some seeds (its best
+coarse width was 2 grid steps from the true one, where the match is already lost) and picked a wrong width at
+confidence 0.19 on one turned scan. The 7 % grid was chosen on the dev seeds; because that change came after
+seeing the test seeds, fresh seeds 900–902 are reported as well.
+
+False matches: 16 AFM maps from a different sample (full field, 1/2, 1/3, 1/4) reached confidence 0 on every pair,
+so none was accepted. The 20 full-field conditions and the noisy-BSD conditions give the same results with and
+without detection (it never triggers there, because the full-field match is confident).
+
+Checks passed with the width blank (before → with detection); the last column has the width stated:
+
+| | test seeds 700–702 | fresh seeds 900–902 | fresh, width stated |
+|---|---|---|---|
+| AFM 1/2 | 9 → **15** of 15 | 9 → **15** | 15 |
+| AFM 1/3 | 9 → **15** | 9 → **15** | 15 |
+| AFM 1/4 | 9 → **15** | 9 → **15** | 15 |
+| AFM 1/6 | 9 → **14** | 9 → **13** | 15 |
+| AFM 1/3, turned 2° | 9 → **15** | 9 → **15** | 15 |
+| AFM 1/4, turned 2°, width 3 % off | 9 → **15** | 9 → **15** | 15 |
+| AFM 1/3, noisy BSD | 9 → 11 | 9 → 11 | 15 |
+| AFM 1/3, single BSD | 6 → 6 of 12 | 6 → 6 | 12 |
+
+Detected widths were within 2 % of the truth for 1/2 and 1/3 scans (0.326–0.339 for 1/3), within 5 % for 1/4, and
+within 2–18 % for 1/6. On noisy BSD the right width is found (0.33–0.35) but at confidence 0–0.21, so it is
+usually not accepted; with a single BSD image the confidence is 0. These cases still need the width to be entered.
+On the workbench page, a 20 µm AFM scan in a 60 µm field with the width left blank was estimated at 19.93 µm and
+placed 0.22 px from the truth; the built-in sample still passes 5/5.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -437,6 +474,8 @@ On the workbench page, an AFM scan turned 2.5° whose width was stated 3 % too l
   usually have. Where it is absent the composition feature alone still matches, as before.
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
   checked against the authors' reconstruction and the known pyramid shape only.
+- **AFM width left blank.** Found automatically for clean inputs (section 13), but not on very noisy BSD or a
+  single BSD image, or reliably for scans under 1/5 of the field: enter the width there.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11), and the slope directions found for 3 or more free detectors are not corrected for non-square pixels.
