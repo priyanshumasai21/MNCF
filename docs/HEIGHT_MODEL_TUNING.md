@@ -463,3 +463,17 @@ Stress sweep (48 cases, seeds 0/1), held-out r: misreg 2 px Nb3Sn 0.900 -> 0.985
 0.986; low relief brass 0.901 -> 0.919. Against the true height (the warp cannot flatter
 itself there): misreg Nb3Sn 0.987 -> 0.995, brass 0.991 -> 0.995, PS/LDPE 0.990 -> 0.994.
 Full pipeline: all checks pass; brass 0.756 / 23.16 nm and broad 0.797 / 27.34 nm unchanged.
+
+## Weakest stress cases after the alignment fix: tried and rejected (19 Dec 2026)
+
+Weakest cases left (held-out r): PS/LDPE BSD noise ×10 0.746, brass all detector artefacts
+0.903, brass low relief 0.919, brass noise ×10 0.929.
+
+| Tried | Result | Kept |
+|---|---|---|
+| Plain FC (with / without ln C) as a candidate in the inner cross-check (margin 0.01) | artefacts brass 0.903 -> 0.901, noise ×10 brass -0.003, polymer +0.003, low relief brass +0.009; the rest within ±0.001 | no: mixed, within selection noise |
+| BSD smoothing 5 px added to (0, 1.5, 3) | noise ×10 polymer 0.746 -> 0.752; 8 other cases unchanged | no: +0.006 on one case for one more full cross-check pass |
+
+On artefacts brass every method is close (FC 0.917, linear 0.916, physics_lnC 0.903): the
+loss comes from channelling and charging, which are common to all four quadrants and so
+swamp the composition term (see the limitation in the README), not from the integrator.
