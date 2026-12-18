@@ -87,6 +87,15 @@ export function run(set, P = {}) {
   for (const role of ['AFM', 'EDS']) { const c = by(role)[0]; if (!c) continue;
     let src2 = null; const src = role === 'AFM' ? (P.afmClean ? C.afmClean(c.grid).data : C.planeLevel(c.grid)) : c.grid, o = C.REG_OPTS[role];
     let pc;
+    if (role === 'AFM' && P.autoSub && !(P.subField && truth.afmFieldUm)) { // field width not given: try full field, then detect a smaller scan
+      const full = height ? C.registerChannel(sep?.heightReg || height, src, o) : C.registerAFMComp(comp, src);
+      if (!full || full.confidence < 0.25) {
+        const refs = height ? [sep?.heightReg || height] : [comp, C.edgeMap(comp)], d = C.detectSubField(refs, src, 1 / aspect);
+        info.detect = d ? [+d.frac.toFixed(3), +d.confidence.toFixed(2), +d.r.toFixed(3), d.accepted] : null;
+        if (d && d.accepted) { const sp = C.placeSubFieldRS(refs, src, d.frac, d.frac / aspect);
+          info.AFM = { conf: sp.confidence, psr: sp.psr }; reg.AFM = { dx: sp.dx, dy: sp.dy }; aligned.AFM = sp.aligned; info.afmMask = sp.mask; continue; }
+      }
+    }
     if (role === 'AFM' && P.subField && truth.afmFieldUm && truth.afmFieldUm < 0.97 * truth.fieldUm) {
       const frac = truth.afmFieldUm / truth.fieldUm, refs = height ? [sep?.heightReg || height] : [comp, C.edgeMap(comp)];
       const sp = P.subRS ? C.placeSubFieldRS(refs, src, frac, frac / aspect) : C.placeSubField(refs, src, frac, frac / aspect);
