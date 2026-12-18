@@ -402,3 +402,26 @@ Real package, 4 held-out halves (no flat field in this check): brass 0.760 / 20.
 (unchanged), polymer broad 0.788 / 27.28 -> **0.797 / 27.34 nm**, fine 0.252 -> 0.253; all 14
 checks pass on both samples; synthetic 55 of 55 checks pass. Cost: the inner check runs three
 times, so `physics_lnC` takes about 2-3× longer.
+
+## All listed limits, one pass (18 Dec 2026)
+
+| Limit | What was done | Result |
+|---|---|---|
+| Leftover AFM-BSD offset | best in-sample shift of the default height within ±6 px | r gain 0.010 brass, 0.004 broad, 0.000 fine: not a limit, no step added |
+| No AFM: height only relative | carry the plain calibration (orientation, FC gain, ln C coefficient) from the sample's best AFM field (`transfer_calibration`, `pipeline.height_prior`) | real polymer, each field from the other, scored on its own AFM: fine RMSE 13.34 (no height) -> **12.09 nm** (own AFM 11.83); broad 45.42 -> **32.77 nm** (31.53); 83-90 % of the own-AFM gain |
+| σ too small on composition the AFM never saw | own conformal multiplier for pixels outside the calibration ln C range, measured inside the calibration cross-fit (Mondrian conformal) | 12 held-out folds: fine 95 % coverage on those pixels 0.58 -> **0.84**, interval score 94.7 -> **89.5**; worst-fold 95 % coverage brass 0.903 -> **0.934**, broad 0.841 -> 0.845, fine 0.882 -> 0.895; interval score +1.7 % brass, +0.4 % broad |
+| Registration along a smooth band | checked: image across the band, metadata along it, σ along reported as unconstrained | a straight band carries no information along itself (aperture problem); kept as is |
+| Low relief, fine polymer | checked | a model fitted on the scored half itself reaches r 0.04: data-limited |
+| Live twins | not testable here | needs instrument access |
+
+**Carrying the calibration.** The slope gain differs 4× between the polymer fields (-4.65
+broad, -1.06 fine) but the ln C coefficient does not (-417 and -421 nm per unit ln C): on
+polymer the height is mostly the phase step, which the composition term carries. The gain
+alone gives r ~ 0. Brass has the opposite ln C sign (+137 nm), so the calibration is only
+carried within one sample.
+
+**Fixed factors rejected for σ.** One fixed multiplier for all novel-composition pixels,
+chosen leave-one-field-out, picked 1 (no change) for every held-out field: brass and broad
+already cover those pixels (0.98), and any widening there costs interval score (factor 3:
+brass 190.5 -> 207.8, broad 224.2 -> 321.6) while it helps fine (94.7 -> 85.8). The per-field
+conformal multiplier measures what each field needs instead.
