@@ -425,3 +425,21 @@ chosen leave-one-field-out, picked 1 (no change) for every held-out field: brass
 already cover those pixels (0.98), and any widening there costs interval score (factor 3:
 brass 190.5 -> 207.8, broad 224.2 -> 321.6) while it helps fine (94.7 -> 85.8). The per-field
 conformal multiplier measures what each field needs instead.
+
+**Between the calibrated phases (second pass).** Pixels inside the calibration ln C range
+but in a sparse part of it (smoothed 64-bin density < 0.2 of uniform) form a second Mondrian
+group (`GAP_CONFORMAL`, `composition_gap`). Pooling the four cross-fit splits gave brass
+multipliers of 1.4-1.8 and widened 43 % of one held-out brass half that was already covered
+(interval score 191.0 -> 224.2); each split's own multiplier varies 0.49-2.91 there. The
+median over the splits keeps that fold at 1 and still finds the fine field's need (splits
+1.53-2.13, median 1.75).
+
+| Real field (4 held-out halves) | IS95 before -> after | worst-fold cov95 | between-phase cov95 (mean / worst) |
+|---|---|---|---|
+| brass | 193.73 -> 194.59 | 0.934 -> 0.940 | 0.957 -> 0.961 / 0.897 -> 0.897 |
+| polymer broad | 225.04 -> 224.96 | 0.845 -> 0.846 | 0.958 -> 0.960 / 0.917 -> 0.921 |
+| polymer fine | 89.54 -> 89.54 | 0.895 -> 0.895 | 0.863 -> **0.920** / 0.772 -> **0.817** |
+
+Phantoms (IS68 + IS95, 4 folds, seeds 0/1): brass and PS/LDPE unchanged, Nb3Sn -0.3 % /
++2.1 %. The Nb3Sn third-phase inclusion that the AFM half misses stays under-covered (worst
+fold 0.35 at 95 %): no AFM pixel measures it, so no calibration can learn its error.
