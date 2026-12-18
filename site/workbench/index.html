@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261219e';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261219f';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -644,13 +644,22 @@ function analyse() {
     }
     const [rn, ref] = refFor(c);
     // AFM scan smaller than the field: shrink it to its size on the grid and find it by template matching
-    if (c.role === 'AFM' && afmFieldUm && afmFieldUm < 0.97 * fieldUm) {
-      const frac = afmFieldUm / fieldUm, fracY = afmFieldUm * (c.h / c.w) / (fieldUm * aspect);
+    // No width given: if the AFM does not match the whole field, look for it as a smaller scan of unknown size
+    let subUm = afmFieldUm && afmFieldUm < 0.97 * fieldUm ? afmFieldUm : null, detNote = '';
+    if (c.role === 'AFM' && !afmFieldUm) {
+      const full = height ? C.registerChannel(ref, src, C.REG_OPTS.AFM || {}) : C.registerAFMComp(comp, src);
+      if (!full || full.confidence < 0.25) {
+        const d = C.detectSubField(height ? [ref] : [comp, C.edgeMap(comp)], src, (c.h / c.w) / aspect);
+        if (d && d.accepted) { subUm = d.frac * fieldUm; detNote = `AFM field width was blank and the scan did not match the whole field; its width was estimated at ${fmt(subUm, 2)} µm (${fmt(100 * d.frac, 1)} % of the field). Enter the true width if known`; }
+      }
+    }
+    if (c.role === 'AFM' && subUm) {
+      const frac = subUm / fieldUm, fracY = subUm * (c.h / c.w) / (fieldUm * aspect);
       const refs = height ? [ref] : [comp, C.edgeMap(comp)];
       const sp = C.placeSubFieldRS(refs, src, frac, Math.min(0.97, fracY));
       if (sp) {
-        const note = [`AFM scan ${fmt(afmFieldUm, 2)} µm wide found inside the ${fmt(fieldUm, 2)} µm field by template matching`, sp.rsUsed ? `turned ${fmt(sp.deg, 2)}° and sized ×${fmt(sp.scale, 3)} to match (match r ${fmt(sp.r0, 3)} → ${fmt(sp.r, 3)})` : '', sp.confidence < 0.05 ? 'no reliable match: best guess only, check by eye' : sp.confidence < 0.25 ? 'weak match: check by eye' : ''].filter(Boolean).join('; ');
-        reg.push({ name: c.name, role: c.role, ref: height ? rn : rn + ' (phase + boundaries)', dx: sp.dx, dy: sp.dy, confidence: sp.confidence, r: sp.r, note, inverted: sp.inverted, subField: true });
+        const note = [detNote, `AFM scan ${fmt(subUm, 2)} µm wide found inside the ${fmt(fieldUm, 2)} µm field by template matching`, sp.rsUsed ? `turned ${fmt(sp.deg, 2)}° and sized ×${fmt(sp.scale, 3)} to match (match r ${fmt(sp.r0, 3)} → ${fmt(sp.r, 3)})` : '', sp.confidence < 0.05 ? 'no reliable match: best guess only, check by eye' : sp.confidence < 0.25 ? 'weak match: check by eye' : ''].filter(Boolean).join('; ');
+        reg.push({ name: c.name, role: c.role, ref: height ? rn : rn + ' (phase + boundaries)', dx: sp.dx, dy: sp.dy, confidence: sp.confidence, r: sp.r, note, inverted: sp.inverted, subField: true, afmFieldUm: subUm, detected: !!detNote });
         aligned[c.name] = sp.aligned; subMask[c.name] = sp.mask; continue;
       }
     }
@@ -960,7 +969,7 @@ function report() {
   const R = result, P = planRes;
   return {
     tool: 'Find It, Measure It workbench (browser)', created: new Date().toISOString(),
-    grid: { size_px: N, field_um: R.fieldUm, field_um_y: R.fieldUm * R.aspect, pixel_um: R.px, pixel_um_y: R.pxY, afm_field_um: R.afmReg?.subField ? +$('afmFieldUm').value : R.fieldUm }, composition_source: R.compSrc,
+    grid: { size_px: N, field_um: R.fieldUm, field_um_y: R.fieldUm * R.aspect, pixel_um: R.px, pixel_um_y: R.pxY, afm_field_um: R.afmReg?.subField ? R.afmReg.afmFieldUm : R.fieldUm, afm_field_um_detected: !!R.afmReg?.detected }, composition_source: R.compSrc,
     channels: channels.map(c => ({ file: c.name, role: c.role, size: [c.w, c.h] })),
     registration: R.reg.map(r => ({ channel: r.name, role: r.role, reference: r.ref, offset_px: [+fmt(r.dx, 3), +fmt(r.dy, 3)], offset_um: [+fmt(r.dx * R.px, 4), +fmt(r.dy * R.pxY, 4)], confidence: r.confidence == null ? null : +fmt(r.confidence, 3), match_r: r.r == null ? null : +fmt(r.r, 3), note: r.note || '' })),
     height_check: R.hfit ? { pearson_r: +fmt(R.hfit.r, 4), rmse: +fmt(R.hfit.rmse, 4), pearson_r_cross_validated: +fmt(R.hfit.rCV, 4), rmse_cross_validated: +fmt(R.hfit.rmseCV, 4), composition_leak_corrected: R.hfit.leakUsed, composition_leak_coeff: +fmt(R.hfit.leak, 5), relief: +fmt(R.hfit.relief, 3), fraction_agree: +fmt(R.cls.frac[0], 4), fraction_z_biased: +fmt(R.cls.frac[1], 4), fraction_afm_needed: +fmt(R.cls.frac[2], 4) } : null,

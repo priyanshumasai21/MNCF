@@ -499,6 +499,24 @@ export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUB
   return used ? { ...best, scale: bs, rsUsed: true, r0: base.r } : { ...base, scale: 1, rsUsed: false, r0: base.r, rBest: best.r };
 }
 
+// AFM field width not given, and the AFM does not match the whole field: try it as a smaller scan.
+// Widths from 90 % down to 15 % of the field on a log grid 7 % apart (an 8-10 % size error already lost the
+// match on one test set), then refined around the best (±4 %, ±2 %); the best is ranked by confidence, then by match r. Only a result with confidence >=
+// SUBFIELD_DETECT.minConf is used. Dev seeds: unrelated AFM maps (24 pairs, full field to 1/4 scans)
+// reached at most 0.03 after the size search; true 1/3 scans on noisy BSD (quadrant noise 0.4) 0.20-0.42,
+// clean ones 0.91-1.
+export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15 };
+export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT) {
+  const R = prepSubRefs(refs, n), tried = [];
+  const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n); if (p) tried.push({ f, p }); return p; };
+  const better = (a, b) => !b || a.confidence > b.confidence + 1e-9 || (Math.abs(a.confidence - b.confidence) <= 1e-9 && a.r > b.r);
+  let best = null, bf = 0;
+  for (const f of opts.fracs) { const p = at(f); if (p && better(p, best)) { best = p; bf = f; } }
+  if (!best) return null;
+  for (const step of [0.04, 0.02]) { const f0 = bf; for (const f of [f0 * (1 - step), f0 * (1 + step)]) { if (f >= 0.97) continue; const p = at(f); if (p && better(p, best)) { best = p; bf = f; } } }
+  return { ...best, frac: bf, accepted: best.confidence >= opts.minConf, tried: tried.length };
+}
+
 /* ---------- BSD photometric stereo ---------- */
 // Registration settings per channel type, tuned on 30 generated phantoms (noise, weak contrast, Z leak,
 // low EDS counts, no quadrants) and checked on the 8 published sets and 16 unseen "surprise" phantoms
