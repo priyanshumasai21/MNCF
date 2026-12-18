@@ -44,10 +44,12 @@ export function stressSet(seed, v) {
     for (let i = 0; i < a.length; i++) if (r() < v.hot) a[i] = r() < 0.5 ? 4 * m : 0; }
   if (v.quant8) for (const k of Object.keys(ch)) if (k.startsWith('BSD_')) { const a = ch[k], s = C.stats(a);
     for (let i = 0; i < a.length; i++) a[i] = Math.round((a[i] - s.min) / (s.max - s.min) * 255); }
-  if (v.edsScale) { const a = ch.EDS_Cu; for (let i = 0; i < a.length; i++) { const lam = Math.max(0.2, a[i] * v.edsScale); a[i] = lam + Math.sqrt(lam) * g(); } }
+  const edsCount = () => { const a = ch.EDS_Cu; for (let i = 0; i < a.length; i++) { const lam = Math.max(0.2, a[i] * v.edsScale); a[i] = lam + Math.sqrt(lam) * g(); } };
+  if (v.edsScale && !v.edsNoiseLast) edsCount();
   let afm = ch.AFM_height;
   if (v.edsShear || v.edsRot || v.edsAniso) { const t = (v.edsRot || 0) * Math.PI / 180, sh = v.edsShear || 0, ax = v.edsAniso || 1, c = (N - 1) / 2; // EDS map drifted during a long acquisition
     ch.EDS_Cu = warp(ch.EDS_Cu, (x, y) => { const X = (x - c) / ax + sh * (y - c), Y = y - c; return [c + Math.cos(t) * X + Math.sin(t) * Y, c - Math.sin(t) * X + Math.cos(t) * Y]; }); }
+  if (v.edsScale && v.edsNoiseLast) edsCount(); // counts taken after the drift: white per-pixel noise on the drifted map (section 24)
   if (v.edsRes) { const m = v.edsRes, a = ch.EDS_Cu, lo = new Float32Array(m * m), f = N / m; // EDS map taken at m x m pixels
     for (let y = 0; y < m; y++) for (let x = 0; x < m; x++) { let sum = 0; for (let j = 0; j < f; j++) for (let i = 0; i < f; i++) sum += a[(y * f + j) * N + x * f + i]; lo[y * m + x] = sum / (f * f); }
     ch.EDS_Cu = C.resample(lo, m, m); }
@@ -151,7 +153,7 @@ export function run(set, P = {}) {
       info.rs = [sp.deg, sp.scale, +(sp.r0 ?? sp.r).toFixed(3), +sp.r.toFixed(3)];
       info.AFM = { conf: sp.confidence, psr: sp.psr }; reg.AFM = { dx: sp.dx, dy: sp.dy }; aligned.AFM = sp.aligned; info.afmMask = sp.mask; continue;
     }
-    if (role === 'EDS' && P.edsAffine) { const af = C.registerAffine(comp, src, C.REG_OPTS.EDS, C.EDS_AFFINE, N, (a, b) => C.registerEDS(a, b)); info.edsAff = [af.used, +af.r0.toFixed(3), +af.r.toFixed(3), af.params, af.verified?.map(x => +x.toFixed(3))]; if (af.used) src = af.warped; } // EDS drifted: undo turn / stretch / shear
+    if (role === 'EDS' && P.edsAffine) { const af = C.registerAffine(comp, src, C.REG_OPTS.EDS, C.EDS_AFFINE, N, (a, b) => C.registerEDS(a, b)); info.edsAff = [af.used, +af.r0.toFixed(3), +af.r.toFixed(3), af.params, af.verified?.map(x => +x.toFixed(3)), +af.rMax.toFixed(3)]; if (af.used) src = af.warped; } // EDS drifted: undo turn / stretch / shear
     if (role === 'EDS' && P.edsNcc) pc = C.registerEDS(comp, src);
     else if (role === 'AFM' && !height) { pc = !se && P.afmNcc ? C.registerAFMComp(comp, src) : !se && P.afmComp ? C.phaseCorrelate(comp, src, N, C.REG_OPTS_AFM_COMP) : C.registerChannel(se || comp, src, o);
       if (se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.registerChannel(se, m, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
@@ -194,7 +196,11 @@ export const SUBRS = { afm_third: { afmSub: 1 / 3 }, afm_third_turn2: { afmSub: 
 export const WIDE3 = { wide_4x3_det3: { crop: [256, 192], det3: true }, tall_3x4_det3: { crop: [192, 256], det3: true }, wide_16x9_det3: { crop: [256, 144], det3: true }, wide_2x1_det3: { crop: [256, 128], det3: true }, wide_2x1_det3_noisy: { crop: [256, 128], det3: true, qnoise: 0.03 } };
 export const DRIFT = { afm_shear2: { afmShear: 0.02 }, afm_shear4: { afmShear: 0.04 }, afm_aniso4: { afmAniso: 1.04 }, afm_aniso_m6: { afmAniso: 0.94 }, afm_shear3_bsdonly: { afmShear: 0.03, bsdOnly: true },
   eds_shear3: { edsShear: 0.03 }, eds_aniso5: { edsAniso: 1.05 }, eds_rot3: { edsRot: 3 }, eds_res64: { edsRes: 64 }, eds_res32: { edsRes: 32 }, eds_res64_low: { edsRes: 64, edsScale: 0.1 },
-  eds_rot2_low: { edsRot: 2, edsScale: 0.1 }, eds_drift_mix: { edsRot: 1.5, edsAniso: 1.03, edsShear: 0.02 }, eds_rotm3_res64: { edsRot: -3, edsRes: 64 } };
+  eds_rot2_low: { edsRot: 2, edsScale: 0.1 }, eds_drift_mix: { edsRot: 1.5, edsAniso: 1.03, edsShear: 0.02 }, eds_rotm3_res64: { edsRot: -3, edsRes: 64 },
+  // section 24: counting noise after the drift (as a detector records it); eds_rot2_low above adds it before the warp
+  eds_rot2_low_post: { edsRot: 2, edsScale: 0.1, edsNoiseLast: true }, eds_rot3_low_post: { edsRot: 3, edsScale: 0.1, edsNoiseLast: true },
+  eds_aniso4_low_post: { edsAniso: 1.04, edsScale: 0.1, edsNoiseLast: true }, eds_mix_low_post: { edsRot: 1.5, edsAniso: 1.03, edsShear: 0.02, edsScale: 0.1, edsNoiseLast: true },
+  eds_rot2_vlow_post: { edsRot: 2, edsScale: 0.05, edsNoiseLast: true } };
 // AFM drift / scale mismatch and EDS drift / low resolution (docs/WORKBENCH_STRESS.md section 20): table(cacheOf(DRIFT, [700, 701, 702]), AFTER2)
 export const DATABAR = { bar7: { dataBar: 0.07 }, bar12: { dataBar: 0.12 }, bar7_frame: { dataBar: 0.07, barFrame: true }, bar6_top: { dataBar: 0.06, barTop: true },
   bar7_jpeg: { dataBar: 0.07, barJpeg: true }, bar7_frame_jpeg: { dataBar: 0.07, barFrame: true, barJpeg: true }, bar7_eds: { dataBar: 0.07, barEds: true }, bar7_noisy: { dataBar: 0.07, qnoise: 0.2 },
