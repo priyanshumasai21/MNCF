@@ -511,3 +511,30 @@ def test_bsd_smoothing_chosen_only_when_it_clearly_helps(monkeypatch):
                             lambda c, cal, extra, sc=scores: (1.0, False, sc[c.s]))
         c, f, stack, s = B._choose_smoothing(ctx, None)
         assert s == want and c.s == want
+
+
+def test_height_calibration_carries_to_a_field_without_afm():
+    """A plain gain + ln C calibration from one field gives nm height on another field of
+    the same sample, well below 'no height' (the AFM rms) in RMSE."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import stress_inputs as S
+
+    import src.bsd_geometry as B
+
+    def field(seed):
+        qs, za, dx = S.case("brass", seed)
+        dec = B.decompose(*qs)
+        m = np.isfinite(za) & np.isfinite(dec.a_x) & np.isfinite(dec.a_y)
+        return dec, qs, za, m, dx
+
+    dec, qs, za, m, dx = field(0)
+    cal = B.transfer_calibration(dec, qs, za, m, dx, dx)
+    dec2, qs2, za2, m2, _ = field(1)
+    z = B.apply_transfer_calibration(dec2, qs2, cal, dx, dx)
+    p, a = B.plane_level(z, m2), B.plane_level(za2, m2)
+    rmse = float(np.sqrt(np.mean((p[m2] - a[m2]) ** 2)))
+    assert np.corrcoef(p[m2], a[m2])[0, 1] > 0.8
+    assert rmse < 0.6 * float(a[m2].std())
