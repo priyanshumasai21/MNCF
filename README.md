@@ -16,7 +16,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (213 tests), and the
+> Status: **all three steps are implemented and tested** (214 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -59,7 +59,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 213 tests
+pytest                                       # 214 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -193,6 +193,19 @@ contrast and brass SE does not.
   83-90 % of what the field's own AFM gives. The ln C term carries it (-417 vs -421 nm per
   unit ln C on the two fields); the slope gain alone does not transfer. Only within one
   sample: brass has the opposite ln C sign (+137 nm).
+* **Residual AFM misalignment (19 Dec).** Registration leaves sub-pixel to pixel offsets
+  and small rotations between AFM and BSD, and they cost the height fit: AFM 2 px off gave
+  held-out r 0.90 on Nb3Sn, 1° rotation 0.96. `refine_afm_alignment` fits the plain height
+  (gain · Frankot-Chellappa + ln C) on the overlap, warps the AFM rigidly (shift ±3 px,
+  rotation ±2°) to the best correlation, refits once, and keeps the warp only if the
+  correlation gains ≥ 0.003 and the optimum is not at the bounds (an optimum at the bounds
+  means the true match lies outside them: real brass would go 0.76 → 0.57). Stress sweep, 48
+  cases: **26 better, none worse**, mean r 0.964 → 0.972; AFM 2 px off: Nb3Sn 0.90 → **0.98**,
+  brass 0.95 → **0.99**, PS/LDPE 0.97 → 0.99; 1° rotation: 0.96-0.98 → 0.98-0.99. Scored
+  against the true height too (not only the warped AFM): Nb3Sn 0.987 → 0.995. Real data:
+  brass and broad unchanged (optimum at the bounds, rejected), fine polymer 1.2 px applied,
+  held-out r 0.253 → **0.262**, RMSE 12.73 → 12.59 nm. Along a straight band (Nb3Sn) the
+  shift there is not trusted, as above.
 * Gain is calibrated in the *height* domain, `z_AFM ≈ g·z_unit`, with 2-fold left/right
   cross-validation. A slope-domain fit is biased low by quadrant noise.
 * **Composition-leak correction.** A Z change adds `λ·∇ln C` to the normalised quadrant
