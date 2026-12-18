@@ -437,7 +437,7 @@ export function registerRotScale(ref, mov, opts = {}, n = N) {
 // rows sideways by sh, then turn by deg. registerAffine searches these by coordinate descent for the best
 // pixel match (|r| after the whole-pixel shift, both blurred `fitBlur` px) and keeps the warp only when it
 // removes more than `gain` of the misfit (1 - r), and only for pairs that already match (r0 >= minR).
-export const EDS_AFFINE = { rot: 3, rotStep: 0.75, scale: 0.06, shear: 0.04, rounds: 2, fitBlur: 2, minR: 0.5, gain: 0.2 };
+export const EDS_AFFINE = { rot: 3, rotStep: 0.75, scale: 0.06, shear: 0.04, rounds: 2, fitBlur: 2, minR: 0.5, gain: 0.2, noisyR: 0.99, noisyBlur: 4, noisyGain: 0.12 };
 export function warpAffine(a, p, n = N) {
   const { deg = 0, sx = 1, sy = 1, sh = 0 } = p, t = deg * Math.PI / 180, c = (n - 1) / 2, ct = Math.cos(t), st = Math.sin(t), o = new Float32Array(n * n);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
@@ -450,11 +450,17 @@ export function warpAffine(a, p, n = N) {
   return o;
 }
 export function registerAffine(ref, mov, regOpts = REG_OPTS.EDS, cfg = EDS_AFFINE, n = N, verify = null) {
+  // Low-count maps: counting noise sets a ceiling on the match (the blurred map's variance against the Immerkaer noise
+  // left after the fitBlur box). Below noisyR the fit compares maps blurred by noisyBlur instead, so that noise does
+  // not hide the gain of a real warp (section 24).
+  const bm0 = blur(mov, cfg.fitBlur, n), vb = stats(bm0).std ** 2, nb = noiseSigma(mov, n) ** 2 / (2 * cfg.fitBlur + 1) ** 2;
+  const rMax = vb > 0 ? Math.sqrt(Math.max(0, 1 - nb / vb)) : 1, noisy = rMax < cfg.noisyR;
+  if (noisy) cfg = { ...cfg, fitBlur: cfg.noisyBlur, gain: cfg.noisyGain };
   const o = { ...regOpts, coarse: true }, rb = blur(ref, cfg.fitBlur, n), id = { deg: 0, sx: 1, sy: 1, sh: 0 };
   const isId = p => !p.deg && p.sx === 1 && p.sy === 1 && !p.sh;
   const fitAt = p => { const w = isId(p) ? mov : warpAffine(mov, p, n), pc = phaseCorrelate(ref, w, n, o);
     return Math.abs(pearson(rb, blur(shiftImage(w, pc.dx, pc.dy, n), cfg.fitBlur, n), interiorMask(pc.dx, pc.dy, n))); };
-  const r0 = fitAt(id), none = { params: id, warped: mov, r0, r: r0, used: false };
+  const r0 = fitAt(id), none = { params: id, warped: mov, r0, r: r0, rMax, noisy, used: false };
   if (!(r0 >= cfg.minR)) return none;
   let best = { ...id }, bestR = r0;
   const tryAt = p => { const r = fitAt(p); if (r > bestR) { bestR = r; best = p; } };
@@ -467,13 +473,14 @@ export function registerAffine(ref, mov, regOpts = REG_OPTS.EDS, cfg = EDS_AFFIN
     for (const key of ['deg', 'sx', 'sy', 'sh']) { const b = best[key]; for (const sgn of [-1, 1]) tryAt({ ...best, [key]: b + sgn * steps[key] }); }
     steps = Object.fromEntries(Object.entries(steps).map(([k2, v]) => [k2, v / 2]));
   }
-  let use = !isId(best) && (1 - bestR) < (1 - cfg.gain) * (1 - r0), v = null;
+  const better = (a, b) => (1 - b) < (1 - cfg.gain) * (1 - a);
+  let use = !isId(best) && better(r0, bestR), v = null;
   if (use && verify) { // re-score both with the registration the channel really gets: a warp that only wins under a wrong shift is dropped
     const fitV = w => { const pc = verify(ref, w); return Math.abs(pearson(rb, blur(shiftImage(w, pc.dx, pc.dy, n), cfg.fitBlur, n), interiorMask(pc.dx, pc.dy, n))); };
-    const w = warpAffine(mov, best, n); v = [fitV(mov), fitV(w)]; use = (1 - v[1]) < (1 - cfg.gain) * (1 - v[0]);
-    if (use) return { params: best, warped: w, r0, r: bestR, verified: v, used: true };
+    const w = warpAffine(mov, best, n); v = [fitV(mov), fitV(w)]; use = better(v[0], v[1]);
+    if (use) return { params: best, warped: w, r0, r: bestR, rMax, noisy, verified: v, used: true };
   }
-  return use ? { params: best, warped: warpAffine(mov, best, n), r0, r: bestR, used: true } : { ...none, r: bestR, verified: v };
+  return use ? { params: best, warped: warpAffine(mov, best, n), r0, r: bestR, rMax, noisy, used: true } : { ...none, r: bestR, verified: v };
 }
 export function interiorMask(dx, dy, n = N) {
   const m = new Uint8Array(n * n), pad = 8;

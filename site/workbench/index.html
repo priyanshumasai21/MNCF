@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261219o';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261219p';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -698,7 +698,7 @@ function analyse() {
     if (c.role === 'EDS') { // EDS map drifted while it was taken: a small turn, one-axis stretch or shear against the SEM
       const af = C.registerAffine(ref, src, C.REG_OPTS.EDS, C.EDS_AFFINE, N, (a, b) => C.registerEDS(a, b));
       if (af.used) { src = af.warped; const p = af.params;
-        rsNote = 'EDS map drifted during acquisition, corrected: ' + [p.deg ? `turned ${fmt(p.deg, 2)}°` : '', p.sx !== 1 ? `x ×${fmt(p.sx, 3)}` : '', p.sy !== 1 ? `y ×${fmt(p.sy, 3)}` : '', p.sh ? `sheared ${fmt(p.sh, 3)}` : ''].filter(Boolean).join(', ') + ` (match r ${fmt(af.r0, 3)} → ${fmt(af.r, 3)})`; }
+        rsNote = 'EDS map drifted during acquisition, corrected: ' + [p.deg ? `turned ${fmt(p.deg, 2)}°` : '', p.sx !== 1 ? `x ×${fmt(p.sx, 3)}` : '', p.sy !== 1 ? `y ×${fmt(p.sy, 3)}` : '', p.sh ? `sheared ${fmt(p.sh, 3)}` : ''].filter(Boolean).join(', ') + ` (match r ${fmt(af.r0, 3)} → ${fmt(af.r, 3)}${af.noisy ? ', compared after 4 px smoothing because the map has few counts' : ''})`; }
     }
     // compOnly: AFM vs a composition-only image, matched on the phase image and its boundary map
     // EDS and AFM-vs-composition: masked normalised cross-correlation (Padfield 2012), see core.js
