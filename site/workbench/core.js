@@ -796,7 +796,7 @@ export function noiseSigma(a, n = N) {
 // 2 px below 0.1). Stress phantoms (tools/workbench_stress.html, test seeds): clean unchanged;
 // quadrant noise 0.4 / 0.7 / 1.0: BSD height r 0.66 / 0.02 / -0.13 -> 0.80 / 0.70 / 0.60. docs/WORKBENCH_STRESS.md s.7.
 export const NOISY_SNR = 1;
-function bsdRatios(A, B, C, D, n) {
+export function bsdRatios(A, B, C, D, n = N) {
   const sx = new Float32Array(n * n), sy = new Float32Array(n * n), ac = new Float32Array(n * n), bd = new Float32Array(n * n);
   for (let k = 0; k < n * n; k++) { ac[k] = A[k] + C[k]; bd[k] = B[k] + D[k]; }
   const med = a => { const s = Float32Array.from(a).sort(); return Math.abs(s[s.length >> 1]) || 1e-9; };
@@ -812,10 +812,77 @@ function bsdRatiosLinear(A, B, C, D, n, r = 2) {
   for (let k = 0; k < n * n; k++) { const d = Math.max(S[k], fl); sx[k] = (A[k] - C[k]) / d; sy[k] = (B[k] - D[k]) / d; }
   return { sx, sy };
 }
+// Line streaks that differ between detectors (amplifier offsets) put a bias on every line of the y slope; integrated, it
+// becomes horizontal bands in the BSD height (a random walk down the image). lineBias compares the line-to-line spread of
+// each line's median y slope with the same spread taken column to column (which shares the noise and the sample's texture
+// but not line streaks), like the AFM line check (LINE_RATIO). Above `gate` it removes the streak part of the line profile:
+// with `wiener` (default) frequency by frequency, keeping the share of the profile's power that the x slope's column
+// profile (the same kind of quantity, no line streaks) says the sample itself has; otherwise the part a running mean over
+// `win` lines does not keep. Where streaks and sample have the same slow frequencies they cannot be told apart and some
+// streak stays. x-slope biases need no fix: a constant per line does not reach the integrated height.
+export const SLOPE_LINES = { on: true, detectWin: 5, win: 63, gate: 3, wiener: true, band: 4 };
+export function lineBias(sy, n = N, opts = SLOPE_LINES, sx = null) {
+  if (!opts.on) return { sy, used: false };
+  const rm = new Float32Array(n), row = new Float32Array(n);
+  for (let y = 0; y < n; y++) { for (let x = 0; x < n; x++) row[x] = sy[y * n + x]; rm[y] = Float32Array.from(row).sort()[n >> 1]; }
+  const excess = (m, win) => { const half = win >> 1, ex = new Float32Array(n);
+    for (let y = 0; y < n; y++) { let s = 0, c = 0; for (let k = Math.max(0, y - half); k <= Math.min(n - 1, y + half); k++) { s += m[k]; c++; } ex[y] = m[y] - s / c; }
+    return ex; };
+  const ed = excess(rm, opts.detectWin); let sd = 0; for (const v of ed) sd += v * v; sd = Math.sqrt(sd / n);
+  // control: the same statistic across the image (median of each column, column to column), which shares the noise and
+  // the sample's texture but not the line streaks
+  const cm = new Float32Array(n), col = new Float32Array(n);
+  for (let x = 0; x < n; x++) { for (let y = 0; y < n; y++) col[y] = sy[y * n + x]; cm[x] = Float32Array.from(col).sort()[n >> 1]; }
+  const ec = excess(cm, opts.detectWin); let sc = 0; for (const v of ec) sc += v * v; sc = Math.sqrt(sc / n);
+  const ratio = sd / (sc || 1e-30), used = ratio > opts.gate;
+  if (!used) return { sy, used, ratio };
+  let ex;
+  if (opts.wiener && sx) { // per frequency: line profile = sample profile + streaks; the sample's share is estimated from the
+    // column profile of the x slope (same kind of quantity, no line streaks), and only the excess is removed
+    const cx = new Float32Array(n); for (let x = 0; x < n; x++) { for (let y = 0; y < n; y++) col[y] = sx[y * n + x]; cx[x] = Float32Array.from(col).sort()[n >> 1]; }
+    const L = 2 * n, spec = m => { const mu = m.reduce((a, b) => a + b, 0) / n, re = new Float64Array(L), im = new Float64Array(L);
+      for (let i = 0; i < n; i++) { re[i] = m[i] - mu; re[L - 1 - i] = m[i] - mu; } fft1(re, im, false); return { re, im, mu }; };
+    const R = spec(rm), X = spec(cx), pw = (F, k) => F.re[k] ** 2 + F.im[k] ** 2, sm = (F, k) => { let s = 0, c = 0; for (let d = -opts.band; d <= opts.band; d++) { const j = (k + d + L) % L; s += pw(F, j); c++; } return s / c; };
+    const re = new Float64Array(L), im = new Float64Array(L);
+    for (let k = 0; k < L; k++) { const sr = sm(R, k), sp = sm(X, k), g = sr > 0 ? Math.max(0, sr - sp) / sr : 0; re[k] = g * R.re[k]; im[k] = g * R.im[k]; }
+    fft1(re, im, true); ex = new Float32Array(n); for (let i = 0; i < n; i++) ex[i] = re[i];
+  } else ex = excess(rm, opts.win);
+  const o = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = sy[y * n + x] - ex[y];
+  return { sy: o, used, ratio };
+}
+// Detector line offsets, corrected on the raw images (before any ratio, where an offset would be divided by the local
+// brightness and spread into both slopes). Each detector minus the mean of all detectors cancels the sample's brightness
+// and leaves its slope signal plus its own line offsets. Per detector, the line-to-line spread of that difference's line
+// medians is compared with the column-to-column spread (as in lineBias); if any detector is above `gate`, every detector's
+// line profile is replaced by its running mean over `win` lines (the slow part may be the sample's own profile and stays).
+// Off by default: with the Wiener lineBias it lowered BSD height r on every streak condition tested (section 22).
+export const DET_LINES = { on: false, detectWin: 5, win: 63, gate: 3 };
+export function detectorLineOffsets(imgs, n = N, opts = DET_LINES) {
+  if (!opts.on || imgs.length < 2) return { imgs, used: false };
+  const K = imgs.length, M = new Float32Array(n * n);
+  for (const a of imgs) for (let i = 0; i < n * n; i++) M[i] += a[i] / K;
+  const med = arr => Float32Array.from(arr).sort()[arr.length >> 1];
+  const hp = (m, win) => { const half = win >> 1, o = new Float32Array(n);
+    for (let y = 0; y < n; y++) { let s = 0, c = 0; for (let k = Math.max(0, y - half); k <= Math.min(n - 1, y + half); k++) { s += m[k]; c++; } o[y] = m[y] - s / c; } return o; };
+  const rms = a => Math.sqrt(a.reduce((s, v) => s + v * v, 0) / a.length);
+  const rows = [], ratios = [], line = new Float32Array(n);
+  for (const a of imgs) {
+    const rm = new Float32Array(n), cm = new Float32Array(n);
+    for (let y = 0; y < n; y++) { for (let x = 0; x < n; x++) line[x] = a[y * n + x] - M[y * n + x]; rm[y] = med(line); }
+    for (let x = 0; x < n; x++) { for (let y = 0; y < n; y++) line[y] = a[y * n + x] - M[y * n + x]; cm[x] = med(line); }
+    rows.push(rm); ratios.push(rms(hp(rm, opts.detectWin)) / (rms(hp(cm, opts.detectWin)) || 1e-30));
+  }
+  const used = Math.max(...ratios) > opts.gate;
+  if (!used) return { imgs, used, ratios };
+  const out = imgs.map((a, k) => { const ex = hp(rows[k], opts.win), o = new Float32Array(n * n);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = a[y * n + x] - ex[y]; return o; });
+  return { imgs: out, used, ratios };
+}
 // aspect = grid pixel height / width (pixel_y_um / pixel_x_um). A non-square image stretched onto the
 // square grid has non-square grid pixels; the BSD contrast measures the physical slope, so the grid
 // slope in y is the physical slope times aspect (times the x pixel, common to both).
 export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1) {
+  const dl = detectorLineOffsets([A, B, C, D], n); [A, B, C, D] = dl.imgs;
   const comp = new Float32Array(n * n);
   for (let k = 0; k < n * n; k++) comp[k] = (A[k] + B[k] + C[k] + D[k]) / 4;
   let { sx, sy } = bsdRatios(A, B, C, D, n), preBlur = 0;
@@ -827,11 +894,13 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspec
   // remove a global tilt (detector imbalance) before integration
   const mx = stats(sx).mean, my = stats(sy).mean;
   for (let k = 0; k < n * n; k++) { sx[k] -= mx; sy[k] = (sy[k] - my) * aspect; }
+  const lb = lineBias(sy, n, SLOPE_LINES, sx); sy = lb.sy;
   const fx = slopeSmooth ? blur(sx, slopeSmooth, n) : sx, fy = slopeSmooth ? blur(sy, slopeSmooth, n) : sy;
   let wiener = null, hRaw, heightReg = null;
   if (snr < NOISY_SNR && HEIGHT_WIENER.on) {
     const r0 = bsdRatiosLinear(A, B, C, D, n, HEIGHT_WIENER.den), m0x = stats(r0.sx).mean, m0y = stats(r0.sy).mean;
     for (let k = 0; k < n * n; k++) { r0.sx[k] -= m0x; r0.sy[k] = (r0.sy[k] - m0y) * aspect; }
+    if (lb.used) r0.sy = lineBias(r0.sy, n, { ...SLOPE_LINES, gate: 0 }, r0.sx).sy;
     wiener = frankotWiener(r0.sx, r0.sy, noiseSigma(r0.sx, n), noiseSigma(r0.sy, n), n);
     hRaw = wiener.height;
     heightReg = levelHeight(frankotChellappa(fx, fy, n), n).height;
@@ -840,7 +909,7 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspec
   // SE is registered to the slope of the unsmoothed height: smoothing moved its sharpest edges
   // (512 px brass set: SE 0.003 -> 0.33 µm off with the smoothed height).
   const heightSharp = wiener ? height : slopeSmooth ? levelHeight(frankotChellappa(sx, sy, n), n, lv.bowl).height : height;
-  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr, wiener: wiener ? wiener.kept : null, heightReg: heightReg || height };
+  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr, wiener: wiener ? wiener.kept : null, heightReg: heightReg || height, lineBias: lb.used || dl.used };
 }
 // Curl energy of a slope field relative to its energy: 0 for a field that is the gradient of a
 // surface. Used to tell the detector layout from the data.
@@ -897,6 +966,7 @@ function eigSym(M) {
 // curl-free condition becomes d(sx)/dY = aspect * d(sy)/dX (grid pixels), and the y slope Frankot-Chellappa needs is
 // aspect * sy. With aspect = 1 nothing changes.
 export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1) {
+  const dl = detectorLineOffsets(imgs, n); imgs = dl.imgs;
   const K = imgs.length, comp = new Float32Array(n * n), Lm = new Float64Array(n * n);
   const mean = imgs.map(a => Math.abs(stats(a).mean) || 1), L = imgs.map((a, k) => {
     const o = new Float32Array(n * n), fl = 1e-3 * mean[k];
@@ -918,8 +988,9 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1
   const neg = pc[1].map(v => -v);
   const sm = a => slopeSmooth ? blur(a, slopeSmooth, n) : a;
   const p1 = sm(pc[0]), opts = [[p1, sm(pc[1])], [p1, sm(neg)]].map(([a, b]) => ({ a, b, r: solve(a, b) })), best = opts[0].r.curl <= opts[1].r.curl ? opts[0] : opts[1];
-  const { gx, gy } = slopes(best.a, best.b, best.r);
+  let { gx, gy } = slopes(best.a, best.b, best.r);
   const raw = slopes(pc[0], best.b === opts[0].b ? pc[1] : neg, best.r);
+  const lb = lineBias(gy, n, SLOPE_LINES, gx); gy = lb.sy; if (lb.used) raw.gy = lineBias(raw.gy, n, { ...SLOPE_LINES, gate: 0 }, raw.gx).sy;
   const ya = a => aspect === 1 ? a : a.map(v => v * aspect);
   const lv = levelHeight(frankotChellappa(gx, ya(gy), n), n), height = lv.height;
   const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(raw.gx, ya(raw.gy), n), n, lv.bowl).height : height;
@@ -930,7 +1001,7 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1
   const azimuths = L.map(o => { let xx = 0, xy = 0, yy = 0, bx = 0, by = 0;
     for (let i = 0; i < n * n; i++) { xx += gx[i] * gx[i]; xy += gx[i] * gy[i]; yy += gy[i] * gy[i]; bx += gx[i] * o[i]; by += gy[i] * o[i]; }
     const det = xx * yy - xy * xy || 1e-30; return Math.atan2(-(xx * by - xy * bx) / det, -(yy * bx - xy * by) / det) * 180 / Math.PI; });
-  return { comp, sx: gx, sy: gy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, curl: best.r.curl, curlOther: Math.max(opts[0].r.curl, opts[1].r.curl), slopeShare: share, signAmbiguous: true, detectors: K, azimuths };
+  return { comp, sx: gx, sy: gy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, curl: best.r.curl, curlOther: Math.max(opts[0].r.curl, opts[1].r.curl), slopeShare: share, signAmbiguous: true, detectors: K, azimuths, lineBias: lb.used || dl.used };
 }
 // Up vs down from detectors at unknown positions: turning every detector by 180 degrees and turning
 // the surface upside down give identical images, so the images alone cannot decide it (the
