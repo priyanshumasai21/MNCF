@@ -634,6 +634,45 @@ a width has been accepted), so the false-match checks of section 17 still hold. 
 with a single BSD image and the width blank was estimated at 20.12 µm and placed 0.09 px from the truth; the built-in
 sample still passes 5/5.
 
+## 19. Three free BSD detectors on non-square images (19 December 2026)
+
+With 3 or more BSD detectors at unknown directions, the workbench finds the slope directions from the data: it picks
+the layout whose slope field integrates best (least curl). On a non-square field a grid pixel is taller (or wider)
+than it is wide, so the y slopes measured on the grid are stretched. Section 10 corrected this for the four-quadrant
+case, but the free-detector path still searched for curl and integrated the height on a square grid. It now uses the
+curl condition for a stretched grid (∂(slope x)/∂y = aspect · ∂(slope y)/∂x in grid units) and integrates with the
+y slopes scaled by the pixel height. Square images are unchanged (aspect = 1).
+
+Five new conditions (`WIDE3` in `tools/workbench_stress.html`, run with `aspectN`): 3 detectors 120° apart at an
+unknown direction with unequal gains, cropped to 4:3, 3:4, 16:9 and 2:1 (and 2:1 with noise).
+
+Dev seeds 500–502 (checks; BSD height vs true height r):
+
+| Condition | Before | After |
+|---|---|---|
+| 4:3 | 15/15, 0.992 | 15/15, 0.998 |
+| 3:4 | 15/15, 0.993 | 15/15, 0.997 |
+| 16:9 | 15/15, 0.975 | 15/15, 0.997 |
+| 2:1 | 15/15, 0.966 | 15/15, 0.996 |
+| 2:1 noisy | 15/15, 0.967 | 15/15, 0.996 |
+
+Test seeds 700–702 (checks; AFM offset score / EDS offset score / height r):
+
+| Condition | Before | After |
+|---|---|---|
+| 4:3 | 15/15; 0.995 / 0.970 / 0.993 | 15/15; 0.993 / 0.970 / 0.998 |
+| 3:4 | 15/15; 0.990 / 0.959 / 0.992 | 15/15; 0.987 / 0.959 / 0.998 |
+| 16:9 | 15/15; 0.994 / 0.947 / 0.977 | 15/15; 0.986 / 0.947 / 0.998 |
+| 2:1 | 15/15; 0.993 / 0.934 / 0.967 | 15/15; 0.984 / 0.934 / 0.998 |
+| 2:1 noisy | 15/15; 0.993 / 0.927 / 0.965 | 15/15; 0.983 / 0.927 / 0.997 |
+
+A modest gain, reported as such: every check already passed. The BSD height is now as good on a 2:1 field as on a
+square one (r 0.965–0.993 → 0.997–0.998). The AFM offset score drops by about 0.01 (placement still within 0.1 px),
+because the AFM is now matched to a slightly different height map; the EDS offset is unchanged; the overall score on
+2:1 rises (0.978 → 0.983). On the workbench page a 256 × 128 input with three free detectors passed 2 of 2 checks
+(AFM 0.02 px from the truth, BSD height vs AFM r = 1.00, detector directions found to within the stated 180°
+ambiguity); the sample still passes 5 of 5.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -652,4 +691,4 @@ sample still passes 5/5.
   under 1/5 of the field, and not for a turned scan on noisy or single-BSD inputs: enter the width there.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
-  section 11), and the slope directions found for 3 or more free detectors are not corrected for non-square pixels.
+  section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
