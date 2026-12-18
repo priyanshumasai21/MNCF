@@ -30,6 +30,14 @@ export function stressSet(seed, v) {
       for (let i = 0; i < N * N; i++) a[i] = gain * (1 + 0.22 * p.truth.comp[i]) * (1 + 0.09 * (Math.cos(phi) * gx[i] + Math.sin(phi) * gy[i])) + 0.02 * g();
       ch['BSD_' + k] = a; });
   }
+  if (v.lineGain || v.lineAdd) { // SEM scan-line streaks: beam current changes from line to line (gain shared by every detector, v.lineGain)
+    // and detector amplifier offsets that differ per quadrant (v.lineAdd); both drift slowly (AR(1) along the slow axis) with a few jumps
+    const lg = gaussOf(C.rng(seed * 17 + 1)), gains = new Float32Array(N); let gv = 0;
+    for (let y = 0; y < N; y++) { gv = 0.7 * gv + (v.lineGain || 0) * lg(); gains[y] = 1 + gv; }
+    for (const k of Object.keys(ch)) if (/^(BSD_|SE)/.test(k)) { const a = ch[k], off = new Float32Array(N); let ov = 0;
+      for (let y = 0; y < N; y++) { ov = 0.7 * ov + (v.lineAdd || 0) * lg(); off[y] = ov; }
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) a[y * N + x] = a[y * N + x] * gains[y] + off[y]; }
+  }
   if (v.shading) for (const k of Object.keys(ch)) if (k.startsWith('BSD_') || k === 'SE') { const a = ch[k];
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) a[y * N + x] *= 1 + v.shading * ((x / N - 0.5) + 0.6 * (y / N - 0.5) ** 2); }
   if (v.hot) for (const k of Object.keys(ch)) if (k.startsWith('BSD_') || k === 'EDS_Cu') { const a = ch[k], m = C.stats(a).max;
@@ -192,6 +200,8 @@ export const DATABAR = { bar7: { dataBar: 0.07 }, bar12: { dataBar: 0.12 }, bar7
   bar7_jpeg: { dataBar: 0.07, barJpeg: true }, bar7_frame_jpeg: { dataBar: 0.07, barFrame: true, barJpeg: true }, bar7_eds: { dataBar: 0.07, barEds: true }, bar7_noisy: { dataBar: 0.07, qnoise: 0.2 },
   bar7_det3_jpeg: { dataBar: 0.07, det3: true, barJpeg: true } };
 // no bar, but clipped (saturated) dark / bright areas: must not be cut
+export const LINES = { gain1: { lineGain: 0.01 }, gain3: { lineGain: 0.03 }, add1: { lineAdd: 0.01 }, add3: { lineAdd: 0.03 }, gain3_add2: { lineGain: 0.03, lineAdd: 0.02 }, add3_det3: { lineAdd: 0.03, det3: true }, add2_bsdonly: { lineAdd: 0.02, bsdOnly: true } };
+// SEM scan-line streaks (docs/WORKBENCH_STRESS.md section 22): table(cacheOf(LINES, [700, 701, 702]), AFTER2)
 export const NOBAR = { clip_dark10: { clip: 0.1, clipDark: true }, clip_dark30: { clip: 0.3, clipDark: true }, clip_bright10: { clip: 0.1, clipBright: true }, clip_bright30: { clip: 0.3, clipBright: true }, clip_both15: { clip: 0.15 }, plain16: { clip: 0.0001 } };
 // SEM data bar (docs/WORKBENCH_STRESS.md section 21): table(cacheOf(DATABAR, [700, 701, 702]), { ...AFTER2, aspect: true }); add barFix: true to each condition for the fix
 export const WIDE = { wide_4x3: { crop: [256, 192] }, tall_3x4: { crop: [192, 256] }, wide_16x9: { crop: [256, 144] }, wide_2x1: { crop: [256, 128] } };
@@ -211,7 +221,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, WIDE3, DRIFT, DATABAR, NOBAR, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, WIDE3, DRIFT, DATABAR, NOBAR, LINES, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
