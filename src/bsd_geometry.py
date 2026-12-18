@@ -1150,6 +1150,36 @@ def _joint_gain_poly(z1, z_afm, A, m):
     return float(coef[0]), coef[1:]
 
 
+# Height calibration carried to a field without AFM. The plain model gain·z_FC + c·ln C
+# (+ plane) is fitted on a field with AFM and applied to another field of the same sample
+# and instrument, giving height in nm there. On the real polymer, broad -> fine: RMSE
+# 12.09 nm against 11.83 with fine's own AFM and 13.34 for no height (AFM rms); fine ->
+# broad: 32.77 against 31.53 and 45.42. So it recovers 83-90 % of what the field's own AFM
+# would. The ln C coefficient carries most of it (-417 vs -421 nm per unit ln C on the two
+# fields); the slope gain alone does not transfer (r ~ 0). docs/HEIGHT_MODEL_TUNING.md.
+def _plain_ctx(dec, quads, dx_nm, dy_nm, z_afm=None):
+    z = np.zeros(dec.a_x.shape) if z_afm is None else z_afm
+    return _Ctx(dec, quads, z, dx_nm, dy_nm)
+
+
+def transfer_calibration(dec, quads, z_afm, mask, dx_nm, dy_nm) -> dict:
+    """Fit gain·z_FC + c·ln C + plane on ``mask``: the part of the height model that can be
+    carried to another field of the same sample (no per-field quadrant model)."""
+    ctx = _plain_ctx(dec, quads, dx_nm, dy_nm, np.where(mask, z_afm, np.nan))
+    r, o, pred, coef = ctx.oriented("fc", mask, extra=(ctx.lnc,))
+    return {"orientation": [bool(o[0]), int(o[1]), int(o[2])], "gain": float(coef[0]),
+            "lnC_nm": float(coef[1]), "insample_r": round(float(r), 4)}
+
+
+def apply_transfer_calibration(dec, quads, cal: dict, dx_nm, dy_nm) -> np.ndarray:
+    """Height in nm on a field without AFM from another field's ``transfer_calibration``
+    (plane-levelled: the plane is the one thing that cannot be carried)."""
+    ctx = _plain_ctx(dec, quads, dx_nm, dy_nm)
+    o = tuple(cal["orientation"])
+    z = cal["gain"] * ctx.z("fc", o) + cal["lnC_nm"] * ctx.lnc
+    return plane_level(z, np.isfinite(z))
+
+
 # Quadrant orientation of the FusionScope BSD detector, learned on every package field with
 # AFM overlap (brass, polymer broad and fine): all three give sign_x = sign_y = -1, and the
 # best-correlated one (brass, slope r 0.31) has no axis swap. Without AFM the default
@@ -1163,7 +1193,8 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                       height_methods: list[str] | tuple | None = ("fc", DEFAULT_METHOD),
                       default_method: str = DEFAULT_METHOD,
                       ridge_correction: bool = False,
-                      orientation_prior: dict | None = None) -> BSDBenchmark:
+                      orientation_prior: dict | None = None,
+                      height_prior: dict | None = None) -> BSDBenchmark:
     """BSD composition/height reconstruction and AFM benchmark on one aligned stack.
 
     ``height_methods`` are scored on spatially held-out AFM pixels
@@ -1182,6 +1213,10 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
     quadrant orientation when the field has no AFM to choose it: the orientation is a
     property of the detector, so one learned on another field of the same instrument
     keeps the height the right way up. With AFM the field's own choice is used.
+
+    ``height_prior`` (``{"calibration": transfer_calibration(...), "source": str}``) gives a
+    field without AFM a height in nm (``z_bsd_best_nm``) from another field's calibration.
+    Fields with AFM store theirs in ``metrics["transfer_calibration"]``.
     """
     q = _quads(stack)
     bm = BSDBenchmark("ok", stack.field_id, stack.grid.dx, stack.grid.dy)
@@ -1235,6 +1270,15 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                 "source": src}
             bm.notes.append(f"quadrant orientation {orientation} taken from {src}: no AFM "
                             "here to choose it, and it decides whether the height is up or down")
+        if height_prior is not None:
+            cal, src = height_prior["calibration"], height_prior.get("source", "another field")
+            z = apply_transfer_calibration(dec, quads, cal, dx_nm, dy_nm)
+            bm.z_bsd_best_nm = np.where(valid_q, z, np.nan)
+            bm.metrics["height_from_other_field"] = {**cal, "source": src}
+            bm.notes.append(f"BSD height in nm from the calibration of {src} (gain "
+                            f"{cal['gain']:.3g}, {cal['lnC_nm']:.3g} nm per unit ln C): no AFM "
+                            "here. On the real polymer this recovered 83-90 % of the error "
+                            "reduction the field's own AFM gives; the overall tilt is unknown")
     else:
         if stack.units.get(afm) is None:
             bm.notes.append(f"{afm} units unknown; assumed nm")
@@ -1295,6 +1339,8 @@ def run_bsd_benchmark(stack: AlignedStack, gain: float | None = None,
                             "the overlap; every parameter fitted on the calibration half; "
                             "each scored half plane-levelled; mean of the two splits"}
             bm.z_bsd_best_nm = np.where(valid_q, best, np.nan) if best is not None else None
+            bm.metrics["transfer_calibration"] = transfer_calibration(
+                dec, quads, z_afm, mask, dx_nm, dy_nm)
             par = ho.get("default", {}).get("params", {})
             if "orientation" in par:  # chosen by height-domain fit; gain sign fixes ±
                 sw, sx, sy = par["orientation"]

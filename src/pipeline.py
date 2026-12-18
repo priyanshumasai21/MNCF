@@ -116,6 +116,21 @@ def orientation_prior(sample: CorrelativeSample, bms: dict) -> dict | None:
     return None
 
 
+def height_prior(bms: dict) -> dict | None:
+    """Height calibration for a field without AFM: that of this sample's AFM field whose
+    default height scored best on held-out AFM pixels (None if no field has AFM)."""
+    best = None
+    for fid, bm in bms.items():
+        cal = bm.metrics.get("transfer_calibration")
+        r = (bm.metrics.get("held_out_default") or {}).get("pearson_r")
+        if cal is not None and r is not None and r > 0 and (best is None or r > best[0]):
+            best = (r, fid, cal)
+    if best is None:
+        return None
+    return {"calibration": best[2],
+            "source": f"field {best[1]} of this sample (held-out r {best[0]:.2f})"}
+
+
 def use_ridge_correction(sample_type: str, field_id: str) -> bool:
     return (sample_type, field_id) in RIDGE_CORRECTION_FIELDS
 
@@ -146,12 +161,13 @@ def run_sample(sample: CorrelativeSample, *, tps_spm: bool = True,
     order = sorted(stacks, key=lambda k: _afm_layer(stacks[k]) is None)
     for fid in order:
         st = stacks[fid]
-        prior = None
+        prior = hprior = None
         if _afm_layer(st) is None:
             prior = orientation_prior(sample, bms)
+            hprior = height_prior(bms)
         try:
             bms[fid] = run_bsd_benchmark(st, ridge_correction=use_ridge_correction(
-                sample.sample_type, fid), orientation_prior=prior)
+                sample.sample_type, fid), orientation_prior=prior, height_prior=hprior)
         except Exception as e:
             errors.append(f"{fid}: BSD benchmark failed: {e}")
     bms = {k: bms[k] for k in stacks if k in bms}

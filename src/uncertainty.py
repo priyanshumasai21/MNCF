@@ -679,6 +679,33 @@ EXTRAP_QUANTILE = 0.99
 EXTRAP_GAMMA = 0.0
 
 
+# Pixels whose composition lies outside what the AFM calibration saw (Mondrian conformal
+# prediction, Vovk et al. 2005: the group gets its own band). On the real held-out halves
+# such pixels err 1.2-4.5x more than the rest, and on the fine polymer field the 95 % band
+# covered 58 % of them. Inside the calibration pixels the cross-fit already holds out one
+# half; its pixels outside the other half's ln C range give the group's own multiplier.
+NOVEL_CONFORMAL = True
+NOVEL_MIN_PX = 200
+NOVEL_QUANTILES = (0.005, 0.995)
+
+
+def smoothed_lnc(comp: np.ndarray) -> np.ndarray:
+    return ndimage.gaussian_filter(np.log(np.clip(_fill(comp), 1e-6, None)), 1.5)
+
+
+def composition_novelty(lnc: np.ndarray, rng_: tuple[float, float, float]) -> np.ndarray:
+    """> 0 where smoothed ln C lies outside the calibration range (in IQRs beyond it)."""
+    lo, hi, iq = rng_
+    return np.maximum(lo - lnc, lnc - hi) / max(iq, 1e-9)
+
+
+def lnc_range(lnc: np.ndarray, mask: np.ndarray) -> tuple[float, float, float]:
+    v = lnc[mask & np.isfinite(lnc)]
+    lo, hi = np.quantile(v, NOVEL_QUANTILES)
+    q1, q3 = np.quantile(v, [0.25, 0.75])
+    return float(lo), float(hi), float(q3 - q1)
+
+
 def relief_window(shape) -> int:
     """Window (px) of the regional relief: 1/8 of the field, at least 16 px."""
     return int(max(16, max(shape) // 8))
@@ -722,6 +749,8 @@ class LocalErrorModel:
     k95: float = _GAUSS_K95
     ridge: float = 1e-2
     relief_cal: float = np.inf  # applicability-domain limit (nm of regional relief)
+    novel_rho: float = 1.0  # σ multiplier for composition outside the calibration range
+    lnc_cal: tuple | None = None  # (lo, hi, IQR) of smoothed ln C over the AFM pixels
 
     def _edge_sigma(self, X):
         return np.exp(np.c_[np.ones(len(X)), (X - self.mu) / self.sd] @ self.beta)
@@ -787,6 +816,9 @@ class LocalErrorModel:
         s = self.sigma(X.reshape(-1, X.shape[-1]), relief.ravel()).reshape(relief.shape)
         ok = np.isfinite(z_ref) & np.isfinite(s)
         ex = ok & self.extrapolated(relief)
+        if self.lnc_cal is not None and self.novel_rho > 1.0:
+            s = s * np.where(composition_novelty(smoothed_lnc(comp), self.lnc_cal) > 0,
+                             self.novel_rho, 1.0)
         s = spread_from_extrapolated(s, ex, ok, relief_window(relief.shape))
         return np.where(ok, s, np.nan), ex
 
@@ -796,6 +828,7 @@ class LocalErrorModel:
                 "beta": [round(float(v), 5) for v in self.beta],
                 "k68": round(self.k68, 4), "k95": round(self.k95, 4),
                 "relief_cal_nm": round(self.relief_cal, 3),
+                "novel_composition_rho": round(self.novel_rho, 3),
                 "extrapolation": f"relief > q{EXTRAP_QUANTILE:g} of calibration relief; "
                                  "σ² of those pixels spread over the relief window"}
 
@@ -816,11 +849,18 @@ def fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, *, seed: int = 0,
         if a.sum() >= 50 and b.sum() >= 50:
             pairs += [(a, b), (b, a)]
     Xs, Rs, Es, Gs = [], [], [], []
+    lnc = smoothed_lnc(comp)
+    nov_X, nov_R, nov_E = [], [], []  # held-out pixels outside the fitting half's ln C range
     for k, (tr, te) in enumerate(pairs):
         ens = bsd_height_ensemble(quads, dx_nm, dy_nm, z_afm, tr, n_members=2,
                                   seed=seed + k, **ens_kw)
         e = _err_against_afm(ens.z_ref_nm, z_afm, te)
         X, relief = local_error_features(ens.z_ref_nm, comp)
+        nv = np.isfinite(e) & (composition_novelty(lnc, lnc_range(lnc, tr & np.isfinite(z_afm)))
+                               > 0)
+        nov_X.append(X[nv])
+        nov_R.append(relief[nv])
+        nov_E.append(e[nv])
         idx = np.flatnonzero(np.isfinite(e))
         if idx.size > n_samples // len(pairs):
             idx = rng.choice(idx, n_samples // len(pairs), replace=False)
@@ -828,8 +868,15 @@ def fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, *, seed: int = 0,
         Rs.append(relief.ravel()[idx])
         Es.append(e.ravel()[idx])
         Gs.append(np.full(idx.size, k))
-    return LocalErrorModel().fit(np.concatenate(Xs), np.concatenate(Rs), np.concatenate(Es),
-                                 np.concatenate(Gs))
+    model = LocalErrorModel().fit(np.concatenate(Xs), np.concatenate(Rs), np.concatenate(Es),
+                                  np.concatenate(Gs))
+    model.lnc_cal = lnc_range(lnc, mask & np.isfinite(z_afm))
+    if NOVEL_CONFORMAL and pairs:
+        Xn, Rn, En = (np.concatenate(v) for v in (nov_X, nov_R, nov_E))
+        if En.size >= NOVEL_MIN_PX:
+            z = np.abs(En) / model._base_sigma(Xn, Rn)
+            model.novel_rho = float(max(1.0, np.quantile(z, 0.9545) / model.k95))
+    return model
 
 
 # =============================================================================
