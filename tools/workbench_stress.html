@@ -38,6 +38,13 @@ export function stressSet(seed, v) {
     for (let i = 0; i < a.length; i++) a[i] = Math.round((a[i] - s.min) / (s.max - s.min) * 255); }
   if (v.edsScale) { const a = ch.EDS_Cu; for (let i = 0; i < a.length; i++) { const lam = Math.max(0.2, a[i] * v.edsScale); a[i] = lam + Math.sqrt(lam) * g(); } }
   let afm = ch.AFM_height;
+  if (v.edsShear || v.edsRot || v.edsAniso) { const t = (v.edsRot || 0) * Math.PI / 180, sh = v.edsShear || 0, ax = v.edsAniso || 1, c = (N - 1) / 2; // EDS map drifted during a long acquisition
+    ch.EDS_Cu = warp(ch.EDS_Cu, (x, y) => { const X = (x - c) / ax + sh * (y - c), Y = y - c; return [c + Math.cos(t) * X + Math.sin(t) * Y, c - Math.sin(t) * X + Math.cos(t) * Y]; }); }
+  if (v.edsRes) { const m = v.edsRes, a = ch.EDS_Cu, lo = new Float32Array(m * m), f = N / m; // EDS map taken at m x m pixels
+    for (let y = 0; y < m; y++) for (let x = 0; x < m; x++) { let sum = 0; for (let j = 0; j < f; j++) for (let i = 0; i < f; i++) sum += a[(y * f + j) * N + x * f + i]; lo[y * m + x] = sum / (f * f); }
+    ch.EDS_Cu = C.resample(lo, m, m); }
+  if (v.afmShear || v.afmAniso) { const sh = v.afmShear || 0, ax = v.afmAniso || 1, c = (N - 1) / 2; // AFM thermal drift (rows slide sideways) or x/y piezo scale mismatch
+    afm = warp(afm, (x, y) => [c + (x - c) / ax + sh * (y - c), y]); }
   if (v.rot || v.scale) { const t = (v.rot || 0) * Math.PI / 180, s = v.scale || 1, c = (N - 1) / 2;
     afm = warp(afm, (x, y) => { const X = (x - c) / s, Y = (y - c) / s; return [c + Math.cos(t) * X + Math.sin(t) * Y, c - Math.sin(t) * X + Math.cos(t) * Y]; }); }
   if (v.afmLines) { let off = 0; for (let y = 0; y < N; y++) { off = 0.3 * off + v.afmLines * g(); for (let x = 0; x < N; x++) afm[y * N + x] += off; }
@@ -117,6 +124,7 @@ export function run(set, P = {}) {
       info.rs = [sp.deg, sp.scale, +(sp.r0 ?? sp.r).toFixed(3), +sp.r.toFixed(3)];
       info.AFM = { conf: sp.confidence, psr: sp.psr }; reg.AFM = { dx: sp.dx, dy: sp.dy }; aligned.AFM = sp.aligned; info.afmMask = sp.mask; continue;
     }
+    if (role === 'EDS' && P.edsAffine) { const af = C.registerAffine(comp, src, C.REG_OPTS.EDS, C.EDS_AFFINE, N, (a, b) => C.registerEDS(a, b)); info.edsAff = [af.used, +af.r0.toFixed(3), +af.r.toFixed(3), af.params, af.verified?.map(x => +x.toFixed(3))]; if (af.used) src = af.warped; } // EDS drifted: undo turn / stretch / shear
     if (role === 'EDS' && P.edsNcc) pc = C.registerEDS(comp, src);
     else if (role === 'AFM' && !height) { pc = !se && P.afmNcc ? C.registerAFMComp(comp, src) : !se && P.afmComp ? C.phaseCorrelate(comp, src, N, C.REG_OPTS_AFM_COMP) : C.registerChannel(se || comp, src, o);
       if (se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.registerChannel(se, m, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
@@ -157,6 +165,10 @@ export const DETROT = { third_turn6: { afmSub: 1 / 3, afmTurn: 6 }, third_turnm1
 export const SUBRS = { afm_third: { afmSub: 1 / 3 }, afm_third_turn2: { afmSub: 1 / 3, afmTurn: 2 }, afm_third_turnm3: { afmSub: 1 / 3, afmTurn: -3 }, afm_third_width4: { afmSub: 1 / 3, afmWidthErr: 1.04 }, afm_quarter_turn2_widthm3: { afmSub: 0.25, afmTurn: 2, afmWidthErr: 0.97 }, afm_half_turn1: { afmSub: 0.5, afmTurn: 1 } };
 // 3 free detectors on non-square fields (section 19): table(cacheOf(WIDE3, [700, 701, 702]), { ...AFTER2, aspect: true, aspectN: true })
 export const WIDE3 = { wide_4x3_det3: { crop: [256, 192], det3: true }, tall_3x4_det3: { crop: [192, 256], det3: true }, wide_16x9_det3: { crop: [256, 144], det3: true }, wide_2x1_det3: { crop: [256, 128], det3: true }, wide_2x1_det3_noisy: { crop: [256, 128], det3: true, qnoise: 0.03 } };
+export const DRIFT = { afm_shear2: { afmShear: 0.02 }, afm_shear4: { afmShear: 0.04 }, afm_aniso4: { afmAniso: 1.04 }, afm_aniso_m6: { afmAniso: 0.94 }, afm_shear3_bsdonly: { afmShear: 0.03, bsdOnly: true },
+  eds_shear3: { edsShear: 0.03 }, eds_aniso5: { edsAniso: 1.05 }, eds_rot3: { edsRot: 3 }, eds_res64: { edsRes: 64 }, eds_res32: { edsRes: 32 }, eds_res64_low: { edsRes: 64, edsScale: 0.1 },
+  eds_rot2_low: { edsRot: 2, edsScale: 0.1 }, eds_drift_mix: { edsRot: 1.5, edsAniso: 1.03, edsShear: 0.02 }, eds_rotm3_res64: { edsRot: -3, edsRes: 64 } };
+// AFM drift / scale mismatch and EDS drift / low resolution (docs/WORKBENCH_STRESS.md section 20): table(cacheOf(DRIFT, [700, 701, 702]), AFTER2)
 export const WIDE = { wide_4x3: { crop: [256, 192] }, tall_3x4: { crop: [192, 256] }, wide_16x9: { crop: [256, 144] }, wide_2x1: { crop: [256, 128] } };
 export const NOISY = { noise_0p2: { qnoise: 0.2 }, noise_0p4: { qnoise: 0.4 }, noise_0p7: { qnoise: 0.7 }, noise_1p0: { qnoise: 1.0 } };
 export function cacheOf(conds, seeds) { const S = {}; for (const [k, v] of Object.entries(conds)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
@@ -174,7 +186,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, WIDE3, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, WIDE3, DRIFT, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
