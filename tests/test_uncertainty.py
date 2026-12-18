@@ -241,3 +241,13 @@ def test_predict_reports_extrapolated_area(brass):
     assert unc.summary()["extrapolated_fraction"] == frac
     roi = roi_height_uncertainty(unc, (slice(10, 40), slice(10, 40)))
     assert 0.0 <= roi["extrapolated_fraction"] <= 1.0
+
+
+def test_between_phase_composition_is_flagged_and_widened():
+    from src.uncertainty import LocalErrorModel, composition_gap, lnc_density
+    rng = np.random.default_rng(0)
+    cal = np.r_[rng.normal(0.0, 0.05, 4000), rng.normal(1.0, 0.05, 4000)]  # two phases
+    dens = lnc_density(cal, np.ones(cal.size, bool))
+    flags = composition_gap(np.array([0.0, 0.5, 1.0, 2.0]), dens)
+    assert flags.tolist() == [False, True, False, False]  # 2.0 is out of range, not between
+    assert LocalErrorModel().gap_rho == 1.0  # widened only when the cross-fit says so
