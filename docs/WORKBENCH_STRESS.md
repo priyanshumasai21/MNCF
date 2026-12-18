@@ -772,6 +772,44 @@ analysis matches the original TIFFs exactly (detectors at 150°, −89°, 31°).
 as 1536 × 1103 instead of 1536 × 1024 px (7.7 % too tall) and the detector directions moved by up to 3°. The sample
 still passes 5 of 5 (nothing cut).
 
+## 22. Scan-line streaks in the BSD detectors (19 December 2026)
+
+**Problem.** An SEM records each line in one sweep, so amplifier offsets and beam-current changes make whole lines a
+little brighter or darker. A shared change of gain cancels in the BSD ratios and does no harm (1 % and 3 % gain streaks:
+15 of 15 checks, unchanged). An offset that differs between detectors does not cancel: every line of the y slope gets a
+bias, and integrated it becomes horizontal bands in the BSD height. With 3 % per-detector offsets (AR(1) 0.7 streaks,
+`LINES` in `tools/workbench_stress.html`) the BSD height fell to r 0.907 and failed 2 of 15 checks; the line-to-line part
+was 72 % of the height error.
+
+**Fix (`lineBias` in `site/workbench/core.js`).**
+- Detection: the line-to-line spread of each line's median y slope is compared with the same spread taken column to
+  column (which shares the noise and the sample's texture but not line streaks), like the AFM line check. Used above
+  3×. On 135 inputs without streaks the ratio was at most 2.19; with detector streaks it was at least 3.19.
+- Correction, frequency by frequency (Wiener): the line profile is the sample's profile plus streaks; the sample's share
+  at each frequency is taken from the column profile of the x slope (the same kind of quantity, with no line streaks), and
+  only the excess is removed. This beat a fixed high-pass at every window tried (31–full height), which trades streak
+  removal against the sample's own slow profile.
+- Tried and dropped: removing line offsets on the raw images (`destripeRows`, BSD r 0.907 → 0.909), and a per-detector
+  raw-image offset step (`detectorLineOffsets`, kept in the code but off): with the Wiener step on, it lowered BSD r on
+  every streak condition.
+- The page adds a note when the fix is used.
+
+**Results** (BSD height vs true height r; checks passed of 15; fix off → on):
+
+| Streaks | Dev seeds 500–502 | Test seeds 700–702 |
+|---|---|---|
+| 1 % offsets | 0.986 → 0.986 (15/15) | 0.988 → 0.990 (15/15) |
+| 3 % offsets | 0.907 → 0.943 (13 → 14) | 0.906 → 0.928 (14 → 14) |
+| 3 % gain + 2 % offsets | 0.953 → 0.965 (15/15) | 0.958 → 0.966 (15/15) |
+| 3 % offsets, 3 detectors | 0.837 → 0.883 (14 → 14) | 0.897 → 0.936 (14 → 14) |
+
+Inputs without streaks (all standard, noisy, drift and non-square conditions): unchanged, bit for bit.
+
+**Still failing.** With 3 % detector offsets one input in three still has BSD height r just under 0.9 (e.g. 0.885). The
+streak's slowest part (changes over 60+ lines) has the same frequencies as the sample's own top-to-bottom profile; the
+x slope tells how much the sample has there, but not which part is which, so some streak stays. Replacing the line
+profile with the clean one (an oracle, not possible on real data) closes only about 60 % of the remaining gap.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -794,6 +832,8 @@ still passes 5 of 5 (nothing cut).
 - **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (section 20) when it already
   matches the composition at r ≥ 0.5; at about 10 % counts the correction is kept on only 1 input in 3. Drift that
   bends the map (not a straight turn, stretch or shear) is not modelled.
+- **Scan-line streaks.** Per-detector line offsets are found and mostly removed (section 22); slow drift between lines
+  that looks like the sample's own profile stays, so at 3 % offsets BSD height r can stay just under 0.9.
 - **SEM data bars.** Found at the top or bottom, in TIFF, PNG and JPEG (section 21), when the strip background is
   black or white. A grey strip, a bar at the side, or text printed over the image itself is not removed: crop it
   before loading.
