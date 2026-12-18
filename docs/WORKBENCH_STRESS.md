@@ -241,6 +241,24 @@ mostly-Zn, fine-grain, 8-bit and combined unchanged. A high-pass start alone was
 
 A user could not load their own data: the old reader only took uncompressed TIFF, and the file picker hid other extensions. The reader now decodes LZW, Deflate, PackBits, predictor 2 and 3, tiles, planar and big-endian TIFFs, and detects TIFFs by their first bytes. 13 generated TIFF variants decode to the exact pixel values; a real FusionScope float TIFF and an `.img` TIFF load; the `brass_shifted` test set loads all 9 channels and runs in 1.3 s. Formats a browser cannot read (.h5, .dm4, .sxm, .ibw) give a clear message instead of failing silently.
 
+## 7. Very noisy BSD (18 December 2026)
+
+The quadrant slopes are `(A − C) / (A + C)`. When BSD noise is comparable to the signal, `A + C` comes close to zero at some pixels, those ratios explode, and the BSD height falls apart (r −0.13 at quadrant noise 1.0). Two changes in `bsdSeparate`:
+
+- the denominator is floored at a quarter of its median (no effect where the signal is clear);
+- the per-pixel signal-to-noise of the slopes is estimated from the image itself (Immerkær's noise estimate, 1996), and below 1 the quadrants are blurred by 1 px first (2 px below 0.1). No AFM is needed, so this also works for BSD-only uploads; the page says when it happened.
+
+Reproduce with `table(cacheOf(NOISY, [700, 701, 702]), AFTER2)` in `tools/workbench_stress.html`. Synthetic stress phantoms, BSD height r against the true surface (dev seeds 500–502 used to choose; test seeds 700–702 reported):
+
+| Quadrant noise | before | after |
+|---|---|---|
+| 0.2 | 0.839 | **0.845** |
+| 0.4 | 0.662 | **0.799** |
+| 0.7 | 0.015 | **0.698** |
+| 1.0 | −0.128 | **0.600** |
+
+Full workbench analysis (registration, BSD height, composition; test seeds): noise 0.4, accuracy 0.889 → **0.926** (checks 9/15 → **12/15**); noise 0.7, 0.534 → **0.880** (4/15 → **9/15**); noise 0.2 unchanged (0.981, 15/15). All 19 earlier stress conditions give the identical BSD height (the smoothing never switches on there), and the built-in brass sample still scores 0.995 (5/5).
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
