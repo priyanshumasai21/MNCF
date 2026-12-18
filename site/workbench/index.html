@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261219m';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261219n';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -435,7 +435,13 @@ async function readFile(file) {
   return { data: out, w: bmp.width, h: bmp.height, note: '8-bit image: grey values, not physical units', eightBit: true };
 }
 function addChannel(name, data, w, h, note = '', role) {
-  const r0 = role || C.guessRole(name), prep = C.prepareImage(data, w, h, { truth: ['TRUE_HEIGHT', 'TRUE_COMP', 'ignore'].includes(r0), despike: /^(BSD|EDS$|AFM$)/.test(r0) });
+  const r0 = role || C.guessRole(name);
+  if (!['TRUE_HEIGHT', 'TRUE_COMP', 'ignore'].includes(r0)) { // SEM data bar (scale bar, kV, magnification strip): cut it off before anything else
+    const bar = C.findDataBar(data, w, h);
+    if (bar.top || bar.bottom) { data = C.cropRows(data, w, h, bar.top, bar.bottom); h = bar.h;
+      note = [note, `SEM data bar removed (${[bar.bottom ? `${bar.bottom} rows at the bottom` : '', bar.top ? `${bar.top} rows at the top` : ''].filter(Boolean).join(', ')}); image is ${w} × ${h} px`].filter(Boolean).join('; '); }
+  }
+  const prep = C.prepareImage(data, w, h, { truth: ['TRUE_HEIGHT', 'TRUE_COMP', 'ignore'].includes(r0), despike: /^(BSD|EDS$|AFM$)/.test(r0) });
   ({ data, w, h } = prep);
   if (prep.notes.length) note = [note, ...prep.notes].filter(Boolean).join('; ');
   const st = C.stats(data);
