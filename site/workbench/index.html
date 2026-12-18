@@ -218,11 +218,12 @@ footer a{color:#C9D3E3}
    <h3 style="margin:0">Channels <span class="muted" id="chanCount"></span></h3>
    <div class="row">
     <label class="f" style="grid-template-columns:auto 110px;align-items:center;gap:8px">Field width (µm) <input type="number" id="fieldUm" value="60" min="0.01" step="any"></label>
+    <label class="f" style="grid-template-columns:auto 110px;align-items:center;gap:8px" title="Leave blank when the AFM scan covers the same field as the SEM images">AFM field width (µm) <input type="number" id="afmFieldUm" placeholder="same" min="0.01" step="any"></label>
     <button class="sm" id="clearAll">Clear all</button>
    </div>
   </div>
   <div class="tscroll"><table class="tbl"><thead><tr><th>Preview</th><th>File</th><th>Size</th><th>Role</th><th>Range</th><th></th></tr></thead><tbody id="chanBody"></tbody></table></div>
-  <p class="cap">Roles: four BSD quadrants (A opposite C, B opposite D) give composition and height; a single BSD or SE image stands in for composition. Every channel is resampled to 256 × 256 over the same field before registration.</p>
+  <p class="cap">Roles: four BSD quadrants (A opposite C, B opposite D) give composition and height; a single BSD or SE image stands in for composition. Every channel is resampled to 256 × 256 over the same field before registration. If the AFM scan covers a smaller area, give its width as AFM field width: the AFM is then shrunk to that size and found inside the field.</p>
   <div class="row" style="margin-top:14px">
    <button class="primary" id="run">Run analysis</button>
    <label class="f" style="grid-template-columns:auto 150px;align-items:center;gap:8px" title="Three or more BSD detectors at unknown positions give the height only up to its sign. Say where detector A sits (as seen in the image) to fix it; an AFM map fixes it too.">Detector A is on <select id="detSide"><option value="unknown">not known</option><option value="top">the top</option><option value="right">the right</option><option value="bottom">the bottom</option><option value="left">the left</option><option value="flip">not known: flip height</option></select></label>
@@ -355,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261219c';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261219d';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -473,6 +474,7 @@ async function handleFiles(list) {
 function setTruth(t, source) {
   truth = { ...t, source };
   if (t.fieldUm) $('fieldUm').value = t.fieldUm;
+  $('afmFieldUm').value = t.afmFieldUm || '';
 }
 function setMsg(id, text, err) { const el = $(id); el.textContent = text; el.classList.toggle('err', !!err); }
 
@@ -530,7 +532,7 @@ $('getSample').onclick = async () => {
   files.push({ name: 'sample_brass/README.txt', data: 'Synthetic brass phantom from the Find It, Measure It workbench.\nDrop this zip into the workbench: it loads the channels, reads truth.json and the truth maps, and scores the results.\n' });
   await save('sample_brass.zip', C.zip(files), 'loadMsg');
 };
-$('clearAll').onclick = () => { channels = []; result = null; truth = null; renderChannels(); for (const id of ['results', 'plan', 'export', 'ask']) $(id).hidden = true; };
+$('clearAll').onclick = () => { channels = []; result = null; truth = null; $('afmFieldUm').value = ''; renderChannels(); for (const id of ['results', 'plan', 'export', 'ask']) $(id).hidden = true; };
 
 /* ---------- downloadable test sets (site/samples/*.zip) ---------- */
 const TEST_SETS = [
@@ -621,7 +623,8 @@ function analyse() {
   if (result.sep?.preBlur) notes.push(`The BSD quadrants are very noisy (estimated slope signal-to-noise ${fmt(result.sep.slopeSnr, 2)} per pixel), so they were blurred by ${result.sep.preBlur} px before the slopes were taken${result.sep.wiener != null ? `, and the height was integrated with a Wiener filter set by that noise (${fmt(100 * result.sep.wiener, 0)} % of the frequency bands kept)` : ''}. Fine detail in the BSD height is lost; check against AFM where you can.`);
   if (result.sep?.bowl) notes.push(`A bowl-shaped trend made up ${fmt(100 * result.sep.bowlShare, 0)} % of the BSD height and was removed: BSD integration cannot recover the longest wavelengths (detector shading reads as a bowl). Use AFM for overall form.`);
   const reg = [];
-  const aligned = {};
+  const aligned = {}, subMask = {};
+  const afmFieldUm = +$('afmFieldUm').value > 0 ? +$('afmFieldUm').value : null;
   // SE contrast is mostly slope (and edges), not composition: match it to the slope magnitude
   // of the BSD height when there is one (on brass: PSR 157 vs 8 against the BSD sum).
   let slopeMag = null;
@@ -640,6 +643,17 @@ function analyse() {
       if (fixed.length) notes.push(`${c.name}: removed ${fixed.join(', ')} before matching (AFM line levelling by median of row differences; slow relief kept).`);
     }
     const [rn, ref] = refFor(c);
+    // AFM scan smaller than the field: shrink it to its size on the grid and find it by template matching
+    if (c.role === 'AFM' && afmFieldUm && afmFieldUm < 0.97 * fieldUm) {
+      const frac = afmFieldUm / fieldUm, fracY = afmFieldUm * (c.h / c.w) / (fieldUm * aspect);
+      const refs = height ? [ref] : [comp, C.edgeMap(comp)];
+      const sp = C.placeSubField(refs, src, frac, Math.min(0.97, fracY));
+      if (sp) {
+        const note = [`AFM scan ${fmt(afmFieldUm, 2)} µm wide found inside the ${fmt(fieldUm, 2)} µm field by template matching`, sp.confidence < 0.05 ? 'no reliable match: best guess only, check by eye' : sp.confidence < 0.25 ? 'weak match: check by eye' : ''].filter(Boolean).join('; ');
+        reg.push({ name: c.name, role: c.role, ref: height ? rn : rn + ' (phase + boundaries)', dx: sp.dx, dy: sp.dy, confidence: sp.confidence, r: sp.r, note, inverted: sp.inverted, subField: true });
+        aligned[c.name] = sp.aligned; subMask[c.name] = sp.mask; continue;
+      }
+    }
     const compOnly = c.role === 'AFM' && !height && !by('SE')[0];
     let rsNote = '';
     if (c.role === 'AFM' && height) { // small rotation / scale between the AFM and SEM scans
@@ -669,7 +683,7 @@ function analyse() {
   const afmReg = afmC && reg.find(r => r.name === afmC.name), edsReg = edsC && reg.find(r => r.name === edsC.name);
   let hfit = null, cls = null;
   if (afmC && height) {
-    const mask = C.interiorMask(afmReg.dx, afmReg.dy);
+    const mask = subMask[afmC.name] || C.interiorMask(afmReg.dx, afmReg.dy);
     hfit = C.fitHeight(height, aligned[afmC.name], mask, C.N, comp);
     // detectors at unknown positions: the AFM decides up vs down (the fitted height scale must be positive)
     if (result.sep?.signAmbiguous && !result.sep.signFixed && hfit.scale < 0) {
@@ -687,7 +701,7 @@ function analyse() {
   const acc = (truth || trueHeight || trueComp) ? C.compareTruth({
     px, pxY, truth: truth || {},
     afm: afmReg ? [afmReg.dx * px, afmReg.dy * pxY] : null, eds: edsReg ? [edsReg.dx * px, edsReg.dy * pxY] : null,
-    bsdHeight: height, afmAligned: afmC ? aligned[afmC.name] : null, afmMask: afmReg ? C.interiorMask(afmReg.dx, afmReg.dy) : null,
+    bsdHeight: height, afmAligned: afmC ? aligned[afmC.name] : null, afmMask: afmReg ? subMask[afmC.name] || C.interiorMask(afmReg.dx, afmReg.dy) : null,
     comp: q.every(Boolean) || dets.length >= 3 || by('BSD')[0] ? comp : null, trueHeight, trueComp }) : null;
   Object.assign(result, { comp, compSrc, height, hfit, cls, reg, aligned, afmReg, edsReg, fieldUm, px, pxY, aspect, notes, planHeight, refName, afmName: afmC?.name, edsName: edsC?.name,
     acc, truthSource: truth?.source || (trueHeight || trueComp ? 'truth maps' : null), ms: Math.round(performance.now() - t0) });
@@ -704,7 +718,7 @@ function renderResults() {
     [channels.filter(c => c.role !== 'ignore' && !isTruthRole(c.role)).length, 'channels on one grid'],
     [R.aspect !== 1 ? `${fmt(R.px, 3)} × ${fmt(R.pxY, 3)} µm` : fmt(R.px, 3) + ' µm', 'per pixel on the 256 × 256 grid'],
   ];
-  if (R.afmReg) tiles.push([`${fmt(Math.hypot(R.afmReg.dx * R.px, R.afmReg.dy * R.pxY), 2)} µm`, 'AFM misplacement found']);
+  if (R.afmReg) tiles.push([`${fmt(Math.hypot(R.afmReg.dx * R.px, R.afmReg.dy * R.pxY), 2)} µm`, R.afmReg.subField ? 'AFM scan centre from field centre' : 'AFM misplacement found']);
   if (R.hfit) tiles.push([fmt(R.hfit.r, 2), 'BSD height vs AFM (Pearson r)'], [fmt(R.hfit.rmse, 2), 'height RMSE, AFM units'], [`${fmt(R.cls.frac[0] * 100, 0)}%`, 'pixels where BSD and AFM agree']);
   if (R.acc) tiles.unshift([`${R.acc.passed} of ${R.acc.total}`, 'checks correct against the truth'], [fmt(R.acc.accuracy, 3), 'accuracy score (1 = exact)']);
   const tw = $('tiles'); tw.replaceChildren();
@@ -946,7 +960,7 @@ function report() {
   const R = result, P = planRes;
   return {
     tool: 'Find It, Measure It workbench (browser)', created: new Date().toISOString(),
-    grid: { size_px: N, field_um: R.fieldUm, field_um_y: R.fieldUm * R.aspect, pixel_um: R.px, pixel_um_y: R.pxY }, composition_source: R.compSrc,
+    grid: { size_px: N, field_um: R.fieldUm, field_um_y: R.fieldUm * R.aspect, pixel_um: R.px, pixel_um_y: R.pxY, afm_field_um: R.afmReg?.subField ? +$('afmFieldUm').value : R.fieldUm }, composition_source: R.compSrc,
     channels: channels.map(c => ({ file: c.name, role: c.role, size: [c.w, c.h] })),
     registration: R.reg.map(r => ({ channel: r.name, role: r.role, reference: r.ref, offset_px: [+fmt(r.dx, 3), +fmt(r.dy, 3)], offset_um: [+fmt(r.dx * R.px, 4), +fmt(r.dy * R.pxY, 4)], confidence: r.confidence == null ? null : +fmt(r.confidence, 3), match_r: r.r == null ? null : +fmt(r.r, 3), note: r.note || '' })),
     height_check: R.hfit ? { pearson_r: +fmt(R.hfit.r, 4), rmse: +fmt(R.hfit.rmse, 4), pearson_r_cross_validated: +fmt(R.hfit.rCV, 4), rmse_cross_validated: +fmt(R.hfit.rmseCV, 4), composition_leak_corrected: R.hfit.leakUsed, composition_leak_coeff: +fmt(R.hfit.leak, 5), relief: +fmt(R.hfit.relief, 3), fraction_agree: +fmt(R.cls.frac[0], 4), fraction_z_biased: +fmt(R.cls.frac[1], 4), fraction_afm_needed: +fmt(R.cls.frac[2], 4) } : null,

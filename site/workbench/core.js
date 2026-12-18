@@ -397,6 +397,72 @@ export function interiorMask(dx, dy, n = N) {
   return m;
 }
 
+/* ---------- AFM scan smaller than the SEM field ---------- */
+// An AFM scan usually covers a small part of the SEM field (say 20 µm of 60 µm). Given the AFM field
+// width, the AFM is shrunk to its size on the grid (m = frac * n px) and its place is found by masked
+// normalised cross-correlation of that m x m patch over the whole reference (template matching with
+// the true window statistics at every position, Padfield 2012), on band-passed images. Several
+// reference features add as sum ncc^2. Returns the shift (dx, dy) of the AFM frame centre from the
+// grid centre (the same meaning as a full-field offset), the AFM on the grid with its support mask,
+// and a confidence from the peak-to-sidelobe ratio of |ncc|.
+// Confidence needs both a clear peak and a strong match: unrelated AFM maps (stress dev seeds 510-525,
+// AFM 1/2 to 1/6 of the field) reached PSR 14 at r 0.50, and r 0.78 at PSR 8.4 on a 1/6 field, while
+// true pairs had r >= 0.87 and PSR >= 8.9 (one 1/6 miss: r 0.57, PSR 6.1, scored 0).
+export const SUBFIELD = { blur: 1, highpass: 8, conf: [7, 6], rConf: [0.6, 0.25] };
+export function sampleBilinear(a, u, v, n = N) {
+  if (!(u >= 0 && v >= 0 && u <= n - 1 && v <= n - 1)) return NaN;
+  const x0 = Math.min(n - 2, Math.floor(u)), y0 = Math.min(n - 2, Math.floor(v)), tx = u - x0, ty = v - y0;
+  return (a[y0 * n + x0] * (1 - tx) + a[y0 * n + x0 + 1] * tx) * (1 - ty) + (a[(y0 + 1) * n + x0] * (1 - tx) + a[(y0 + 1) * n + x0 + 1] * tx) * ty;
+}
+export function subFieldPatch(afm, frac, fracY = frac, n = N) { // AFM (n x n grid of its own field) shrunk to mw x mh grid px
+  const mw = Math.max(8, Math.round(frac * n)), mh = Math.max(8, Math.round(fracY * n)), o = new Float32Array(mw * mh);
+  // box-average the AFM down to the patch (it is finer than the grid), then sample
+  const k = Math.max(0, Math.floor(0.5 / Math.max(frac, fracY) - 0.5)), b = k ? blur(afm, k, n) : afm;
+  for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) o[y * mw + x] = sampleBilinear(b, (x + 0.5) * n / mw - 0.5, (y + 0.5) * n / mh - 0.5, n);
+  return { patch: o, mw, mh };
+}
+export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFIELD) {
+  const { patch, mw, mh } = subFieldPatch(afm, frac, fracY, n);
+  if (mw >= n - 2 || mh >= n - 2) return null;
+  const M = 2 * n, P = new Float32Array(n * n), T = new Float32Array(n * n);
+  // band-pass the patch on its own (in a padded copy, mirrored so its edges do not ring)
+  const pp = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const xx = x % (2 * mw), yy = y % (2 * mh); pp[y * n + x] = patch[(yy < mh ? yy : 2 * mh - 1 - yy) * mw + (xx < mw ? xx : 2 * mw - 1 - xx)]; }
+  const pb = bandpass(pp, opts.blur, Math.min(opts.highpass, Math.floor(Math.min(mw, mh) / 4)), n);
+  let s1 = 0; for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) { P[y * n + x] = pb[y * n + x]; T[y * n + x] = 1; s1 += pb[y * n + x]; }
+  const k = mw * mh, mp = s1 / k; let spp = 0;
+  for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) { P[y * n + x] -= mp; spp += P[y * n + x] ** 2; }
+  const Pf = _nccPad(P, n), Tf = _nccPad(T, n), W = (n - mw + 1) * (n - mh + 1), S = new Float64Array((n - mw + 1) * (n - mh + 1));
+  let sign0 = null;
+  for (const ref of refs) {
+    const g = bandpass(ref, opts.blur, opts.highpass, n), G = _nccPad(g, n), G2 = _nccPad(g.map(v => v * v), n);
+    const num = _nccX(G, Pf, M), sg = _nccX(G, Tf, M), sgg = _nccX(G2, Tf, M); // [q] = sum_x patch(x) ref(x + q)
+    for (let y0 = 0; y0 <= n - mh; y0++) for (let x0 = 0; x0 <= n - mw; x0++) {
+      const q = y0 * M + x0, varg = sgg[q] - sg[q] * sg[q] / k, c = num[q] / Math.sqrt(Math.max(1e-12, spp * varg));
+      const j = y0 * (n - mw + 1) + x0; S[j] += c * c; if (sign0 === null) sign0 = []; if (refs[0] === ref) sign0[j] = c;
+    }
+  }
+  const Wx = n - mw + 1, Wy = n - mh + 1; let best = -1, bj = 0; for (let j = 0; j < W; j++) if (S[j] > best) { best = S[j]; bj = j; }
+  const iy = Math.floor(bj / Wx), ix = bj % Wx, at = (x, y) => S[y * Wx + x];
+  const par = (l, c, r) => { const d = l - 2 * c + r; return d < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (l - r) / d)) : 0; };
+  const fx = ix > 0 && ix < Wx - 1 ? par(at(ix - 1, iy), best, at(ix + 1, iy)) : 0, fy = iy > 0 && iy < Wy - 1 ? par(at(ix, iy - 1), best, at(ix, iy + 1)) : 0;
+  let m1 = 0, m2 = 0, c = 0; const ex = Math.max(3, Math.round(0.15 * Math.min(mw, mh)));
+  for (let y = 0; y < Wy; y++) for (let x = 0; x < Wx; x++) { if (Math.abs(x - ix) <= ex && Math.abs(y - iy) <= ex) continue; const v = Math.sqrt(at(x, y)); m1 += v; m2 += v * v; c++; }
+  const mu = c ? m1 / c : 0, sd = c ? Math.sqrt(Math.max(1e-30, m2 / c - mu * mu)) : 1, psr = c ? (Math.sqrt(best) - mu) / sd : 0;
+  const x0 = ix + fx, y0 = iy + fy, dx = x0 + mw / 2 - n / 2, dy = y0 + mh / 2 - n / 2;
+  // the AFM on the grid: grid pixel (x, y) -> patch coordinate (x - x0, y - y0) -> AFM grid coordinate
+  const aligned = new Float32Array(n * n), mask = new Uint8Array(n * n); let sum = 0, cnt = 0;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const v = sampleBilinear(afm, (x - x0 + 0.5) * n / mw - 0.5, (y - y0 + 0.5) * n / mh - 0.5, n);
+    if (Number.isFinite(v)) { aligned[y * n + x] = v; mask[y * n + x] = 1; sum += v; cnt++; }
+  }
+  const mean = cnt ? sum / cnt : 0; for (let i = 0; i < n * n; i++) if (!mask[i]) aligned[i] = mean;
+  // keep 2 px clear of the support edge for fits
+  const inner = new Uint8Array(n * n); for (let y = 2; y < n - 2; y++) for (let x = 2; x < n - 2; x++) { const i = y * n + x; inner[i] = mask[i] && mask[i - 2] && mask[i + 2] && mask[i - 2 * n] && mask[i + 2 * n] ? 1 : 0; }
+  const [p0, span] = opts.conf, [r0, rspan] = opts.rConf, r = Math.sqrt(best / refs.length), cl = v => Math.max(0, Math.min(1, v));
+  return { dx, dy, x0, y0, mw, mh, psr, peak: best, r, inverted: sign0 ? sign0[bj] < 0 : false,
+    confidence: Math.min(cl((psr - p0) / span), cl((r - r0) / rspan)), aligned, mask: inner, support: mask };
+}
+
 /* ---------- BSD photometric stereo ---------- */
 // Registration settings per channel type, tuned on 30 generated phantoms (noise, weak contrast, Z leak,
 // low EDS counts, no quadrants) and checked on the 8 published sets and 16 unseen "surprise" phantoms
@@ -832,12 +898,16 @@ export function fitHeight(bsdH, afm, mask, n = N, comp = null) {
   const models = { plain: [hb, xs, ys, one] };
   if (lb) models.leak = [hb, i => lb[i], xs, ys, one];
   const predict = (basis, coef, i) => { let v = 0; for (let j = 0; j < basis.length; j++) v += coef[j] * basis[j](i); return v; };
+  // two-fold CV by left / right half; for a mask that sits mostly on one side (an AFM scan smaller than
+  // the field) the split is at the mask's median column instead
+  let cut = n / 2; { const cols = []; let nl = 0; for (let i = 0; i < n * n; i++) if (mask[i]) { cols.push(i % n); if (i % n < n / 2) nl++; }
+    if (cols.length && (nl < 0.25 * cols.length || nl > 0.75 * cols.length)) { cols.sort((a, b) => a - b); cut = cols[cols.length >> 1]; } }
   const cvOf = basis => {
-    const left = i => mask[i] && (i % n) < n / 2, right = i => mask[i] && (i % n) >= n / 2;
+    const left = i => mask[i] && (i % n) < cut, right = i => mask[i] && (i % n) >= cut;
     const cl = lsq(basis, afm, left, n), cr = lsq(basis, afm, right, n);
     const pred = new Float32Array(n * n);
     let se = 0, k = 0;
-    for (let i = 0; i < n * n; i++) { if (!mask[i]) continue; pred[i] = predict(basis, (i % n) < n / 2 ? cr : cl, i); se += (pred[i] - afm[i]) ** 2; k++; }
+    for (let i = 0; i < n * n; i++) { if (!mask[i]) continue; pred[i] = predict(basis, (i % n) < cut ? cr : cl, i); se += (pred[i] - afm[i]) ** 2; k++; }
     return { rmse: Math.sqrt(se / Math.max(k, 1)), r: pearson(pred, afm, mask) };
   };
   const cv = { plain: cvOf(models.plain) };
@@ -1239,7 +1309,7 @@ export function normalizeTruth(j, n = N) {
     return null;
   };
   const t = { afmUm: pick('afm_shift_um', 'afm_shift_px', 'afm_shift_workbench_px'), edsUm: pick('eds_shift_um', 'eds_shift_px', 'eds_shift_workbench_px'),
-    fieldUm, scenario: typeof j.scenario === 'string' ? j.scenario.slice(0, 80) : null };
+    fieldUm, afmFieldUm: Number(j.afm_field_um) > 0 ? Number(j.afm_field_um) : null, scenario: typeof j.scenario === 'string' ? j.scenario.slice(0, 80) : null };
   if (!t.afmUm && !t.edsUm) throw new Error('truth.json has no afm_shift_um or eds_shift_um');
   return t;
 }
