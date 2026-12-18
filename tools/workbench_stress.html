@@ -44,6 +44,13 @@ export function stressSet(seed, v) {
     for (let k = 0; k < 3; k++) { const y = Math.floor(r() * N), x0 = Math.floor(r() * N / 2), L = 40 + Math.floor(r() * 80), d = 15 * (r() < 0.5 ? -1 : 1); for (let x = x0; x < Math.min(N, x0 + L); x++) afm[y * N + x] += d; } }
   if (v.afmSpikes) for (let i = 0; i < afm.length; i++) if (r() < v.afmSpikes) afm[i] += (r() < 0.5 ? -1 : 1) * 40;
   if (v.afmNaN) for (let i = 0; i < afm.length; i++) if (r() < v.afmNaN) afm[i] = NaN;
+  let afmFieldUm = null, afmCentre = null;
+  if (v.afmSub) { // AFM scan of a smaller field (fraction v.afmSub of the width) somewhere inside the SEM field
+    const m = v.afmSub * N, wx0 = r() * (N - m), wy0 = r() * (N - m), h = p.truth.height;
+    afm = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) afm[y * N + x] = C.sampleBilinear(h, wx0 + (x + 0.5) * m / N - 0.5, wy0 + (y + 0.5) * m / N - 0.5) + 0.004 * x - 0.003 * y + 0.4 * g();
+    afmFieldUm = v.afmSub * p.fieldUm; afmCentre = [wx0 + m / 2 - N / 2, wy0 + m / 2 - N / 2];
+  }
   ch.AFM_height = afm;
   if (v.swap) { const a = ch.BSD_A; ch.BSD_A = ch.BSD_B; ch.BSD_B = a; }
   let truthH = p.truth.height, truthC = p.truth.comp, aspect = 1, fieldUm = p.fieldUm;
@@ -59,7 +66,7 @@ export function stressSet(seed, v) {
     const s = new Float32Array(N * N); for (const c of chans.filter(c => c.role.startsWith('BSD_'))) for (let i = 0; i < N * N; i++) s[i] += c.grid[i] / 4;
     chans = chans.filter(c => !c.role.startsWith('BSD_') && c.role !== 'SE'); chans.push({ name: 'BSD', role: 'BSD', grid: s }); }
   const px = p.fieldUm / N;
-  return { chans, aspect, truth: { afmUm: sh.map(x => x * px), edsUm: es.map(x => x * px), fieldUm, height: truthH, comp: truthC } };
+  return { chans, aspect, truth: { afmUm: (afmCentre || sh).map(x => x * px), edsUm: es.map(x => x * px), fieldUm, afmFieldUm, height: truthH, comp: truthC } };
 }
 // The workbench analysis (site/workbench/index.html analyse()), with switches for the changes under test.
 export function run(set, P = {}) {
@@ -78,6 +85,11 @@ export function run(set, P = {}) {
   for (const role of ['AFM', 'EDS']) { const c = by(role)[0]; if (!c) continue;
     let src2 = null; const src = role === 'AFM' ? (P.afmClean ? C.afmClean(c.grid).data : C.planeLevel(c.grid)) : c.grid, o = C.REG_OPTS[role];
     let pc;
+    if (role === 'AFM' && P.subField && truth.afmFieldUm && truth.afmFieldUm < 0.97 * truth.fieldUm) {
+      const frac = truth.afmFieldUm / truth.fieldUm, refs = height ? [sep?.heightReg || height] : [comp, C.edgeMap(comp)];
+      const sp = C.placeSubField(refs, src, frac, frac / aspect);
+      info.AFM = { conf: sp.confidence, psr: sp.psr }; reg.AFM = { dx: sp.dx, dy: sp.dy }; aligned.AFM = sp.aligned; info.afmMask = sp.mask; continue;
+    }
     if (role === 'EDS' && P.edsNcc) pc = C.registerEDS(comp, src);
     else if (role === 'AFM' && !height) { pc = !se && P.afmNcc ? C.registerAFMComp(comp, src) : !se && P.afmComp ? C.phaseCorrelate(comp, src, N, C.REG_OPTS_AFM_COMP) : C.registerChannel(se || comp, src, o);
       if (se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.registerChannel(se, m, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
@@ -87,8 +99,9 @@ export function run(set, P = {}) {
     if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
     reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src2 || src, pc.dx, pc.dy); }
   const acc = C.compareTruth({ px, pxY, truth, afm: reg.AFM ? [reg.AFM.dx * px, reg.AFM.dy * pxY] : null, eds: reg.EDS ? [reg.EDS.dx * px, reg.EDS.dy * pxY] : null,
-    bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null,
+    bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: info.afmMask || (reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null),
     comp: sep || by('BSD')[0] ? comp : null, trueHeight, trueComp, phaseFlatten: P.flatten ?? false });
+  delete info.afmMask;
   const out = { acc: acc.accuracy, passed: acc.passed, total: acc.total, info };
   for (const c of acc.checks) out[c.name] = c.score;
   return out;
@@ -103,6 +116,8 @@ export const CONDS = {
 };
 // Very noisy BSD (docs/WORKBENCH_STRESS.md section 7): table(cacheOf(NOISY, [700, 701, 702]), AFTER2)
 // Non-square fields (docs/WORKBENCH_STRESS.md section 10): table(cacheOf(WIDE, [700, 701, 702]), { ...AFTER2, aspect: true })
+// AFM scan smaller than the SEM field (docs/WORKBENCH_STRESS.md section 11): table(cacheOf(SUB, [700, 701, 702]), { ...AFTER2, subField: true })
+export const SUB = { afm_half: { afmSub: 0.5 }, afm_third: { afmSub: 1 / 3 }, afm_quarter: { afmSub: 0.25 }, afm_sixth: { afmSub: 1 / 6 }, afm_third_noisy: { afmSub: 1 / 3, qnoise: 0.4 }, afm_third_bsdonly: { afmSub: 1 / 3, bsdOnly: true } };
 export const WIDE = { wide_4x3: { crop: [256, 192] }, tall_3x4: { crop: [192, 256] }, wide_16x9: { crop: [256, 144] }, wide_2x1: { crop: [256, 128] } };
 export const NOISY = { noise_0p2: { qnoise: 0.2 }, noise_0p4: { qnoise: 0.4 }, noise_0p7: { qnoise: 0.7 }, noise_1p0: { qnoise: 1.0 } };
 export function cacheOf(conds, seeds) { const S = {}; for (const [k, v] of Object.entries(conds)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
@@ -120,7 +135,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
