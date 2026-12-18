@@ -807,7 +807,10 @@ function eigSym(M) {
 // form); a general 2 x 2 mix was also tried and fitted the curl better but the real Vickers pyramid
 // worse (r 0.990 -> 0.968), so it was not used. Up vs down (the sign) cannot be told without
 // knowing where the detectors are: signAmbiguous is set, and a fit to AFM absorbs the sign.
-export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH) {
+// aspect = grid pixel height / width (section 10). The detectors see physical slopes; on a stretched grid the
+// curl-free condition becomes d(sx)/dY = aspect * d(sy)/dX (grid pixels), and the y slope Frankot-Chellappa needs is
+// aspect * sy. With aspect = 1 nothing changes.
+export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1) {
   const K = imgs.length, comp = new Float32Array(n * n), Lm = new Float64Array(n * n);
   const mean = imgs.map(a => Math.abs(stats(a).mean) || 1), L = imgs.map((a, k) => {
     const o = new Float32Array(n * n), fl = 1e-3 * mean[k];
@@ -820,7 +823,7 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH) {
   const solve = (p1, p2) => { // rotation (cos t, sin t) minimising the curl of (c p1 - s p2, s p1 + c p2)
     const g1 = gradient(p1, n), g2 = gradient(p2, n);
     let uu = 0, uv = 0, vv = 0, e = 0;
-    for (let y = 2; y < n - 2; y++) for (let x = 2; x < n - 2; x++) { const i = y * n + x, U = g2.gx[i] - g1.gy[i], V = g1.gx[i] + g2.gy[i]; uu += U * U; uv += U * V; vv += V * V; e += p1[i] ** 2 + p2[i] ** 2; }
+    for (let y = 2; y < n - 2; y++) for (let x = 2; x < n - 2; x++) { const i = y * n + x, U = aspect * g2.gx[i] - g1.gy[i], V = aspect * g1.gx[i] + g2.gy[i]; uu += U * U; uv += U * V; vv += V * V; e += p1[i] ** 2 + p2[i] ** 2; }
     const tr = uu + vv, lam = tr / 2 - Math.sqrt((uu - vv) ** 2 / 4 + uv * uv);
     let c = uv, s = lam - uu; if (Math.hypot(c, s) < 1e-30) { c = lam - vv; s = uv; } if (Math.hypot(c, s) < 1e-30) { c = 1; s = 0; }
     const h = Math.hypot(c, s); return { c: c / h, s: s / h, curl: lam / (e || 1e-30) };
@@ -831,8 +834,9 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH) {
   const p1 = sm(pc[0]), opts = [[p1, sm(pc[1])], [p1, sm(neg)]].map(([a, b]) => ({ a, b, r: solve(a, b) })), best = opts[0].r.curl <= opts[1].r.curl ? opts[0] : opts[1];
   const { gx, gy } = slopes(best.a, best.b, best.r);
   const raw = slopes(pc[0], best.b === opts[0].b ? pc[1] : neg, best.r);
-  const lv = levelHeight(frankotChellappa(gx, gy, n), n), height = lv.height;
-  const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(raw.gx, raw.gy, n), n, lv.bowl).height : height;
+  const ya = a => aspect === 1 ? a : a.map(v => v * aspect);
+  const lv = levelHeight(frankotChellappa(gx, ya(gy), n), n), height = lv.height;
+  const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(raw.gx, ya(raw.gy), n), n, lv.bowl).height : height;
   const share = (ev[0].value + ev[1].value) / (ev.reduce((s, e) => s + Math.max(0, e.value), 0) || 1);
   // each detector's position: regress its log-ratio residual on the recovered slopes (L_k ~ d_k . grad h).
   // A surface tilted towards a detector looks bright to it, i.e. brightness grows where the height
