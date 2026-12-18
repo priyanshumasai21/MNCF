@@ -722,6 +722,56 @@ gain. On the workbench page an EDS map turned 3° is corrected (found −3.00°,
 AFM drift was already handled well enough: AFM sheared 4 % or stretched ±4–6 % still passes every check (AFM offset
 score 0.80–0.90), as does EDS at 64 × 64 or 32 × 32 pixels.
 
+## 21. SEM data bar on more instruments and in JPEG files (19 December 2026)
+
+SEM software saves the image with a data bar: a strip holding the scale bar, magnification and kV as text. Left in,
+it is stretched onto the grid as if it were sample, and it also makes the field look taller than it is. The page
+already cut a bar at the bottom when the bar starts with one exactly constant row (the published Thermo images). It
+missed three common cases: a bar whose first row is not exactly constant (Zeiss), a bar at the top, and any bar in a
+JPEG file, where compression noise means no row is exactly constant.
+
+Fix (`findDataBar` in core.js, `DATABAR`; run on every loaded image before the old cut): a bar row has at least half
+its pixels within ±1.5 % of the image range of one value at the dark or bright end of the image (the strip is black or
+white; text is sparse). Rows are counted from the bottom and from the top, allowing up to 2 rows of dense text; a
+bar must be 2–30 % of the height, and the 6 image rows next to it must have under a quarter of their pixels at any
+of the bar's levels, so a dark pore or a saturated sample edge is not cut. The page says what it removed.
+
+A mistake caught on real data: the first version required one background level per bar and missed the Thermo bar,
+which is a black strip with white frame lines (its rows alternate between the two ends). Every bar row now only has
+to be at an extreme.
+
+Real SEM images (the published sem2surface Thermo images P33 and Vickers, and a Zeiss SE2 image), each in 5 versions
+(as saved, 8-bit PNG, JPEG quality 95 and 85, bar moved to the top):
+
+| Detector | Bars found at the exact height |
+|---|---|
+| Old cut (exactly constant first row, bottom only) | 4 of 15 (Thermo as saved and as PNG) |
+| New | **15 of 15** (79 rows Thermo, 77 rows Zeiss) |
+
+No bar: 0 of 175 images in `data/` cut (including 8-bit EDS maps with many zero-count pixels), 0 of 15 versions of a
+real Ni-superalloy image whose top edge is saturated white, and on the page none of the 9 built-in test sets without
+a bar (the published Vickers set is cut, correctly).
+
+Synthetic stress (`DATABAR` and `NOBAR` in `tools/workbench_stress.html`, channels saved as 16-bit integers and
+loaded the way the page loads them; before = the old cut only). Test seeds 700–702:
+
+| Condition | Checks | Accuracy |
+|---|---|---|
+| Bottom bar 7 % or 12 %, with or without frame lines, on the EDS too, noisy BSD | unchanged, 15/15 (the old cut already worked) | unchanged |
+| Bar at the top (6 %) | 7 → **15** | 0.549 → 0.992 |
+| Bottom bar, JPEG-like noise | 6 → **15** | 0.542 → 0.992 |
+| Bottom bar with frame lines, JPEG-like | 6 → **15** | 0.541 → 0.992 |
+| 3 free detectors, JPEG-like bar | 3 → **15** | 0.490 → 0.990 |
+
+Sweeps over seeds 510–563: all 486 bars found at the exact height; 0 of 324 inputs without a bar but with 10–30 %
+of the image clipped dark or bright are cut. Dev seeds 500–502 gave the same picture (top 7 → 15, JPEG-like 2 → 15,
+3 detectors 1 → 15, every no-bar condition identical).
+
+On the page, JPEG copies of the published P33 images (3 free detectors): the bar (79 rows) is removed and the
+analysis matches the original TIFFs exactly (detectors at 150°, −89°, 31°). With the bar left in, the field was taken
+as 1536 × 1103 instead of 1536 × 1024 px (7.7 % too tall) and the detector directions moved by up to 3°. The sample
+still passes 5 of 5 (nothing cut).
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -744,3 +794,6 @@ score 0.80–0.90), as does EDS at 64 × 64 or 32 × 32 pixels.
 - **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (section 20) when it already
   matches the composition at r ≥ 0.5; at about 10 % counts the correction is kept on only 1 input in 3. Drift that
   bends the map (not a straight turn, stretch or shear) is not modelled.
+- **SEM data bars.** Found at the top or bottom, in TIFF, PNG and JPEG (section 21), when the strip background is
+  black or white. A grey strip, a bar at the side, or text printed over the image itself is not removed: crop it
+  before loading.
