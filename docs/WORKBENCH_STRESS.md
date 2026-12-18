@@ -462,6 +462,38 @@ usually not accepted; with a single BSD image the confidence is 0. These cases s
 On the workbench page, a 20 µm AFM scan in a 60 µm field with the width left blank was estimated at 19.93 µm and
 placed 0.22 px from the truth; the built-in sample still passes 5/5.
 
+## 14. AFM image flipped or turned by quarter turns (19 December 2026)
+
+Many AFM programs store the first scan line at the bottom of the image (Nanoscope, Gwyddion exports), and the AFM
+stage can be turned 90° or 180° against the SEM. The workbench assumed the AFM image had the same orientation
+as the SEM, so such a file failed every AFM check (AFM offset score 0).
+
+`findOrientation` first matches the AFM as loaded. Only if that match is weak (confidence below 0.25) does it try
+the other 7 square symmetries (`orientGrid`: quarter turns, mirrors, flips). It switches only to one with
+confidence at least 0.25 and at least 0.15 above the image as loaded. The match it uses is the one the workbench
+would use anyway: full-field match, or template matching when the AFM field width is given. With the width blank
+and no full-field match, it uses the scan-size detection of section 13; that is slow (about 30 s), but only runs
+when nothing else matched. A non-square AFM image is tried only with mirrors and the half turn. The page says which
+orientation it used and the JSON report includes `afm_orientation`.
+
+Conditions `ORIENT` in `tools/workbench_stress.html` (all 8 orientations, plus large shift, single BSD, 1/3 scans
+and noisy BSD). Checks passed, before → after:
+
+| | dev seeds 500–502 | test seeds 700–702 |
+|---|---|---|
+| flipped top-bottom / mirrored left-right | 9 → **15** of 15 | 9 → **15** |
+| turned 90° / 180° / 270°, transposed | 9 → **15** | 9 → **15** |
+| flipped, large shift | 9 → **15** | 9 → **15** |
+| flipped, single BSD image | 6 → **12** of 12 | 6 → **12** |
+| flipped 1/3 scan, turned 1/3 scan (width given or blank) | 9 → **15** | 9 → **15** |
+| flipped, noisy BSD | 8 → 14 | 8 → **15** |
+
+The right orientation was found in every set (AFM vs true height r 0.998–0.999). The 20 standard conditions, the
+noisy-BSD conditions and the sub-field conditions (30 in all, test seeds) gave exactly the same results with the
+search on, and no image was re-oriented there. On the workbench page an AFM file saved upside down was flipped back
+and placed 0.01 px from the truth, and a 1/3 scan turned 90° was found 0.04 px from the truth; the built-in sample
+still passes 5/5.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
