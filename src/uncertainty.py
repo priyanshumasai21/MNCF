@@ -706,6 +706,34 @@ def lnc_range(lnc: np.ndarray, mask: np.ndarray) -> tuple[float, float, float]:
     return float(lo), float(hi), float(q3 - q1)
 
 
+# Composition between the calibrated phases: inside the ln C range but rare in it (an
+# interface or a third phase the AFM crossed only briefly). On the real held-out halves
+# of the fine polymer field the 95 % band covered 77-87 % of such pixels; they get their
+# own Mondrian group, measured the same way as the out-of-range group above.
+GAP_CONFORMAL = True
+GAP_DENSITY = 0.2   # calibration density (1 = uniform over the range) below which a pixel counts
+GAP_BINS = 64
+GAP_POOL = np.median
+
+
+def lnc_density(lnc: np.ndarray, mask: np.ndarray) -> tuple[float, float, np.ndarray]:
+    """Smoothed histogram of calibration ln C over its range, normalised to mean 1."""
+    v = lnc[mask & np.isfinite(lnc)]
+    lo, hi = np.quantile(v, NOVEL_QUANTILES)
+    h, _ = np.histogram(v, bins=GAP_BINS, range=(lo, hi))
+    h = ndimage.gaussian_filter1d(h.astype(float), 1.0)
+    return float(lo), float(hi), h / max(h.mean(), 1e-12)
+
+
+def composition_gap(lnc: np.ndarray, dens: tuple) -> np.ndarray:
+    """True where ln C lies inside the calibration range but in a sparse part of it."""
+    lo, hi, h = dens
+    f = np.nan_to_num((lnc - lo) / max(hi - lo, 1e-12), nan=-1.0)
+    inside = (f >= 0) & (f <= 1)
+    idx = np.clip((f * len(h)).astype(int), 0, len(h) - 1)
+    return inside & (h[idx] < GAP_DENSITY)
+
+
 def relief_window(shape) -> int:
     """Window (px) of the regional relief: 1/8 of the field, at least 16 px."""
     return int(max(16, max(shape) // 8))
@@ -751,6 +779,8 @@ class LocalErrorModel:
     relief_cal: float = np.inf  # applicability-domain limit (nm of regional relief)
     novel_rho: float = 1.0  # σ multiplier for composition outside the calibration range
     lnc_cal: tuple | None = None  # (lo, hi, IQR) of smoothed ln C over the AFM pixels
+    gap_rho: float = 1.0  # σ multiplier for composition rare inside the calibration range
+    lnc_dens: tuple | None = None  # (lo, hi, density histogram) of calibration ln C
 
     def _edge_sigma(self, X):
         return np.exp(np.c_[np.ones(len(X)), (X - self.mu) / self.sd] @ self.beta)
@@ -816,9 +846,13 @@ class LocalErrorModel:
         s = self.sigma(X.reshape(-1, X.shape[-1]), relief.ravel()).reshape(relief.shape)
         ok = np.isfinite(z_ref) & np.isfinite(s)
         ex = ok & self.extrapolated(relief)
-        if self.lnc_cal is not None and self.novel_rho > 1.0:
-            s = s * np.where(composition_novelty(smoothed_lnc(comp), self.lnc_cal) > 0,
-                             self.novel_rho, 1.0)
+        if (self.lnc_cal is not None and self.novel_rho > 1.0) or \
+                (self.lnc_dens is not None and self.gap_rho > 1.0):
+            lnc = smoothed_lnc(comp)
+            if self.lnc_cal is not None and self.novel_rho > 1.0:
+                s = s * np.where(composition_novelty(lnc, self.lnc_cal) > 0, self.novel_rho, 1.0)
+            if self.lnc_dens is not None and self.gap_rho > 1.0:
+                s = s * np.where(composition_gap(lnc, self.lnc_dens), self.gap_rho, 1.0)
         s = spread_from_extrapolated(s, ex, ok, relief_window(relief.shape))
         return np.where(ok, s, np.nan), ex
 
@@ -829,6 +863,7 @@ class LocalErrorModel:
                 "k68": round(self.k68, 4), "k95": round(self.k95, 4),
                 "relief_cal_nm": round(self.relief_cal, 3),
                 "novel_composition_rho": round(self.novel_rho, 3),
+                "between_phase_rho": round(self.gap_rho, 3),
                 "extrapolation": f"relief > q{EXTRAP_QUANTILE:g} of calibration relief; "
                                  "σ² of those pixels spread over the relief window"}
 
@@ -851,6 +886,7 @@ def fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, *, seed: int = 0,
     Xs, Rs, Es, Gs = [], [], [], []
     lnc = smoothed_lnc(comp)
     nov_X, nov_R, nov_E = [], [], []  # held-out pixels outside the fitting half's ln C range
+    gap_X, gap_R, gap_E = [], [], []  # held-out pixels in a sparse part of that range
     for k, (tr, te) in enumerate(pairs):
         ens = bsd_height_ensemble(quads, dx_nm, dy_nm, z_afm, tr, n_members=2,
                                   seed=seed + k, **ens_kw)
@@ -861,6 +897,10 @@ def fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, *, seed: int = 0,
         nov_X.append(X[nv])
         nov_R.append(relief[nv])
         nov_E.append(e[nv])
+        gp = np.isfinite(e) & composition_gap(lnc, lnc_density(lnc, tr & np.isfinite(z_afm)))
+        gap_X.append(X[gp])
+        gap_R.append(relief[gp])
+        gap_E.append(e[gp])
         idx = np.flatnonzero(np.isfinite(e))
         if idx.size > n_samples // len(pairs):
             idx = rng.choice(idx, n_samples // len(pairs), replace=False)
@@ -876,6 +916,15 @@ def fit_local_error_model(quads, dx_nm, dy_nm, z_afm, mask, *, seed: int = 0,
         if En.size >= NOVEL_MIN_PX:
             z = np.abs(En) / model._base_sigma(Xn, Rn)
             model.novel_rho = float(max(1.0, np.quantile(z, 0.9545) / model.k95))
+    model.lnc_dens = lnc_density(lnc, mask & np.isfinite(z_afm))
+    if GAP_CONFORMAL and pairs:
+        per = []  # each split's own multiplier, so one split's quirk cannot set it alone
+        for Xg, Rg, Eg in zip(gap_X, gap_R, gap_E):
+            if Eg.size >= NOVEL_MIN_PX:
+                z = np.abs(Eg) / model._base_sigma(Xg, Rg)
+                per.append(float(np.quantile(z, 0.9545) / model.k95))
+        if len(per) >= 2:
+            model.gap_rho = float(max(1.0, GAP_POOL(per)))
     return model
 
 
