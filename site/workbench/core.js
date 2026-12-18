@@ -389,6 +389,51 @@ export function registerRotScale(ref, mov, opts = {}, n = N) {
   const use = (bestD || bestS !== 1) && (1 - bestR) < (1 - RS_GAIN) * (1 - r0);
   return use ? { angle: bestD, scale: bestS, warped: warpRS(mov, bestD, bestS, n), r0, r: bestR, used: true } : { ...none, r: bestR };
 }
+/* ---------- EDS map drifted during a long acquisition ---------- */
+// An EDS map takes minutes, so the stage or beam drifts while it is taken: the map comes out a little turned,
+// stretched along one axis or sheared against the SEM, and one shift no longer fits the whole field.
+// warpAffine maps output (x, y) to the source point (about the centre): stretch x by 1/sx, y by 1/sy, shear
+// rows sideways by sh, then turn by deg. registerAffine searches these by coordinate descent for the best
+// pixel match (|r| after the whole-pixel shift, both blurred `fitBlur` px) and keeps the warp only when it
+// removes more than `gain` of the misfit (1 - r), and only for pairs that already match (r0 >= minR).
+export const EDS_AFFINE = { rot: 3, rotStep: 0.75, scale: 0.06, shear: 0.04, rounds: 2, fitBlur: 2, minR: 0.5, gain: 0.2 };
+export function warpAffine(a, p, n = N) {
+  const { deg = 0, sx = 1, sy = 1, sh = 0 } = p, t = deg * Math.PI / 180, c = (n - 1) / 2, ct = Math.cos(t), st = Math.sin(t), o = new Float32Array(n * n);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const Y = (y - c) / sy, X = (x - c) / sx + sh * Y;
+    let fx = c + ct * X + st * Y, fy = c - st * X + ct * Y;
+    fx = Math.min(n - 1, Math.max(0, fx)); fy = Math.min(n - 1, Math.max(0, fy));
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(n - 1, x0 + 1), y1 = Math.min(n - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
+    o[y * n + x] = (a[y0 * n + x0] * (1 - tx) + a[y0 * n + x1] * tx) * (1 - ty) + (a[y1 * n + x0] * (1 - tx) + a[y1 * n + x1] * tx) * ty;
+  }
+  return o;
+}
+export function registerAffine(ref, mov, regOpts = REG_OPTS.EDS, cfg = EDS_AFFINE, n = N, verify = null) {
+  const o = { ...regOpts, coarse: true }, rb = blur(ref, cfg.fitBlur, n), id = { deg: 0, sx: 1, sy: 1, sh: 0 };
+  const isId = p => !p.deg && p.sx === 1 && p.sy === 1 && !p.sh;
+  const fitAt = p => { const w = isId(p) ? mov : warpAffine(mov, p, n), pc = phaseCorrelate(ref, w, n, o);
+    return Math.abs(pearson(rb, blur(shiftImage(w, pc.dx, pc.dy, n), cfg.fitBlur, n), interiorMask(pc.dx, pc.dy, n))); };
+  const r0 = fitAt(id), none = { params: id, warped: mov, r0, r: r0, used: false };
+  if (!(r0 >= cfg.minR)) return none;
+  let best = { ...id }, bestR = r0;
+  const tryAt = p => { const r = fitAt(p); if (r > bestR) { bestR = r; best = p; } };
+  for (let d = -cfg.rot; d <= cfg.rot + 1e-9; d += cfg.rotStep) if (d) tryAt({ ...best, deg: d });
+  let steps = { deg: cfg.rotStep / 2, sx: cfg.scale / 2, sy: cfg.scale / 2, sh: cfg.shear / 2 };
+  for (const f of [-1, -0.5, 0.5, 1]) tryAt({ ...best, sx: 1 + f * cfg.scale });
+  for (const f of [-1, -0.5, 0.5, 1]) tryAt({ ...best, sy: 1 + f * cfg.scale });
+  for (const f of [-1, -0.5, 0.5, 1]) tryAt({ ...best, sh: f * cfg.shear });
+  for (let k = 0; k < cfg.rounds; k++) {
+    for (const key of ['deg', 'sx', 'sy', 'sh']) { const b = best[key]; for (const sgn of [-1, 1]) tryAt({ ...best, [key]: b + sgn * steps[key] }); }
+    steps = Object.fromEntries(Object.entries(steps).map(([k2, v]) => [k2, v / 2]));
+  }
+  let use = !isId(best) && (1 - bestR) < (1 - cfg.gain) * (1 - r0), v = null;
+  if (use && verify) { // re-score both with the registration the channel really gets: a warp that only wins under a wrong shift is dropped
+    const fitV = w => { const pc = verify(ref, w); return Math.abs(pearson(rb, blur(shiftImage(w, pc.dx, pc.dy, n), cfg.fitBlur, n), interiorMask(pc.dx, pc.dy, n))); };
+    const w = warpAffine(mov, best, n); v = [fitV(mov), fitV(w)]; use = (1 - v[1]) < (1 - cfg.gain) * (1 - v[0]);
+    if (use) return { params: best, warped: w, r0, r: bestR, verified: v, used: true };
+  }
+  return use ? { params: best, warped: warpAffine(mov, best, n), r0, r: bestR, used: true } : { ...none, r: bestR, verified: v };
+}
 export function interiorMask(dx, dy, n = N) {
   const m = new Uint8Array(n * n), pad = 8;
   const x0 = Math.max(pad, Math.ceil(dx) + pad), x1 = Math.min(n - pad, n + Math.floor(dx) - pad);
