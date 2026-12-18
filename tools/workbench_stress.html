@@ -92,6 +92,9 @@ export const CONDS = {
   bsd_8bit: { quant8: true }, eds_very_low: { edsScale: 0.05 }, bsd_only: { bsdOnly: true },
   combo: { afmLines: 2, hot: 0.002, shading: 0.2, qnoise: 0.03, edsScale: 0.3 },
 };
+// Very noisy BSD (docs/WORKBENCH_STRESS.md section 7): table(cacheOf(NOISY, [700, 701, 702]), AFTER2)
+export const NOISY = { noise_0p2: { qnoise: 0.2 }, noise_0p4: { qnoise: 0.4 }, noise_0p7: { qnoise: 0.7 }, noise_1p0: { qnoise: 1.0 } };
+export function cacheOf(conds, seeds) { const S = {}; for (const [k, v] of Object.entries(conds)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
 export function cache(seeds) { const S = {}; for (const [k, v] of Object.entries(CONDS)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
 export function table(S, P) {
   const rows = {};
@@ -106,7 +109,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
