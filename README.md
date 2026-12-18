@@ -16,7 +16,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (212 tests), and the
+> Status: **all three steps are implemented and tested** (213 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -59,7 +59,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 212 tests
+pytest                                       # 213 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -504,15 +504,24 @@ phase assignment to EDS.
   inside the calibration pixels from the cross-fit half's pixels outside the other half's
   range: fine field 95 % coverage on those pixels 0.58 → **0.84**, interval score 94.7 →
   **89.5**; worst-fold 95 % coverage brass 0.90 → **0.93**, broad 0.84 → 0.85, fine 0.88 →
-  0.90; the interval score costs 1.7 % on brass and 0.4 % on broad. What remains: a phase
-  whose composition lies *between* the calibrated ones. On the Nb3Sn phantoms, when the
+  0.90; the interval score costs 1.7 % on brass and 0.4 % on broad.
+  **Between the calibrated phases (18 Dec, second pass).** Pixels whose ln C is inside the
+  calibration range but rare in it (density < 0.2 of uniform) get a second Mondrian group;
+  its multiplier is the *median* over the four cross-fit splits, so one split cannot set
+  it alone (the pooled value widened 43 % of a brass half that was already covered). On
+  the real held-out halves: fine-field 95 % coverage on those pixels 0.86 → **0.92**
+  (worst fold 0.77 → 0.82), brass worst fold 0.934 → 0.940 (68 %: 0.760 → 0.774); interval
+  score brass +0.4 %, broad and fine unchanged. On the six phantom sets it changes nothing
+  on brass and PS/LDPE, Nb3Sn −0.3 % / +2.1 %. What remains is fundamental: a phase the AFM
+  never touched at all. On the Nb3Sn phantoms, when the
   AFM half misses a small inclusion of a third phase, σ there stays under 1 nm while the
   error reaches 25 nm (worst fold: 13 % / 35 % coverage at the 68 / 95 % bands, ENCE 1.55;
   brass and PS/LDPE phantoms are fine). The inclusion's composition lies *between* the
   calibrated phases, so the relief and composition-range checks miss it. A composition
   density check (flag values rare in the AFM area, σ ≥ the AFM height spread) fixes the
   calibration (95 % band 0.35 → 0.94, ENCE 1.55 → 0.50) but worsens the interval score on
-  4 of 6 field sets by 0.4–4 %, so it is not used. AFM on each phase in the field avoids it.
+  4 of 6 field sets by 0.4–4 %, so it is not used. No AFM pixel measures that phase, so no
+  calibration can learn its error; the planner's answer is AFM on each phase in the field.
 * **σ describes the ensemble height, not the default height.** The σ tool
   (`src/uncertainty.py`) puts error bars on its own reference height (Frankot-Chellappa +
   gain + ln C), which on the real held-out halves is less accurate than the pipeline's
