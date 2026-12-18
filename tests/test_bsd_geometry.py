@@ -538,3 +538,26 @@ def test_height_calibration_carries_to_a_field_without_afm():
     rmse = float(np.sqrt(np.mean((p[m2] - a[m2]) ** 2)))
     assert np.corrcoef(p[m2], a[m2])[0, 1] > 0.8
     assert rmse < 0.6 * float(a[m2].std())
+
+
+def test_residual_afm_misalignment_is_found_and_bounded():
+    """A 2 px AFM offset left after registration is recovered; a field whose best match
+    lies at the bounds is left alone."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import stress_inputs as S
+
+    import src.bsd_geometry as B
+
+    qs, za, dx = S.case("brass", 0, reg_px=2.0)
+    dec = B.decompose(*qs)
+    valid = np.isfinite(dec.a_x) & np.isfinite(dec.a_y)
+    _, info = B.refine_afm_alignment(dec, qs, za, valid, dx, dx)
+    assert info["applied"] and info["corr_after"] > info["corr_before"] + 0.01
+    assert 1.5 < float(np.hypot(*info["shift_px"])) < 2.5
+    # an AFM shifted far beyond the bounds is not "refined" into a wrong local optimum
+    far = np.roll(za, 12, axis=1)
+    _, info2 = B.refine_afm_alignment(dec, qs, far, valid, dx, dx)
+    assert not info2["applied"]
