@@ -1177,7 +1177,23 @@ export function normalizeTruth(j, n = N) {
 }
 // Heavy/light phase map: BSD brightness smoothed by 1 px (removes single-pixel noise flips;
 // phase accuracy 0.993 -> 0.999 on the tuning phantoms), split at the Otsu threshold.
-export const PHASE_SMOOTH = 1;
+// Noisy BSD (19 Dec 2026): 'auto' widens the box to the image's own noise. The noise of the
+// flattened brightness (Immerkaer) over the step between the two Otsu classes is divided by the
+// box width 2r + 1, and r is the smallest radius (1..6 px) that brings it under PHASE_NOISE_TARGET.
+// Dev seeds (tools/workbench_stress.html): clean images keep r = 1 (ratio ~0.05); quadrant noise
+// 0.4 / 0.7 / 1.0 phase accuracy 0.90 / 0.81 / 0.73 -> 0.97 / 0.98 / 0.97. docs/WORKBENCH_STRESS.md s.8.
+export const PHASE_SMOOTH = 'auto';
+export const PHASE_NOISE_TARGET = 0.06, PHASE_MAX_SMOOTH = 6;
+export function phaseNoiseRatio(c0, n = N) {
+  const b = blur(c0, 1, n), t = otsu(b); let s1 = 0, n1 = 0, s0 = 0, n0 = 0;
+  for (let i = 0; i < n * n; i++) { if (!Number.isFinite(c0[i])) continue; if (b[i] > t) { s1 += c0[i]; n1++; } else { s0 += c0[i]; n0++; } }
+  const d = Math.abs(s1 / Math.max(n1, 1) - s0 / Math.max(n0, 1));
+  return d > 0 ? noiseSigma(c0, n) / d : 0;
+}
+export function phaseSmoothRadius(c0, n = N) {
+  const r = Math.ceil((phaseNoiseRatio(c0, n) / PHASE_NOISE_TARGET - 1) / 2);
+  return Math.min(PHASE_MAX_SMOOTH, Math.max(1, Number.isFinite(r) ? r : 1));
+}
 // Uneven brightness across the field (detector shading, a tilted or curved sample) moves the
 // phase split from one side of the image to the other. The fix models log brightness as
 // (phase step) x (heavy-phase label) + a smooth quadratic trend, fitted jointly and iterated with
@@ -1215,8 +1231,10 @@ export function flattenShading(comp, n = N, iters = 3) {
 }
 export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLATTEN) {
   const c0 = flatten ? flattenShading(comp, n) : comp;
-  const c = smooth ? blur(c0, smooth, n) : c0, t = otsu(c), m = new Uint8Array(n * n);
+  const r = smooth === 'auto' ? phaseSmoothRadius(c0, n) : smooth;
+  const c = r ? blur(c0, r, n) : c0, t = otsu(c), m = new Uint8Array(n * n);
   for (let i = 0; i < n * n; i++) m[i] = c[i] > t ? 1 : 0;
+  m.smoothPx = r;
   return m;
 }
 export function otsu(a) {
@@ -1271,7 +1289,7 @@ export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMa
     const acc = ok / k, precision = np ? inter / np : 1, recall = nt ? inter / nt : 1;
     checks.push({ name: 'Heavy phase from BSD vs true phase', kind: 'composition', found: acc, iou: uni ? inter / uni : 1, unit: '%',
       precision, recall, f1: precision + recall ? 2 * precision * recall / (precision + recall) : 0,
-      pass: acc >= 0.9, score: acc, note: 'BSD brightness smoothed 1 px, split at the Otsu threshold' });
+      pass: acc >= 0.9, score: acc, note: `BSD brightness smoothed ${pm.smoothPx} px (set by its noise), split at the Otsu threshold` });
   }
   const scored = checks.filter(c => !c.missing);
   const passed = checks.filter(c => c.pass).length;
