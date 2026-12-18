@@ -16,7 +16,7 @@ AFM/FIRE data. Across the Cu-Zn brass, PS/LDPE and Nb3Sn datasets it should:
 3. **recommend the next measurement**: where, with which modality, and why the slower
    measurement is (or is not) worth it.
 
-> Status: **all three steps are implemented and tested** (211 tests), and the
+> Status: **all three steps are implemented and tested** (212 tests), and the
 > pipeline **runs on the official Quantum Design FusionScope package** (brass,
 > PS/LDPE, Nb₃Sn wire; see [Results on the real data](#results-on-the-real-quantum-design-data)).
 > The data itself is not redistributed here. Numbers with ground truth come from
@@ -59,7 +59,7 @@ MNCF/
 conda env create -f environment.yml && conda activate mncf   # or: pip install -r requirements.txt
 python inspect_dataset.py --demo            # synthetic data, no download needed
 python inspect_dataset.py data/ -v --stats --json reports/inspection.json
-pytest                                       # 211 tests
+pytest                                       # 212 tests
 python evaluate.py --offline                 # data/ if present, else synthetic; exit 1 on failure
 streamlit run app.py                         # dashboard
 ```
@@ -184,7 +184,15 @@ contrast and brass SE does not.
   best AFM-matched field, or for package data from the FusionScope detector
   (`FUSIONSCOPE_QUADRANT_ORIENTATION = (False, −1, −1)`, the same signs on all three
   package fields with AFM). Polymer fields with their AFM removed then score +0.48 and
-  +0.26. The gain stays unknown, so that height is relative.
+  +0.26.
+* **Height in nm without AFM (18 Dec).** The plain calibration (orientation, gain on the
+  Frankot-Chellappa height, ln C coefficient) of the sample's best AFM field is now carried
+  to its fields without AFM (`transfer_calibration`, `pipeline.height_prior`). Real polymer,
+  each field calibrated on the other and scored on its own AFM: fine RMSE **12.09 nm**
+  (11.83 with its own AFM, 13.34 with no height), broad **32.77 nm** (31.53, 45.42), so
+  83-90 % of what the field's own AFM gives. The ln C term carries it (-417 vs -421 nm per
+  unit ln C on the two fields); the slope gain alone does not transfer. Only within one
+  sample: brass has the opposite ln C sign (+137 nm).
 * Gain is calibrated in the *height* domain, `z_AFM ≈ g·z_unit`, with 2-fold left/right
   cross-validation. A slope-domain fit is biased low by quadrant noise.
 * **Composition-leak correction.** A Z change adds `λ·∇ln C` to the normalised quadrant
@@ -483,9 +491,21 @@ phase assignment to EDS.
 
 * The default phantoms have ideal detectors. `src.synthetic.add_detector_artefacts` adds quadrant gain, vignetting, channelling and charging for stress tests (`tools/detector_artefacts.py`, below).
 * Registration of a field crossing only a smooth band, such as the Nb3Sn Ta barrier, is
-  ill-conditioned along the band. Image registration is kept only if it raises NMI, so the metadata placement stands there.
+  ill-conditioned along the band: the image has no information along it (the aperture
+  problem), so no method can recover that component from the image. The pipeline keeps the
+  image estimate across the band and the metadata along it, and reports σ along the band as
+  unconstrained. Leftover AFM-BSD offset on the real fields is not a limit: shifting the
+  height to its best in-sample offset gains r 0.010 brass, 0.004 broad, 0.000 fine.
 * Information-gain weights and costs are hand-set priors by default, corrected by data-driven terms (BSD height error, EDS relevance). Learned action values (below) are opt-in; since the stop-early planner now ranks by gain per minute they help both planners.
-* **Height σ on a phase the AFM never saw is too small.** On the Nb3Sn phantoms, when the
+* **Height σ on composition the AFM never saw (improved 18 Dec).** On the real held-out
+  halves, pixels whose ln C lies outside the calibration range err 1.2-4.5× more than the
+  rest, and on the fine polymer field the 95 % band covered only 58 % of them. They now get
+  their own conformal multiplier (Mondrian conformal prediction, Vovk et al. 2005), measured
+  inside the calibration pixels from the cross-fit half's pixels outside the other half's
+  range: fine field 95 % coverage on those pixels 0.58 → **0.84**, interval score 94.7 →
+  **89.5**; worst-fold 95 % coverage brass 0.90 → **0.93**, broad 0.84 → 0.85, fine 0.88 →
+  0.90; the interval score costs 1.7 % on brass and 0.4 % on broad. What remains: a phase
+  whose composition lies *between* the calibrated ones. On the Nb3Sn phantoms, when the
   AFM half misses a small inclusion of a third phase, σ there stays under 1 nm while the
   error reaches 25 nm (worst fold: 13 % / 35 % coverage at the 68 / 95 % bands, ENCE 1.55;
   brass and PS/LDPE phantoms are fine). The inclusion's composition lies *between* the
@@ -503,8 +523,12 @@ phase assignment to EDS.
   one brass and one Nb3Sn case. The physics model is fitted on cross-fit quarters of the
   AFM area, where it is more data-hungry than the ensemble, so its cross-fit errors do not
   match its final error. Not adopted.
-* The composition-leak correction needs AFM overlap to calibrate. Without AFM, BSD height
-  stays relative and uncorrected.
+* The composition-leak correction needs AFM overlap to calibrate. A field without AFM
+  borrows it from an AFM field of the same sample (above); a sample with no AFM at all
+  keeps a relative height.
+* **Low relief limits BSD height on the fine polymer field** (r 0.25 on 13 nm relief).
+  A model fitted on the scored half itself reaches only 0.04 there, so the data, not the
+  model, sets this limit.
 * **Channelling and charging blunt the leak correction.** Both are common to all four
   quadrants, so the slopes are unaffected, but they swamp brass's small composition contrast
   in the BSD composition map, and the ln C term stops helping (stress sweep, brass: r 0.99
