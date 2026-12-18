@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261219d';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261219e';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -647,9 +647,9 @@ function analyse() {
     if (c.role === 'AFM' && afmFieldUm && afmFieldUm < 0.97 * fieldUm) {
       const frac = afmFieldUm / fieldUm, fracY = afmFieldUm * (c.h / c.w) / (fieldUm * aspect);
       const refs = height ? [ref] : [comp, C.edgeMap(comp)];
-      const sp = C.placeSubField(refs, src, frac, Math.min(0.97, fracY));
+      const sp = C.placeSubFieldRS(refs, src, frac, Math.min(0.97, fracY));
       if (sp) {
-        const note = [`AFM scan ${fmt(afmFieldUm, 2)} µm wide found inside the ${fmt(fieldUm, 2)} µm field by template matching`, sp.confidence < 0.05 ? 'no reliable match: best guess only, check by eye' : sp.confidence < 0.25 ? 'weak match: check by eye' : ''].filter(Boolean).join('; ');
+        const note = [`AFM scan ${fmt(afmFieldUm, 2)} µm wide found inside the ${fmt(fieldUm, 2)} µm field by template matching`, sp.rsUsed ? `turned ${fmt(sp.deg, 2)}° and sized ×${fmt(sp.scale, 3)} to match (match r ${fmt(sp.r0, 3)} → ${fmt(sp.r, 3)})` : '', sp.confidence < 0.05 ? 'no reliable match: best guess only, check by eye' : sp.confidence < 0.25 ? 'weak match: check by eye' : ''].filter(Boolean).join('; ');
         reg.push({ name: c.name, role: c.role, ref: height ? rn : rn + ' (phase + boundaries)', dx: sp.dx, dy: sp.dy, confidence: sp.confidence, r: sp.r, note, inverted: sp.inverted, subField: true });
         aligned[c.name] = sp.aligned; subMask[c.name] = sp.mask; continue;
       }

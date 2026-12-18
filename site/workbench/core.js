@@ -414,31 +414,46 @@ export function sampleBilinear(a, u, v, n = N) {
   const x0 = Math.min(n - 2, Math.floor(u)), y0 = Math.min(n - 2, Math.floor(v)), tx = u - x0, ty = v - y0;
   return (a[y0 * n + x0] * (1 - tx) + a[y0 * n + x0 + 1] * tx) * (1 - ty) + (a[(y0 + 1) * n + x0] * (1 - tx) + a[(y0 + 1) * n + x0 + 1] * tx) * ty;
 }
-export function subFieldPatch(afm, frac, fracY = frac, n = N) { // AFM (n x n grid of its own field) shrunk to mw x mh grid px
+// Patch pixel (x, y) of an mw x mh patch -> AFM grid coordinate, the AFM turned by deg about its centre.
+// NaN outside the AFM (the corners of a turned scan).
+function _afmCoord(x, y, mw, mh, deg, n) {
+  const u = (x + 0.5 - mw / 2) * n / mw, v = (y + 0.5 - mh / 2) * n / mh;
+  if (!deg) return [n / 2 - 0.5 + u, n / 2 - 0.5 + v];
+  const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+  return [n / 2 - 0.5 + c * u + s * v, n / 2 - 0.5 - s * u + c * v];
+}
+export function subFieldPatch(afm, frac, fracY = frac, n = N, deg = 0) { // AFM (n x n grid of its own field) shrunk to mw x mh grid px
   const mw = Math.max(8, Math.round(frac * n)), mh = Math.max(8, Math.round(fracY * n)), o = new Float32Array(mw * mh);
   // box-average the AFM down to the patch (it is finer than the grid), then sample
   const k = Math.max(0, Math.floor(0.5 / Math.max(frac, fracY) - 0.5)), b = k ? blur(afm, k, n) : afm;
-  for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) o[y * mw + x] = sampleBilinear(b, (x + 0.5) * n / mw - 0.5, (y + 0.5) * n / mh - 0.5, n);
+  for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) { const [u, v] = _afmCoord(x, y, mw, mh, deg, n); o[y * mw + x] = sampleBilinear(b, u, v, n); }
   return { patch: o, mw, mh };
 }
-export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFIELD) {
-  const { patch, mw, mh } = subFieldPatch(afm, frac, fracY, n);
+// Reference spectra for placeSubField, reusable across trial angles and sizes.
+export function prepSubRefs(refs, n = N, opts = SUBFIELD) {
+  if (refs.prepared) return refs;
+  const out = refs.map((ref, i) => { const g = bandpass(ref, opts.blur, opts.highpass, n); return { G: _nccPad(g, n), G2: _nccPad(g.map(v => v * v), n), first: i === 0 }; });
+  out.prepared = true; return out;
+}
+export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFIELD, deg = 0) {
+  const { patch, mw, mh } = subFieldPatch(afm, frac, fracY, n, deg);
   if (mw >= n - 2 || mh >= n - 2) return null;
   const M = 2 * n, P = new Float32Array(n * n), T = new Float32Array(n * n);
-  // band-pass the patch on its own (in a padded copy, mirrored so its edges do not ring)
-  const pp = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const xx = x % (2 * mw), yy = y % (2 * mh); pp[y * n + x] = patch[(yy < mh ? yy : 2 * mh - 1 - yy) * mw + (xx < mw ? xx : 2 * mw - 1 - xx)]; }
+  let pm = 0, pc = 0; for (const v of patch) if (Number.isFinite(v)) { pm += v; pc++; } pm = pc ? pm / pc : 0;
+  // band-pass the patch on its own (in a padded copy, mirrored so its edges do not ring; turned-out corners at the mean)
+  const pp = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const xx = x % (2 * mw), yy = y % (2 * mh), v = patch[(yy < mh ? yy : 2 * mh - 1 - yy) * mw + (xx < mw ? xx : 2 * mw - 1 - xx)]; pp[y * n + x] = Number.isFinite(v) ? v : pm; }
   const pb = bandpass(pp, opts.blur, Math.min(opts.highpass, Math.floor(Math.min(mw, mh) / 4)), n);
-  let s1 = 0; for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) { P[y * n + x] = pb[y * n + x]; T[y * n + x] = 1; s1 += pb[y * n + x]; }
-  const k = mw * mh, mp = s1 / k; let spp = 0;
-  for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) { P[y * n + x] -= mp; spp += P[y * n + x] ** 2; }
+  let s1 = 0, k = 0; for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) if (Number.isFinite(patch[y * mw + x])) { P[y * n + x] = pb[y * n + x]; T[y * n + x] = 1; s1 += pb[y * n + x]; k++; }
+  const mp = s1 / k; let spp = 0;
+  for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) if (T[y * n + x]) { P[y * n + x] -= mp; spp += P[y * n + x] ** 2; }
   const Pf = _nccPad(P, n), Tf = _nccPad(T, n), W = (n - mw + 1) * (n - mh + 1), S = new Float64Array((n - mw + 1) * (n - mh + 1));
   let sign0 = null;
-  for (const ref of refs) {
-    const g = bandpass(ref, opts.blur, opts.highpass, n), G = _nccPad(g, n), G2 = _nccPad(g.map(v => v * v), n);
+  for (const ref of prepSubRefs(refs, n, opts)) {
+    const { G, G2 } = ref;
     const num = _nccX(G, Pf, M), sg = _nccX(G, Tf, M), sgg = _nccX(G2, Tf, M); // [q] = sum_x patch(x) ref(x + q)
     for (let y0 = 0; y0 <= n - mh; y0++) for (let x0 = 0; x0 <= n - mw; x0++) {
       const q = y0 * M + x0, varg = sgg[q] - sg[q] * sg[q] / k, c = num[q] / Math.sqrt(Math.max(1e-12, spp * varg));
-      const j = y0 * (n - mw + 1) + x0; S[j] += c * c; if (sign0 === null) sign0 = []; if (refs[0] === ref) sign0[j] = c;
+      const j = y0 * (n - mw + 1) + x0; S[j] += c * c; if (sign0 === null) sign0 = []; if (ref.first) sign0[j] = c;
     }
   }
   const Wx = n - mw + 1, Wy = n - mh + 1; let best = -1, bj = 0; for (let j = 0; j < W; j++) if (S[j] > best) { best = S[j]; bj = j; }
@@ -452,15 +467,36 @@ export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFI
   // the AFM on the grid: grid pixel (x, y) -> patch coordinate (x - x0, y - y0) -> AFM grid coordinate
   const aligned = new Float32Array(n * n), mask = new Uint8Array(n * n); let sum = 0, cnt = 0;
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-    const v = sampleBilinear(afm, (x - x0 + 0.5) * n / mw - 0.5, (y - y0 + 0.5) * n / mh - 0.5, n);
+    const [au, av] = _afmCoord(x - x0, y - y0, mw, mh, deg, n), v = sampleBilinear(afm, au, av, n);
     if (Number.isFinite(v)) { aligned[y * n + x] = v; mask[y * n + x] = 1; sum += v; cnt++; }
   }
   const mean = cnt ? sum / cnt : 0; for (let i = 0; i < n * n; i++) if (!mask[i]) aligned[i] = mean;
   // keep 2 px clear of the support edge for fits
   const inner = new Uint8Array(n * n); for (let y = 2; y < n - 2; y++) for (let x = 2; x < n - 2; x++) { const i = y * n + x; inner[i] = mask[i] && mask[i - 2] && mask[i + 2] && mask[i - 2 * n] && mask[i + 2 * n] ? 1 : 0; }
   const [p0, span] = opts.conf, [r0, rspan] = opts.rConf, r = Math.sqrt(best / refs.length), cl = v => Math.max(0, Math.min(1, v));
-  return { dx, dy, x0, y0, mw, mh, psr, peak: best, r, inverted: sign0 ? sign0[bj] < 0 : false,
+  return { dx, dy, x0, y0, mw, mh, deg, frac, fracY, psr, peak: best, r, inverted: sign0 ? sign0[bj] < 0 : false,
     confidence: Math.min(cl((psr - p0) / span), cl((r - r0) / rspan)), aligned, mask: inner, support: mask };
+}
+
+// The stated AFM field width can be a few % off (scanner calibration), and the sample is often turned
+// by a few degrees between the instruments. placeSubFieldRS searches turn (±SUBFIELD_RS.deg) and size
+// (±SUBFIELD_RS.scale) on a coarse grid, then refines; the result is kept only when it raises the match r
+// by at least minGain over the plain placement. Two extra free parameters raise r by chance more on a
+// small patch, so the gain needed grows as 1/size below a third of the field (a 1/6 scan once took a 5 %
+// size change for +0.025), and the search is skipped when the plain placement has no confidence.
+export const SUBFIELD_RS = { deg: 3, scale: 0.05, minGain: 0.02, refFrac: 1 / 3 };
+export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUBFIELD_RS) {
+  const R = prepSubRefs(refs, n), at = (d, s) => placeSubField(R, afm, frac * s, fracY * s, n, SUBFIELD, d);
+  const base = at(0, 1); if (!base) return null;
+  if (!(base.confidence > 0)) return { ...base, scale: 1, rsUsed: false, r0: base.r };
+  const minGain = opts.minGain * Math.max(1, opts.refFrac / Math.min(frac, fracY));
+  let best = base, bs = 1;
+  const tryAt = (d, s) => { if (Math.abs(d) > opts.deg + 1e-9 || Math.abs(s - 1) > opts.scale + 1e-9) return; const p = at(d, s); if (p && p.r > best.r) { best = p; bs = s; } };
+  for (const d of [-opts.deg, -opts.deg / 2, 0, opts.deg / 2, opts.deg]) for (const s of [1 - opts.scale, 1, 1 + opts.scale]) if (d || s !== 1) tryAt(d, s);
+  for (const step of [opts.deg / 4, opts.deg / 8]) { const d0 = best.deg, s0 = bs; tryAt(d0 - step, s0); tryAt(d0 + step, s0); }
+  for (const step of [opts.scale / 2, opts.scale / 4]) { const d0 = best.deg, s0 = bs; tryAt(d0, s0 - step); tryAt(d0, s0 + step); }
+  const used = best !== base && best.r - base.r >= minGain;
+  return used ? { ...best, scale: bs, rsUsed: true, r0: base.r } : { ...base, scale: 1, rsUsed: false, r0: base.r, rBest: best.r };
 }
 
 /* ---------- BSD photometric stereo ---------- */
