@@ -810,6 +810,40 @@ streak's slowest part (changes over 60+ lines) has the same frequencies as the s
 x slope tells how much the sample has there, but not which part is which, so some streak stays. Replacing the line
 profile with the clean one (an oracle, not possible on real data) closes only about 60 % of the remaining gap.
 
+## 23. BSD height on very noisy BSD: how close to the limit (19 December 2026)
+
+At quadrant noise 0.7 and 1.0 the BSD height still scores r 0.85 and 0.76 (test seeds, section 9), below the 0.9
+pass mark. Before changing the method again I measured where the error is and what any filter could reach (dev
+seeds 500–502, the page's own scoring: plane-levelled, 8 px border left out).
+
+**Where the error is.** Blurring both the result and the truth by 2, 4, 8 or 16 px raises r by only 0.01–0.03, so
+the error is not speckle: it is broad relief, tens of pixels wide. White slope noise integrates into height noise
+whose power grows as 1/frequency², so the long wavelengths are the ones the noise buries.
+
+**What any filter could reach.** An oracle Wiener filter that is given the true height spectrum (per radial band,
+or even per frequency) and applied to the same noisy slopes:
+
+| Dev seed | noise 0.7: now / oracle (band) / oracle (per frequency) | noise 1.0: now / oracle (band) / oracle (per frequency) |
+|---|---|---|
+| 500 | **0.840** / 0.800 / 0.823 | **0.740** / 0.681 / 0.725 |
+| 501 | **0.911** / 0.856 / 0.845 | **0.846** / 0.744 / 0.752 |
+| 502 | **0.778** / 0.742 / 0.752 | **0.688** / 0.640 / 0.678 |
+
+The current method (linear-denominator slopes, Wiener integration, section 9) is already above both oracles, which
+filter the slopes from the 1–2 px blurred quadrants. Better filtering alone cannot close the gap: the missing broad relief is not in
+the images.
+
+**Tried and not kept:** fitting the signal spectrum with a model (power law, exponential or Gaussian fall-off) and
+using S/(S + N) instead of the measured band gain. With the default band selection fewer than 3 bands stand above
+the noise, so the fit never ran (scores identical); with a looser selection or 256 bands it lowered r at noise 1.0
+from 0.758 to 0.49–0.64. Averaging the Wiener height with the blurred-slope height also lowered it (plain correlation
+0.735 → 0.729 on seed 500, noise 1.0).
+
+**What changed.** The page note for very noisy BSD said that *fine detail* is lost; the measurement shows it is the
+*broad* shape that is uncertain. The note now says so and gives the remedy that works: averaging about 3 frames (or a
+3× longer dwell time) cuts the noise by √3, which is the step from noise 0.7 to 0.4 here, and raised BSD height r
+from 0.850 to 0.934 on the test seeds (section 9). The model itself is unchanged.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -832,6 +866,9 @@ profile with the clean one (an oracle, not possible on real data) closes only ab
 - **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (section 20) when it already
   matches the composition at r ≥ 0.5; at about 10 % counts the correction is kept on only 1 input in 3. Drift that
   bends the map (not a straight turn, stretch or shear) is not modelled.
+- **Very noisy BSD height.** At quadrant noise ≥ 0.7 the BSD height stays below r 0.9 (0.85 / 0.76). This is the
+  data's limit, not the method's: an oracle Wiener filter given the true spectrum scores lower (section 23). Average
+  frames or rescan slower, or use AFM heights.
 - **Scan-line streaks.** Per-detector line offsets are found and mostly removed (section 22); slow drift between lines
   that looks like the sample's own profile stays, so at 3 % offsets BSD height r can stay just under 0.9.
 - **SEM data bars.** Found at the top or bottom, in TIFF, PNG and JPEG (section 21), when the strip background is
