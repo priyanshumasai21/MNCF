@@ -355,7 +355,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261219b';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261219c';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -499,7 +499,7 @@ function renderChannels() {
     body.appendChild(tr);
   }
   const aspect = channels.filter(c => Math.abs(c.w / c.h - 1) > 0.05);
-  if (aspect.length) setMsg('runMsg', `${aspect.length} channel(s) are not square; they are stretched onto a square grid.`);
+  if (aspect.length) setMsg('runMsg', `${aspect.length} channel(s) are not square. Each is stretched onto the 256 × 256 grid over the same field; the field's height is taken from the BSD/SE reference, so offsets in y and the BSD height use the true (non-square) pixel size.`);
 }
 
 const drop = $('drop'), fileIn = $('file');
@@ -582,10 +582,15 @@ function analyse() {
   const q = ['A', 'B', 'C', 'D'].map(k => by('BSD_' + k)[0]);
   const fieldUm = Math.max(1e-6, +$('fieldUm').value || 60), px = fieldUm / N;
   const notes = [];
+  // Non-square field: every channel is stretched onto the square grid over the same field, so a grid
+  // pixel is px wide and px * aspect high, with aspect = rows / columns of the reference image.
+  const refC = q.every(Boolean) ? q[0] : use.filter(c => /^BSD_[A-D]$/.test(c.role))[0] || by('BSD')[0] || by('SE')[0] || use.find(c => c.role !== 'AFM' && c.role !== 'EDS') || use[0];
+  const aspect = refC && Math.abs(refC.h / refC.w - 1) > 0.01 ? refC.h / refC.w : 1, pxY = px * aspect;
+  if (aspect !== 1) notes.push(`Non-square field (${refC.w} × ${refC.h} px in ${refC.name}): it is ${fmt(fieldUm, 2)} × ${fmt(fieldUm * aspect, 2)} µm, so a grid pixel is ${fmt(px, 4)} µm wide and ${fmt(pxY, 4)} µm high. Offsets in y and the BSD slopes in y are scaled for it.${use.some(c => /^BSD_[A-D]$/.test(c.role)) && !q.every(Boolean) ? ' The slope directions of 3 or more free detectors are not corrected for it.' : ''}`);
   let comp, height = null, refName, compSrc;
   const dets = use.filter(c => /^BSD_[A-D]$/.test(c.role));
   if (q.every(Boolean)) {
-    let sep = C.bsdSeparate(q[0].grid, q[1].grid, q[2].grid, q[3].grid);
+    let sep = C.bsdSeparate(q[0].grid, q[1].grid, q[2].grid, q[3].grid, N, C.SLOPE_SMOOTH, aspect);
     comp = sep.comp; height = sep.height; compSrc = 'BSD A+B+C+D'; refName = 'BSD sum';
     if (q.some(c => c.eightBit)) notes.push('Some BSD quadrants were read as 8-bit PNG/JPG, which loses the small differences between detectors that the height comes from. For quadrants, use 16-bit TIFF, .npy or CSV.');
     // Check the quadrant labels: with the right labels the slopes integrate (little curl).
@@ -680,11 +685,11 @@ function analyse() {
   const trueHeight = truth?.height || channels.find(c => c.role === 'TRUE_HEIGHT')?.grid || null;
   const trueComp = truth?.comp || channels.find(c => c.role === 'TRUE_COMP')?.grid || null;
   const acc = (truth || trueHeight || trueComp) ? C.compareTruth({
-    px, truth: truth || {},
-    afm: afmReg ? [afmReg.dx * px, afmReg.dy * px] : null, eds: edsReg ? [edsReg.dx * px, edsReg.dy * px] : null,
+    px, pxY, truth: truth || {},
+    afm: afmReg ? [afmReg.dx * px, afmReg.dy * pxY] : null, eds: edsReg ? [edsReg.dx * px, edsReg.dy * pxY] : null,
     bsdHeight: height, afmAligned: afmC ? aligned[afmC.name] : null, afmMask: afmReg ? C.interiorMask(afmReg.dx, afmReg.dy) : null,
     comp: q.every(Boolean) || dets.length >= 3 || by('BSD')[0] ? comp : null, trueHeight, trueComp }) : null;
-  Object.assign(result, { comp, compSrc, height, hfit, cls, reg, aligned, afmReg, edsReg, fieldUm, px, notes, planHeight, refName, afmName: afmC?.name, edsName: edsC?.name,
+  Object.assign(result, { comp, compSrc, height, hfit, cls, reg, aligned, afmReg, edsReg, fieldUm, px, pxY, aspect, notes, planHeight, refName, afmName: afmC?.name, edsName: edsC?.name,
     acc, truthSource: truth?.source || (trueHeight || trueComp ? 'truth maps' : null), ms: Math.round(performance.now() - t0) });
   renderResults();
   runPlan();
@@ -697,9 +702,9 @@ function renderResults() {
   const R = result;
   const tiles = [
     [channels.filter(c => c.role !== 'ignore' && !isTruthRole(c.role)).length, 'channels on one grid'],
-    [fmt(R.px, 3) + ' µm', 'per pixel on the 256 × 256 grid'],
+    [R.aspect !== 1 ? `${fmt(R.px, 3)} × ${fmt(R.pxY, 3)} µm` : fmt(R.px, 3) + ' µm', 'per pixel on the 256 × 256 grid'],
   ];
-  if (R.afmReg) tiles.push([`${fmt(Math.hypot(R.afmReg.dx, R.afmReg.dy) * R.px, 2)} µm`, 'AFM misplacement found']);
+  if (R.afmReg) tiles.push([`${fmt(Math.hypot(R.afmReg.dx * R.px, R.afmReg.dy * R.pxY), 2)} µm`, 'AFM misplacement found']);
   if (R.hfit) tiles.push([fmt(R.hfit.r, 2), 'BSD height vs AFM (Pearson r)'], [fmt(R.hfit.rmse, 2), 'height RMSE, AFM units'], [`${fmt(R.cls.frac[0] * 100, 0)}%`, 'pixels where BSD and AFM agree']);
   if (R.acc) tiles.unshift([`${R.acc.passed} of ${R.acc.total}`, 'checks correct against the truth'], [fmt(R.acc.accuracy, 3), 'accuracy score (1 = exact)']);
   const tw = $('tiles'); tw.replaceChildren();
@@ -711,7 +716,7 @@ function renderResults() {
     const cell = (t, cls) => { const td = document.createElement('td'); if (cls) td.className = cls; if (t instanceof Node) td.appendChild(t); else td.textContent = t; tr.appendChild(td); };
     cell(r.name); cell(r.ref);
     cell(r.confidence == null ? '0, 0' : `${fmt(r.dx)}, ${fmt(r.dy)}`, 'n');
-    cell(r.confidence == null ? '—' : `${fmt(r.dx * R.px)}, ${fmt(r.dy * R.px)}`, 'n');
+    cell(r.confidence == null ? '—' : `${fmt(r.dx * R.px)}, ${fmt(r.dy * R.pxY)}`, 'n');
     if (r.confidence == null) cell('—'); else {
       const m = document.createElement('div'); m.className = 'meter';
       const i = document.createElement('i'); const b = document.createElement('b'); b.style.width = (r.confidence * 100) + '%'; i.appendChild(b);
@@ -941,9 +946,9 @@ function report() {
   const R = result, P = planRes;
   return {
     tool: 'Find It, Measure It workbench (browser)', created: new Date().toISOString(),
-    grid: { size_px: N, field_um: R.fieldUm, pixel_um: R.px }, composition_source: R.compSrc,
+    grid: { size_px: N, field_um: R.fieldUm, field_um_y: R.fieldUm * R.aspect, pixel_um: R.px, pixel_um_y: R.pxY }, composition_source: R.compSrc,
     channels: channels.map(c => ({ file: c.name, role: c.role, size: [c.w, c.h] })),
-    registration: R.reg.map(r => ({ channel: r.name, role: r.role, reference: r.ref, offset_px: [+fmt(r.dx, 3), +fmt(r.dy, 3)], offset_um: [+fmt(r.dx * R.px, 4), +fmt(r.dy * R.px, 4)], confidence: r.confidence == null ? null : +fmt(r.confidence, 3), match_r: r.r == null ? null : +fmt(r.r, 3), note: r.note || '' })),
+    registration: R.reg.map(r => ({ channel: r.name, role: r.role, reference: r.ref, offset_px: [+fmt(r.dx, 3), +fmt(r.dy, 3)], offset_um: [+fmt(r.dx * R.px, 4), +fmt(r.dy * R.pxY, 4)], confidence: r.confidence == null ? null : +fmt(r.confidence, 3), match_r: r.r == null ? null : +fmt(r.r, 3), note: r.note || '' })),
     height_check: R.hfit ? { pearson_r: +fmt(R.hfit.r, 4), rmse: +fmt(R.hfit.rmse, 4), pearson_r_cross_validated: +fmt(R.hfit.rCV, 4), rmse_cross_validated: +fmt(R.hfit.rmseCV, 4), composition_leak_corrected: R.hfit.leakUsed, composition_leak_coeff: +fmt(R.hfit.leak, 5), relief: +fmt(R.hfit.relief, 3), fraction_agree: +fmt(R.cls.frac[0], 4), fraction_z_biased: +fmt(R.cls.frac[1], 4), fraction_afm_needed: +fmt(R.cls.frac[2], 4) } : null,
     planner: { lambda_per_min: P.lambda, budget_min: P.budget, minutes: P.costs,
       regions: P.rois.map(r => ({ rank: r.rank, id: r.id, box_px: [r.x0, r.y0, r.size, r.size], uncertainty: +fmt(r.uncertainty, 4), driver: r.driver, next: r.next.score > 0 ? r.next.name : null, why: r.why })),
@@ -961,7 +966,7 @@ function report() {
 }
 function reportMd() {
   const j = report(), L = [];
-  L.push('# Workbench report', '', `Created ${j.created}. Grid ${N} × ${N} px over ${j.grid.field_um} µm (${fmt(j.grid.pixel_um, 4)} µm/px). Composition from ${j.composition_source}.`, '');
+  L.push('# Workbench report', '', `Created ${j.created}. Grid ${N} × ${N} px over ${j.grid.field_um}${j.grid.field_um_y !== j.grid.field_um ? ` × ${fmt(j.grid.field_um_y, 3)}` : ''} µm (${fmt(j.grid.pixel_um, 4)}${j.grid.pixel_um_y !== j.grid.pixel_um ? ` × ${fmt(j.grid.pixel_um_y, 4)}` : ''} µm/px). Composition from ${j.composition_source}.`, '');
   L.push('## Registration', '', '| Channel | Reference | Offset (µm) | Confidence | r | Note |', '|---|---|---|---|---|---|');
   j.registration.forEach(r => L.push(`| ${r.channel} | ${r.reference} | ${r.offset_um.join(', ')} | ${r.confidence ?? '—'} | ${r.match_r ?? '—'} | ${r.note} |`));
   if (j.height_check) L.push('', '## BSD height vs AFM', '', `r = ${j.height_check.pearson_r}, RMSE ${j.height_check.rmse} on ${j.height_check.relief} relief. Agree ${fmt(j.height_check.fraction_agree * 100, 0)}%, Z-biased ${fmt(j.height_check.fraction_z_biased * 100, 0)}%, AFM needed ${fmt(j.height_check.fraction_afm_needed * 100, 0)}%.`);

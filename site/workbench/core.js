@@ -515,7 +515,10 @@ function bsdRatiosLinear(A, B, C, D, n, r = 2) {
   for (let k = 0; k < n * n; k++) { const d = Math.max(S[k], fl); sx[k] = (A[k] - C[k]) / d; sy[k] = (B[k] - D[k]) / d; }
   return { sx, sy };
 }
-export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
+// aspect = grid pixel height / width (pixel_y_um / pixel_x_um). A non-square image stretched onto the
+// square grid has non-square grid pixels; the BSD contrast measures the physical slope, so the grid
+// slope in y is the physical slope times aspect (times the x pixel, common to both).
+export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1) {
   const comp = new Float32Array(n * n);
   for (let k = 0; k < n * n; k++) comp[k] = (A[k] + B[k] + C[k] + D[k]) / 4;
   let { sx, sy } = bsdRatios(A, B, C, D, n), preBlur = 0;
@@ -526,12 +529,12 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH) {
   }
   // remove a global tilt (detector imbalance) before integration
   const mx = stats(sx).mean, my = stats(sy).mean;
-  for (let k = 0; k < n * n; k++) { sx[k] -= mx; sy[k] -= my; }
+  for (let k = 0; k < n * n; k++) { sx[k] -= mx; sy[k] = (sy[k] - my) * aspect; }
   const fx = slopeSmooth ? blur(sx, slopeSmooth, n) : sx, fy = slopeSmooth ? blur(sy, slopeSmooth, n) : sy;
   let wiener = null, hRaw, heightReg = null;
   if (snr < NOISY_SNR && HEIGHT_WIENER.on) {
     const r0 = bsdRatiosLinear(A, B, C, D, n, HEIGHT_WIENER.den), m0x = stats(r0.sx).mean, m0y = stats(r0.sy).mean;
-    for (let k = 0; k < n * n; k++) { r0.sx[k] -= m0x; r0.sy[k] -= m0y; }
+    for (let k = 0; k < n * n; k++) { r0.sx[k] -= m0x; r0.sy[k] = (r0.sy[k] - m0y) * aspect; }
     wiener = frankotWiener(r0.sx, r0.sy, noiseSigma(r0.sx, n), noiseSigma(r0.sy, n), n);
     hRaw = wiener.height;
     heightReg = levelHeight(frankotChellappa(fx, fy, n), n).height;
@@ -1318,15 +1321,15 @@ export function otsu(a) {
 // composition passes at >= 90 % of pixels in the right phase.
 // Each check also gets a 0..1 score: registration 1 - error / (2 x tolerance), floored at 0
 // (1 = exact, 0.5 = at the tolerance); height r (floored at 0); composition the share of pixels right.
-export function compareTruth({ px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, trueHeight, trueComp, phaseSmooth = PHASE_SMOOTH, phaseFlatten = PHASE_FLATTEN }, n = N) {
+export function compareTruth({ px, pxY = px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, trueHeight, trueComp, phaseSmooth = PHASE_SMOOTH, phaseFlatten = PHASE_FLATTEN }, n = N) {
   const checks = [], tol = px;
   const reg = (name, found, want) => {
     if (!want) return;
     if (!found) { checks.push({ name, kind: 'registration', note: 'no channel with this role was loaded', pass: false, score: 0, missing: true }); return; }
-    const err = Math.hypot(found[0] - want[0], found[1] - want[1]);
+    const err = Math.hypot(found[0] - want[0], found[1] - want[1]), errPx = Math.hypot((found[0] - want[0]) / px, (found[1] - want[1]) / pxY);
     const mf = Math.hypot(...found), mw = Math.hypot(...want);
-    checks.push({ name, kind: 'registration', found, truth: want, error: err, unit: 'µm', errorPx: err / px, tolerance: tol,
-      factor: mw > 1e-9 ? mf / mw : null, pass: err <= tol, score: Math.max(0, 1 - err / (2 * tol)) });
+    checks.push({ name, kind: 'registration', found, truth: want, error: err, unit: 'µm', errorPx: errPx, tolerance: tol,
+      factor: mw > 1e-9 ? mf / mw : null, pass: errPx <= 1, score: Math.max(0, 1 - errPx / 2) });
   };
   reg('AFM offset', afm, truth.afmUm);
   reg('EDS offset', eds, truth.edsUm);
