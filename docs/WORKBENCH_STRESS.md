@@ -844,6 +844,48 @@ from 0.758 to 0.49–0.64. Averaging the Wiener height with the blurred-slope he
 3× longer dwell time) cuts the noise by √3, which is the step from noise 0.7 to 0.4 here, and raised BSD height r
 from 0.850 to 0.934 on the test seeds (section 9). The model itself is unchanged.
 
+## 24. Drifted EDS map at low counts (19 December 2026)
+
+Section 20 corrects a turned, stretched or sheared EDS map, but at 10 % counts the warp was kept on only 1 input in 3
+(test seeds: EDS turned 2°, 14 of 15 checks, EDS offset score 0.57).
+
+**Where it failed.** The turn search found the right warp (match r 0.82 → 0.86–0.87), but the keep rule asks for a
+20 % cut in the misfit 1 − r, and at low counts most of that misfit is counting noise that no warp can remove: on the
+same maps without drift the match tops out near r 0.85 (10 % counts) or 0.76 (5 % counts).
+
+**A harness fix first.** `eds_rot2_low` added the counting noise *before* turning the map, which smooths the noise. A
+detector counts after the beam has drifted, so the noise is white on the drifted map. Five conditions with the noise
+added last were added (`*_low_post` in `DRIFT`: turned 2° and 3°, stretched 4 %, the drift mix, all at 10 % counts,
+and turned 2° at 5 % counts); `eds_rot2_low` is kept as it was.
+
+**Fix (`registerAffine`).** The map's own noise ceiling is estimated: the variance of the 5 × 5-box-blurred map against
+the Immerkær noise left after that box, r_max = √(1 − noise / variance). When r_max < 0.99 (a low-count map) the search
+compares maps blurred by 4 px instead of 2 and keeps a warp that cuts the misfit by 12 % instead of 20 %, still
+re-checked with the page's EDS registration. Clean maps keep the old settings (a 4 px blur for every map lowered the
+stretched-5 % score on the dev seeds from 0.95 to 0.73).
+
+Tried and dropped: judging the gain against the estimated ceiling instead of against r = 1. The ceiling estimate is
+rough (the page's registration scores above it), so real warps were still rejected.
+
+Chosen on dev seeds 500–502 (blur 2 / 3 / 4 / 6 and 20 % / 12 % compared); results on test seeds 700–702:
+
+| Condition | Checks | EDS offset score | Accuracy |
+|---|---|---|---|
+| turned 2°, 10 % counts (noise before drift) | 14 → **15** | 0.573 → **0.873** | 0.913 → 0.973 |
+| turned 2°, 10 % counts | 14 → **15** | 0.474 → **0.876** | 0.894 → 0.974 |
+| turned 2°, 5 % counts | 13 → **15** | 0.398 → **0.864** | 0.878 → 0.972 |
+| stretched 4 %, 10 % counts | 13 → 14 | 0.301 → 0.592 | 0.859 → 0.917 |
+| turned 3°, 10 % counts | 15 → 15 | 0.894 → 0.900 | 0.978 → 0.979 |
+| drift mix, 10 % counts | 15 → 15 | 0.860 → 0.902 | 0.971 → 0.979 |
+| the 13 other drift conditions | unchanged | unchanged | unchanged |
+
+**False warps.** Drift-free maps at 10 % or 5 % counts, few-Zn, few-Zn at 10 % counts and the combined case, 30 seeds
+each (510–539): 0 of 150 warped. EDS maps from a different phantom at full, 10 % and 5 % counts (20 each): 0 of 60
+warped; the best match was r 0.36, under the 0.5 floor. The page adds "compared after 4 px smoothing because the map has
+few counts" to the EDS row when this mode was used.
+
+**Still open:** a 4 % stretch at 10 % counts is fixed on 2 of 3 test inputs; one stays at EDS score 0.3.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -863,9 +905,9 @@ from 0.850 to 0.934 on the test seeds (section 9). The model itself is unchanged
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
-- **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (section 20) when it already
-  matches the composition at r ≥ 0.5; at about 10 % counts the correction is kept on only 1 input in 3. Drift that
-  bends the map (not a straight turn, stretch or shear) is not modelled.
+- **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (sections 20 and 24) when it
+  already matches the composition at r ≥ 0.5, down to 5 % counts for a turn; a 4 % stretch at 10 % counts is still
+  missed on 1 input in 3. Drift that bends the map (not a straight turn, stretch or shear) is not modelled.
 - **Very noisy BSD height.** At quadrant noise ≥ 0.7 the BSD height stays below r 0.9 (0.85 / 0.76). This is the
   data's limit, not the method's: an oracle Wiener filter given the true spectrum scores lower (section 23). Average
   frames or rescan slower, or use AFM heights.
