@@ -625,7 +625,9 @@ export function registerBend(ref, mov, cfg = EDS_BEND, n = N, verify = (a, b) =>
   const r0 = fitV(mov, g), none = { used: false, r0, r: r0, noisy, warped: mov, pc: g }; // pc = registerEDS(ref, warped map): reused by the caller, it is the slow step
   if (!(r0 >= cfg.minR) || noisy) return none; // few counts: noise, or a stretch registerAffine missed, fits as a bend as well as a real one does (section 31), so such maps are left alone
   const sgn = pearson(R, shiftImage(M, g.dx, g.dy, n), interiorMask(g.dx, g.dy, n)) < 0 ? -1 : 1;
-  const hpf = a => { const lo = blur(a, cfg.hp, n), o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = a[i] - lo[i]; return o; }, Rh = hpf(R), Mh = hpf(M); // smooth shading taken out: it would pull the band shifts
+  const hpf = a => { const lo = blur(a, cfg.hp, n), o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = a[i] - lo[i];
+    for (let y = 0; y < n; y++) { let s = 0; for (let x = 0; x < n; x++) s += o[y * n + x]; s /= n; for (let x = 0; x < n; x++) o[y * n + x] -= s; } return o; } // each row's mean too: scan-line streaks in the BSD reference are row-constant, carry no position, and pulled bands to false bends (section 32)
+   , Rh = hpf(R), Mh = hpf(M); // smooth shading taken out: it would pull the band shifts
   const hh = Math.floor(n / (cfg.bands + 1)), S = cfg.search, gx = Math.round(g.dx), gy = Math.round(g.dy), pts = [], W2 = 2 * S + 1;
   for (let k = 1; k <= cfg.bands; k++) { const yc = Math.round(k * n / (cfg.bands + 1)), y0 = Math.max(0, yc - hh), y1 = Math.min(n, yc + hh);
     const sc = new Float64Array(W2 * W2).fill(NaN); let best = -Infinity, bu = 0, bv = 0;
@@ -1102,10 +1104,11 @@ export function lineBias(sy, n = N, opts = SLOPE_LINES, sx = null) {
 // and leaves its slope signal plus its own line offsets. Per detector, the line-to-line spread of that difference's line
 // medians is compared with the column-to-column spread (as in lineBias); if any detector is above `gate`, every detector's
 // line profile is replaced by its running mean over `win` lines (the slow part may be the sample's own profile and stays).
-// Off by default: with the Wiener lineBias it lowered BSD height r on every streak condition tested (section 22).
-export const DET_LINES = { on: false, detectWin: 5, win: 63, gate: 3 };
+// On since section 32, with the pair scheme below (the high-pass form lowered BSD height r with the Wiener lineBias, section 22).
+// gate 5: faint streaks (ratio 3.6-4.2 at 1% offsets) are within the line-median error, and fixing them cost ~0.003 r; 2% and up score 6.3+.
+export const DET_LINES = { on: true, detectWin: 5, win: 63, gate: 5, pairs: true };
 export function detectorLineOffsets(imgs, n = N, opts = DET_LINES) {
-  if (!opts.on || imgs.length < 2) return { imgs, used: false };
+  if (!opts.on || imgs.length < 2 || (opts.pairs && imgs.length !== 4)) return { imgs, used: false }; // pairs: only the labelled 4-quadrant layout (A-C left-right, B-D up-down)
   const K = imgs.length, M = new Float32Array(n * n);
   for (const a of imgs) for (let i = 0; i < n * n; i++) M[i] += a[i] / K;
   const med = arr => Float32Array.from(arr).sort()[arr.length >> 1];
@@ -1121,6 +1124,13 @@ export function detectorLineOffsets(imgs, n = N, opts = DET_LINES) {
   }
   const used = Math.max(...ratios) > opts.gate;
   if (!used) return { imgs, used, ratios };
+  if (opts.pairs && K === 4) { // A, C (left-right pair): the line median of A - mean holds only the offset (a line's mean
+    // left-right slope is ~0), so all of it goes. B, D (up-down pair): their line medians also hold the sample's own slope
+    // down the image, with opposite signs, so only their common part goes; the rest is left to lineBias on the y slope.
+    const cBD = rows[1].map((v, y) => (v + rows[3][y]) / 2), prof = [rows[0], cBD, rows[2], cBD];
+    const out = imgs.map((a, k) => { const o = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = a[y * n + x] - prof[k][y]; return o; });
+    return { imgs: out, used, ratios };
+  }
   const out = imgs.map((a, k) => { const ex = hp(rows[k], opts.win), o = new Float32Array(n * n);
     for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = a[y * n + x] - ex[y]; return o; });
   return { imgs: out, used, ratios };
@@ -1156,7 +1166,7 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspec
   // SE is registered to the slope of the unsmoothed height: smoothing moved its sharpest edges
   // (512 px brass set: SE 0.003 -> 0.33 µm off with the smoothed height).
   const heightSharp = wiener ? height : slopeSmooth ? levelHeight(frankotChellappa(sx, sy, n), n, lv.bowl).height : height;
-  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr, wiener: wiener ? wiener.kept : null, heightReg: heightReg || height, lineBias: lb.used || dl.used };
+  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr, wiener: wiener ? wiener.kept : null, heightReg: heightReg || height, lineBias: lb.used || dl.used, detLines: dl.used };
 }
 // Curl energy of a slope field relative to its energy: 0 for a field that is the gradient of a
 // surface. Used to tell the detector layout from the data.
@@ -1213,7 +1223,7 @@ function eigSym(M) {
 // curl-free condition becomes d(sx)/dY = aspect * d(sy)/dX (grid pixels), and the y slope Frankot-Chellappa needs is
 // aspect * sy. With aspect = 1 nothing changes.
 export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1) {
-  const dl = detectorLineOffsets(imgs, n); imgs = dl.imgs;
+  const dl = { used: false }; // detector order unknown here (labels may be wrong, or 3 free detectors), so the A-C / B-D pair fix of detectorLineOffsets does not apply
   const K = imgs.length, comp = new Float32Array(n * n), Lm = new Float64Array(n * n);
   const mean = imgs.map(a => Math.abs(stats(a).mean) || 1), L = imgs.map((a, k) => {
     const o = new Float32Array(n * n), fl = 1e-3 * mean[k];
