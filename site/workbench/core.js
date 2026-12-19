@@ -685,7 +685,7 @@ export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUB
 // SUBFIELD_DETECT.minConf is used. Dev seeds: unrelated AFM maps (24 pairs, full field to 1/4 scans)
 // reached at most 0.03 after the size search; true 1/3 scans on noisy BSD (quadrant noise 0.4) 0.20-0.42,
 // clean ones 0.91-1.
-export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, minPsrStable: 10, stablePsr: 9, stablePx: 3, rRefine: true, rRefineConf: [0.7, 1.12] };
+export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, minPsrStable: 11, stablePsr: 9, stablePx: 3, rRefine: true, rRefineConf: [0.7, 1.12] };
 export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT, deg = 0) {
   const R = prepSubRefs(refs, n), tried = [];
   const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, deg); if (p) tried.push({ f, p }); return p; };
@@ -724,6 +724,8 @@ export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DE
   // chance peak of an unrelated map does not (48 more unrelated pairs: PSR up to 12.5 at one width, which the bar of
   // 12 alone accepted, but no stable neighbour above 9.3). With that check the bar drops to minPsrStable (10):
   // single-BSD 1/3 scans with PSR 10.5-11.9 at the true width are no longer lost.
+  // Section 29: AFM maps of another sample that were turned (not tested in section 27) reached PSR 10.4 and 10.8 with a
+  // stable neighbour and were accepted at 10, so the bar is now 11 (the single-BSD scan section 27 recovered: 11.5).
   let gi = -1; grid.forEach((p, k) => { if (p && (gi < 0 || p.psr > grid[gi].psr)) gi = k; });
   const sp0 = gi >= 0 ? grid[gi] : null;
   const stable = sp0 && [grid[gi - 1], grid[gi + 1]].some(q => q && q.psr >= opts.stablePsr && Math.hypot(q.dx - sp0.dx, q.dy - sp0.dy) <= opts.stablePx);
@@ -745,19 +747,43 @@ export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DE
 // (90 % to 15 % in 15 % steps), ranked by PSR, which unlike confidence still rises when the size or angle is a little
 // off; then the full width search at the best angle and a turn refinement (±2°, ±1°, ±0.5°) at that width.
 // Used only when detectSubField at 0° is not accepted.
-export const SUBFIELD_DETECT_ROT = { range: 20, step: 4, fracs: Array.from({ length: 12 }, (_, i) => 0.9 * 0.85 ** i).filter(f => f >= 0.15) };
+// Section 29: on noisy or single-BSD references the confidence stays near 0, so when the confidence route finds
+// nothing, the sharp-peak route of section 17 (with section 27's neighbour-width check) is also tried here, with one more check for the extra free turn: a turn
+// half a coarse step (2°) either way must put the scan within stablePx of the same place with PSR >= angStablePsr.
+// Before that the coarse turn is refined by PSR at the coarse width (±2°, ±1°), and after, the turn at the found width.
+// Bars from 30 AFM maps of another sample (turned 1/2-1/4 scans against single-BSD, noisy and clean references):
+// against a BSD height reference chance peaks with stable neighbours reached PSR 10.8, true noisy-BSD scans turned 6°
+// and -10° at least 11.9 at the search stage, so the bar is 11; against a single BSD image (phase + boundary reference)
+// chance peaks reached 11.5 while true turned scans gave 11.1-11.5, and a turned result once beat a correct 0° match
+// of an unturned scan; the route is off there (0). A turned result from this route never replaces a 0° match.
+// 20 more unrelated maps against BSD height: one reached 11.6 after the final turn refine (at 21.5°, outside the
+// range searched) while true noisy turned scans reach 12.6-16.8 there, hence rotFinalPsr 12 and the range check.
+export const SUBFIELD_DETECT_ROT = { range: 20, step: 4, fracs: Array.from({ length: 12 }, (_, i) => 0.9 * 0.85 ** i).filter(f => f >= 0.15), psrRoute: true, rotMinPsr: [11, 0], rotFinalPsr: 12, angStablePsr: 9 };
 export function detectSubFieldRot(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT_ROT) {
-  const R = prepSubRefs(refs, n);
-  let bp = null, bd = 0;
+  const R = prepSubRefs(refs, n), at = (f, d) => placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, d);
+  const rotBar = opts.rotMinPsr ? opts.rotMinPsr[R.length > 1 ? 1 : 0] : 0; // [BSD height reference, phase + boundary reference]
+  let bp = null, bd = 0, bf = 0;
   for (let d = -opts.range; d <= opts.range + 1e-9; d += opts.step) { if (Math.abs(d) < 1e-9) continue;
-    for (const f of opts.fracs) { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, d); if (p && (!bp || p.psr > bp.psr)) { bp = p; bd = d; } } }
+    for (const f of opts.fracs) { const p = at(f, d); if (p && (!bp || p.psr > bp.psr)) { bp = p; bd = d; bf = f; } } }
   if (!bp) return null;
+  // 1) confidence route (unchanged since section 23): kept first, it gives the best turn on clean data
   let best = detectSubField(R, afm, aspectY, n, { ...SUBFIELD_DETECT, minPsr: 0 }, bd);
   if (!best) return null;
   for (const st of [opts.step / 2, opts.step / 4, opts.step / 8]) { const d0 = best.deg;
-    for (const d of [d0 - st, d0 + st]) { const p = placeSubField(R, afm, best.frac, Math.min(0.97, best.frac * aspectY), n, SUBFIELD, d);
+    for (const d of [d0 - st, d0 + st]) { const p = at(best.frac, d);
       if (p && (p.confidence > best.confidence + 1e-9 || (Math.abs(p.confidence - best.confidence) <= 1e-9 && p.r > best.r))) best = { ...best, ...p, frac: best.frac }; } }
-  return { ...best, accepted: best.confidence >= SUBFIELD_DETECT.minConf };
+  const conf = { ...best, accepted: best.confidence >= SUBFIELD_DETECT.minConf };
+  if (conf.accepted || !opts.psrRoute || !rotBar) return conf;
+  // 2) PSR route (section 29): noisy BSD height, where the confidence measure fails
+  for (const st of [opts.step / 2, opts.step / 4]) { const d0 = bd; for (const d of [d0 - st, d0 + st]) { if (Math.abs(d) < 1e-9) continue; const p = at(bf, d); if (p && p.psr > bp.psr) { bp = p; bd = d; } } }
+  let q = detectSubField(R, afm, aspectY, n, { ...SUBFIELD_DETECT, minPsr: rotBar, minPsrStable: rotBar }, bd);
+  if (!q || !q.byPsr || !q.accepted) return conf;
+  for (const st of [opts.step / 2, opts.step / 4, opts.step / 8]) { const d0 = q.deg;
+    for (const d of [d0 - st, d0 + st]) { const p = at(q.frac, d); if (p && p.psr > q.psr) q = { ...q, ...p, frac: q.frac }; } }
+  const angStable = [q.deg - opts.step / 2, q.deg + opts.step / 2].some(d => { const r = at(q.frac, d); return r && r.psr >= opts.angStablePsr && Math.hypot(r.dx - q.dx, r.dy - q.dy) <= SUBFIELD_DETECT.stablePx; });
+  // after the turn refine: true noisy turned scans PSR 12.6-16.8; an unrelated map reached 11.6 at 21.5 deg, outside
+  // the range searched (section 29), so both the final PSR and the turn must be in bounds
+  return { ...q, accepted: angStable && q.psr >= opts.rotFinalPsr && Math.abs(q.deg) <= opts.range + 1e-9, byPsr: true };
 }
 
 /* ---------- BSD photometric stereo ---------- */
