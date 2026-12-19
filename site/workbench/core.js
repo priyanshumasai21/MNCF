@@ -52,36 +52,69 @@ export function normalize(a) {
 // one exactly constant row); findDataBar also finds bars at the top, bars whose first row is not exactly constant
 // (Zeiss) and bars in JPEG files, where compression noise means no row is exactly constant. A bar row has at least
 // half its pixels within ±tol of the image range of one value that is at the dark or bright end of the image
-// (extreme: the strip background is black or white; text is sparse). Counted from the edge, allowing up to 2 rows
-// of dense text; kept only if the bar is 2-30 % of the height and the 6 rows next to it have under a quarter of their
-// pixels at any of the bar's levels, so a dark pore or a saturated edge of the sample is not cut.
-export const DATABAR = { flat: 0.5, imgFlat: 0.25, minFrac: 0.02, maxFrac: 0.3, gap: 2, edge: 6, tol: 0.015, extreme: 0.05 };
+// (extreme: the strip background is black or white; text is sparse), or, for a grey strip, at least half its pixels
+// within ±greyTol (0.6 % of the range) of any one value: much flatter than any sample row. Counted from the edge,
+// allowing up to 2 lines of dense text; kept only if the bar is 2-30 % of the image and the 6 lines next to it have
+// under a quarter of their pixels at any of the bar's levels, so a dark pore or a saturated edge of the sample is not
+// cut. The same test runs on columns for a bar at the left or right side (section 25).
+export const DATABAR = { flat: 0.5, imgFlat: 0.25, minFrac: 0.02, maxFrac: 0.3, gap: 2, edge: 6, tol: 0.015, extreme: 0.05, grey: true, greyTol: 0.004, sides: true };
 export function findDataBar(a, w, h, opts = DATABAR) {
   let lo = Infinity, hi = -Infinity;
   for (let i = 0; i < w * h; i++) { const v = a[i]; if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; } }
-  const none = { top: 0, bottom: 0, h };
+  const none = { top: 0, bottom: 0, left: 0, right: 0, h, w };
   if (!(hi > lo) || h < 32 || w < 32) return none;
-  const q = opts.tol * (hi - lo), nb = Math.ceil((hi - lo) / q) + 2, cnt = new Int32Array(nb);
-  const bin = v => Math.round((v - lo) / q);
-  const near = (y, b) => { let c = 0; for (let x = 0; x < w; x++) { const v = a[y * w + x]; if (Number.isFinite(v) && Math.abs(bin(v) - b) <= 1) c++; } return c / w; };
-  const mode = y => { cnt.fill(0); for (let x = 0; x < w; x++) { const v = a[y * w + x]; if (Number.isFinite(v)) cnt[bin(v)]++; }
-    let best = 0, b = 0; for (let k = 0; k < nb; k++) { const c = (cnt[k - 1] || 0) + cnt[k] + (cnt[k + 1] || 0); if (c > best) { best = c; b = k; } }
-    return { share: best / w, b }; };
-  const isExtreme = b => b * q <= opts.extreme * (hi - lo) || b * q >= (1 - opts.extreme) * (hi - lo);
-  const side = rowAt => {
-    let k = 0, gap = 0, last = 0; const bins = [];
-    while (k < Math.floor(opts.maxFrac * h) + opts.gap + 1) {
-      const md = mode(rowAt(k));
-      if (md.share >= opts.flat && isExtreme(md.b)) { gap = 0; last = k + 1; bins.push(md.b); } else if (++gap > opts.gap) break;
+  const binner = tol => { const q = tol * (hi - lo); return { q, nb: Math.ceil((hi - lo) / q) + 2, bin: v => Math.round((v - lo) / q) }; };
+  const A = binner(opts.tol), G = binner(opts.greyTol), cntA = new Int32Array(A.nb), cntG = new Int32Array(G.nb);
+  // line k from one side: L pixels, the j-th at index at(k, j)
+  const near = (at, L, k, B, b) => { let c = 0; for (let j = 0; j < L; j++) { const v = a[at(k, j)]; if (Number.isFinite(v) && Math.abs(B.bin(v) - b) <= 1) c++; } return c / L; };
+  const mode = (at, L, k, B, cnt) => { cnt.fill(0); for (let j = 0; j < L; j++) { const v = a[at(k, j)]; if (Number.isFinite(v)) cnt[B.bin(v)]++; }
+    let best = 0, b = 0; for (let m = 0; m < B.nb; m++) { const c = (cnt[m - 1] || 0) + cnt[m] + (cnt[m + 1] || 0); if (c > best) { best = c; b = m; } }
+    return { share: best / L, b }; };
+  const isExtreme = b => b * A.q <= opts.extreme * (hi - lo) || b * A.q >= (1 - opts.extreme) * (hi - lo);
+  const side = (at, L, depth) => {
+    let k = 0, gap = 0, last = 0; const lev = [];
+    while (k < Math.floor(opts.maxFrac * depth) + opts.gap + 1) {
+      const md = mode(at, L, k, A, cntA); let ok = null;
+      if (md.share >= opts.flat && isExtreme(md.b)) ok = [A, md.b];
+      else if (opts.grey) { const mg = mode(at, L, k, G, cntG); if (mg.share >= opts.flat) ok = [G, mg.b]; }
+      if (ok) { gap = 0; last = k + 1; lev.push([...ok, k]); } else if (++gap > opts.gap) break;
       k++;
     }
-    if (last < Math.max(3, opts.minFrac * h) || last > opts.maxFrac * h) return 0;
-    const levels = [...new Set(bins)]; // background, and frame lines at the other extreme (Thermo: black strip, white lines)
-    for (let j = 0; j < opts.edge; j++) for (const b of levels) if (near(rowAt(last + j), b) >= opts.imgFlat) return 0;
-    return last;
+    // grey lines count only at the bar's own background level (at least half of the lines up to its last grey line):
+    // a flat sample line next to a black bar is not part of it
+    const greys = lev.filter(l => l[0] === G);
+    if (greys.length) {
+      let gm = 0, gc = 0; for (const [, b] of greys) { const c = greys.filter(l => Math.abs(l[1] - b) <= 1).length; if (c > gc) { gc = c; gm = b; } }
+      const lastG = Math.max(...greys.filter(l => Math.abs(l[1] - gm) <= 1).map(l => l[2])), upto = lev.filter(l => l[2] <= lastG).length;
+      const kept = lev.filter(l => l[0] === A || (gc >= 0.5 * upto && Math.abs(l[1] - gm) <= 1));
+      lev.length = 0; last = 0; let prev = -1;
+      for (const l of kept) { if (l[2] - prev - 1 > opts.gap) break; lev.push(l); last = l[2] + 1; prev = l[2]; }
+    }
+    // candidate ends: on a grey bar the black/white lines after its last grey line may be a frame line (part of the
+    // bar) or the image's own flat dark background (the extreme is then the image's darkest level), so the cut steps
+    // out from the grey edge one line at a time and the first that passes the edge test is kept
+    let ends = [lev];
+    if (greys.length && lev.some(l => l[0] === G)) { let i = lev.length; while (i > 0 && lev[i - 1][0] === A) i--;
+      ends = []; for (let j = i; j <= lev.length; j++) ends.push(lev.slice(0, j)); }
+    for (const e of ends) {
+      const end = e.length ? e[e.length - 1][2] + 1 : 0;
+      if (end < Math.max(3, opts.minFrac * depth) || end > opts.maxFrac * depth) continue;
+      // background, and frame lines at the other extreme (Thermo: black strip, white lines)
+      const levels = [...new Map(e.map(([B, b]) => [(B === A ? 'a' : 'g') + b, [B, b]])).values()];
+      let ok = true; for (let j = 0; j < opts.edge && ok; j++) for (const [B, b] of levels) if (near(at, L, end + j, B, b) >= opts.imgFlat) { ok = false; break; }
+      if (ok) return end;
+    }
+    return 0;
   };
-  const bottom = side(k => h - 1 - k), top = side(k => k);
-  return { top, bottom, h: h - top - bottom };
+  const bottom = side((k, x) => (h - 1 - k) * w + x, w, h), top = side((k, x) => k * w + x, w, h);
+  const right = opts.sides ? side((k, y) => y * w + (w - 1 - k), h, w) : 0, left = opts.sides ? side((k, y) => y * w + k, h, w) : 0;
+  return { top, bottom, left, right, h: h - top - bottom, w: w - left - right };
+}
+// Cut a found bar off: rows at the top/bottom, columns at the left/right.
+export function cropBar(a, w, h, bar) {
+  const W = w - bar.left - bar.right, H = h - bar.top - bar.bottom, o = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) o.set(a.subarray((y + bar.top) * w + bar.left, (y + bar.top) * w + bar.left + W), y * W);
+  return o;
 }
 export function cropRows(a, w, h, top, bottom) {
   return a.slice(top * w, (h - bottom) * w);
