@@ -1119,6 +1119,66 @@ off), in 62 s. The built-in sample still passes 5 of 5, with no console errors.
 **Still open.** A turned scan with only a single BSD image still needs the width entered: there a true match and a
 chance match of an unrelated map look the same (PSR 10.5–11.5 for both).
 
+## 30. Text and a scale bar printed over the SEM image (20 December 2026)
+
+Sections 21 and 25 cut off the information strip that SEM software adds beside the image. Text, a scale bar or a
+label box printed over the image itself was left in, and was stated as a limit ("crop it before loading"). New stress
+condition `OVERLAY` (tools/workbench_stress.html): a detector name at the top left, a 14-character label at the bottom
+right and a scale bar with its length at the bottom left, drawn into every SEM and BSD image at the same pixels, in
+white or black beyond the data range, or as white text in a black label box; also at double size, with JPEG-like
+noise, on a single BSD image and on noisy BSD (0.2). The page's strip cut runs first, as on the workbench.
+
+**Where it failed.** Thin text cost a little (EDS offset 0.97 → 0.95, 0.90 at double size). A label box did real
+damage: the phase map took the black box as a phase (0.69), and a double-size box (80 % of the image width) was
+mistaken by `findDataBar` for an information strip, so 34 rows of sample were cut off, the image was stretched, and
+every EDS and AFM offset was lost (0 of 25 checks). On the page the same set gave EDS and AFM offsets several µm off.
+
+**Fix.** Two parts, both in `site/workbench/core.js`:
+- `findOverlay` / `inpaint`, run by `prepareImage` on SE and BSD images. The marks are the pixels at one exact value at
+  an end of the scale (at least 20 pixels exactly there, as software draws them; JPEG noise is allowed for), grouped
+  into connected marks. A mark is taken when it is thin like a stroke and most of its edge jumps sharply into the
+  data; a filled box at an end of the scale that holds such marks is taken too, unless it spans 90 % of the image
+  (that is a strip, for `findDataBar`). The value must also stand apart from the data — fewer data pixels near it
+  than a fifth of the marks, and than 0.5 % of the image — which leaves clipped (saturated) data alone. The marks
+  are filled in from their surroundings (layer by layer, then a harmonic smoothing), and the note says how many.
+- `findDataBar`: a strip runs from edge to edge, so at both ends of its lines most pixels must be at a strip level.
+  A label box in a corner has sample at its other end and is no longer cut.
+
+**False marks — three wrong first versions, caught and fixed.** (1) Taking every sharp-edged set of pixels near
+either end of the scale also took the flat dark grains of a single BSD image (19 534 pixels) and isolated noise minima;
+requiring at least 20 pixels at exactly the end value and stroke-thin marks fixed it. (2) Thin saturated edges of
+clipped SE images look like white strokes (up to 7 000 pixels); a gap test (few data pixels near the value) fixed it.
+(3) That gap test, counted against the whole image, still passed the real Vickers BSD images, which hold 3 264
+saturated pixels (588 marked); counted against the marks as well, it rejects them. Now: 0 pixels marked on all 40 SEM
+and BSD images of the 9 published and sample sets, and on all 1 155 SEM and BSD images of every other stress condition
+(clipped, noisy, scan lines, strips, drift, small scans). The strip cut is unchanged on all 56 images of the published
+sets (the Vickers strip, 79 rows, is still found) and on every strip and clipped condition of sections 21 and 25.
+
+**Results.** Held-out seeds 710–714 (decisions were made on 700–702), the page's flow with its strip cut; checks passed,
+mean score, EDS offset, phase:
+
+| Text over the image | Before | After |
+|---|---|---|
+| none (clean) | 25/25, 0.993, 0.971, 1.000 | same |
+| white text + scale bar | 25/25, 0.986, 0.946, 0.991 | 25/25, 0.992, 0.969, 1.000 |
+| black text + scale bar | 25/25, 0.990, 0.967, 0.993 | 25/25, 0.993, 0.972, 1.000 |
+| white text in a black label box | 22/25, 0.915, 0.913, 0.686 | **25/25, 0.990, 0.967, 0.994** |
+| white text, JPEG noise | 25/25, 0.986, 0.946, 0.991 | 25/25, 0.992, 0.970, 0.999 |
+| double size | 25/25, 0.971, 0.901, 0.966 | 25/25, 0.993, 0.972, 1.000 |
+| double-size label box | **0/25**, 0.490 (strip cut wrongly) | **25/25, 0.991, 0.973, 0.996** |
+| single BSD image | 20/20, 0.967, 0.946, 0.991 | 20/20, 0.982, 0.969, 1.000 |
+| noisy BSD (0.2) | 25/25, 0.974, 0.925, 0.976 | 25/25, 0.979, 0.932, 0.993 |
+
+All text conditions: 167 → 195 of 195 checks. About 97 % of the text pixels are found (the rest are 1–2 pixel bits).
+
+On the workbench page (double-size label box, seed 710, field 60 µm): 6 972 pixels (10.6 %) filled in, no strip cut;
+EDS offset 1.28, 1.42 µm (true 1.27, 1.40), AFM offset 0.16, −2.69 µm (true 0.16, −2.69), in 4.4 s (old: the box rows
+were cut, EDS 1.22, 4.96 µm and AFM 0.35, 1.00 µm). The built-in sample still passes 5 of 5 with nothing marked and no
+console errors.
+
+**Still open.** Text drawn in a grey inside the data range, or over data already at the text's value (white text on a
+saturated region), cannot be told from the sample and is left in.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1151,4 +1211,5 @@ chance match of an unrelated map look the same (PSR 10.5–11.5 for both).
 - **Scan-line streaks.** Per-detector line offsets are found and mostly removed (section 22); slow drift between lines
   that looks like the sample's own profile stays, so at 3 % offsets BSD height r can stay just under 0.9.
 - **SEM data bars.** Found at any side, in TIFF, PNG and JPEG, on a black, white or grey strip (sections 21 and 25).
-  Text or a scale bar printed over the image itself (no strip) is not removed: crop it before loading.
+  Text, a scale bar or a label box printed over the image itself is found and filled in (section 30) when drawn in a
+  value beyond the data; text in a grey inside the data range, or over saturated data, is left in.
