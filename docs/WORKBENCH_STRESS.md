@@ -1179,6 +1179,72 @@ console errors.
 **Still open.** Text drawn in a grey inside the data range, or over data already at the text's value (white text on a
 saturated region), cannot be told from the sample and is left in.
 
+## 31. EDS map bent by drift during the scan (20 December 2026)
+
+Sections 20 and 24 undo an EDS map that is turned, stretched or sheared as a whole. Drift that changes while the map
+is acquired (minutes, row by row) bends it instead: the shift is a smooth curve in the row, which no single turn,
+stretch or shear fits. This was stated as a limit ("drift that bends the map is not modelled"). New stress condition
+`BEND` (tools/workbench_stress.html): the EDS map is displaced by a curve of the row, zero at the centre row —
+parabola 4 px (in x, or 3 px in y), half sine 3 px, full sine wave 2 px, cubic 4 px, sine in x with a parabola in y,
+a 2° turn plus a 3 px parabola; also at 10 % counts; and five no-bend controls (clean, 3° turn, 10 % counts, few Zn
+grains, a mix of streaks, hot pixels, shading and 30 % counts). A new score compares the whole aligned EDS map with
+the true one (`info.edsMapR`), since the EDS offset check only looks at one point.
+
+**Where it failed.** One shift per map is a compromise between rows: whole-map match fell (0.764 clean → 0.740 for a
+bent map) and the EDS offset score fell to 0.70 for a 4 px parabola (the mean shift is a third of the bend away from
+the centre), with one EDS check lost on 5 held-out maps.
+
+**Fix.** `registerBend` in `site/workbench/core.js`, run on the EDS map after `registerAffine` on the page and in the
+harness. It measures the shift of 15 overlapping row bands against the composition by correlation (smoothed, with
+smooth shading taken out; ±6 px around the whole-map shift, on a 2 px grid refined to the pixel and then sub-pixel),
+drops bands that a cubic through the other bands does not predict within 1.5 px, fits degree 3 and degree 5
+polynomials in the row and keeps the stronger (F test of the curve against one shift). The map is unbent row by row,
+keeping its centre-row offset for the registration. It is used only when F ≥ 15, the rows move 1.6–8 px, and the
+match does not get worse. Maps with few counts are left alone (see below).
+
+**Wrong first versions — caught on held-out and unrelated inputs.**
+1. Accepting on the whole-map match gain was too weak: a 4 px bend raises the match only 0.978 → 0.982, so the
+   bend was found and then rejected. It was replaced by the F test on the band shifts.
+2. Degree 5 swings at the map edges (fits of 8.6 px for a 3.6 px bend). The curve is now held flat past the outer
+   bands.
+3. One wrong edge band on a 3:4 image was taken into a degree 5 fit, which bent around it (a false bend). Now bands
+   are checked leave-one-out against a cubic before fitting.
+4. On held-out seeds, shading in the SEM pulled the band shifts: the no-bend "mix" control was bent on 2 of 5 maps
+   (EDS offset 0.89 → 0.53). Smooth shading is now taken out before the bands are compared (0 of 8 bent).
+5. Splitting each band into left and right halves to measure its noise did not work: half bands are too small and lock
+   onto wrong peaks (up to 5.8 px apart). Reverted.
+6. A threshold chosen from the first seeds (F ≥ 9, then 12) let in a 2:1 image (F 9.0) and a label box (F 12.8). The
+   final F ≥ 15 was set from all 295 inputs at once: no-bend maps reach at most 12.8 with a bend of 1.6 px or more,
+   real bends on normal maps reach at least 26 (two weak ones, F 7.8 and 9.8, are missed).
+7. At 10 % counts no test separated real bends from noise, or from a stretch that `registerAffine` misses at those
+   counts: a missed 4 % stretch scored F 34.7 and was "straightened" into a worse map (EDS offset 0.83 → 0.49). The
+   gain at those counts was small anyway (46 → 47 of 50 checks), so low-count maps are not bent at all.
+
+**Results.** Held-out seeds 710–714 (decisions on 700–702), the page's flow with text removal; checks passed, used,
+whole-map match to the true EDS map, EDS offset score, mean score:
+
+| EDS map | Before | After |
+|---|---|---|
+| bent, normal counts (7 kinds) | 174/175, match 0.740, offset 0.796, 0.958 | **175/175**, used 33/35, match **0.758**, offset **0.911**, 0.981 |
+| parabola 4 px | 24/25, 0.740, 0.695, 0.937 | 25/25, 0.762, 0.926, 0.984 |
+| sine wave 2 px | 25/25, 0.723, 0.738, 0.946 | 25/25, 0.752, 0.873, 0.973 |
+| sine in x + parabola in y | 25/25, 0.729, 0.770, 0.952 | 25/25, 0.757, 0.911, 0.981 |
+| bent, 10 % counts | 46/50 | same (left alone) |
+| no bend (5 controls) | 125/125 | same, used 0 of 25 |
+
+Development seeds 700–702: bent maps 104 → 105 of 105 checks, used 21 of 21; no-bend controls used 0 of 15. False use
+on all 223 inputs without a bend (the 40 controls on 8 seeds and 183 inputs of every other stress condition: clean,
+noisy, non-square, small and turned scans, drift, strips, streaks, text): 0. The band search takes about 60 ms plus one EDS registration, which the page now reuses
+(no second registration of the same map), so the EDS step costs about 0.2 s more on a bent map and nothing extra
+otherwise.
+
+On the workbench page (parabola 4 px, seed 710, field 60 µm): "EDS map bent by drift during the scan, straightened:
+rows moved up to 3.3 px (15 row bands, match r 0.981 → 0.986)", EDS offset 1.31, 1.45 µm (true 1.27, 1.40), AFM
+offset 0.16, −2.69 µm (exact), in 3.1 s. The built-in sample still passes 5 of 5 with no bend and no console errors.
+
+**Still open.** Bends at low counts (10 %) are not corrected; bends under about 1.6 px, or that change faster than
+the band spacing (1/16 of the map), are not found; drift within a row (along the fast scan) is not modelled.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1204,7 +1270,8 @@ saturated region), cannot be told from the sample and is left in.
 - **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (sections 20 and 24) when it
   already matches the composition at r ≥ 0.5, down to 5 % counts for a turn; a 4 % stretch at 10 % counts is missed
   on about 1 input in 20 (22 of 23 kept, section 26): there the counting noise outweighs the warp, so take more counts.
-  Drift that bends the map (not a straight turn, stretch or shear) is not modelled.
+  Drift that bends the map row by row is corrected on maps with normal counts (section 31: held-out 174 → 175 of 175
+  checks, 0 false uses on 223 inputs without a bend); at 10 % counts a bend cannot be told from noise and is left alone.
 - **Very noisy BSD height.** At quadrant noise ≥ 0.7 the BSD height stays below r 0.9 (0.85 / 0.76). This is the
   data's limit, not the method's: an oracle Wiener filter given the true spectrum scores lower (section 23). Average
   frames or rescan slower, or use AFM heights.
