@@ -1245,6 +1245,70 @@ offset 0.16, −2.69 µm (exact), in 3.1 s. The built-in sample still passes 5 o
 **Still open.** Bends at low counts (10 %) are not corrected; bends under about 1.6 px, or that change faster than
 the band spacing (1/16 of the map), are not found; drift within a row (along the fast scan) is not modelled.
 
+## 32. Scan-line streaks: per-detector offsets fixed on the raw images (20 December 2026)
+
+Section 22 left this open: with 3 % per-detector line offsets one input in three kept BSD height r under 0.9, and
+`detectorLineOffsets` (a raw-image step) was kept off because it made things worse. Oracle tests now showed why the
+y-slope fix alone cannot finish the job: the offsets are added to the raw A–D images before the ratio, so after the
+ratio they are divided by the local brightness and leak into the x slope as well (kx ≠ 0). Replacing the height's
+line profile with the true one gave only r 0.948 / 0.964 / 0.992 (clean 0.998), while removing the true offsets from
+the raw images restored clean r (0.998 / 0.999 / 0.998). So the fix has to be on the raw images.
+
+**Fix (`detectorLineOffsets`, `DET_LINES` in `site/workbench/core.js`, now on).**
+- Each detector minus the mean of all four cancels the sample's brightness. An estimator study picked the plain line
+  median of that difference: about 11 % error for A and C, about 30 % for B and D, because B and D also carry the
+  sample's own slope down the image, with opposite signs.
+- Pair scheme: A and C (left-right pair) lose their whole line median, since a line's mean left-right slope is about
+  zero. B and D (up-down pair) lose only the part they share. The B−D difference holds the sample's y slope and is left
+  to the Wiener `lineBias` step of section 22.
+- Used only on the labelled four-quadrant layout (`pairs: true`). With 3 free detectors, or when the labels may be
+  swapped (`bsdSeparateN`), the order of the pairs is not known and the step is skipped.
+- Gate 5 (was 3): the per-detector line/column spread ratio is 3.6–4.2 for 1 % offsets, 6.3–7.5 for 2 %, and 8.6–9.6
+  for 3 %. At 1 % the line-median error is as large as the streak, and fixing it cost about 0.003 r. Bright clipping
+  (NOBAR clip_bright30, ratio 3.7) had been a false use at gate 3.
+- The page adds a note when it is used.
+
+**A second bug the streak inputs showed: false EDS bends (section 31).** The EDS map is matched against the BSD sum,
+which carries the streaks. Row-constant stripes pulled the band search, and 6 of 88 streak inputs got a bend that was
+not there (F up to 68.6, past the F ≥ 15 gate). EDS offset scores dropped to as low as 0.76. Section 31's false-use
+count (0 of 223) had missed them: it ran the streak conditions on one seed only. Fix (`registerBend`): each row's mean
+is also taken out of the high-passed reference and map before the band search. A row-constant stripe carries no
+position, so nothing real is lost.
+
+**Results** (fix off → on; the workbench's own steps, with the EDS affine and bend steps on; dev seeds 700–702,
+held-out 710–714):
+
+| Inputs | Checks | BSD height r | EDS offset score | False EDS bends |
+|---|---|---|---|---|
+| Streaks, dev (11 kinds × 3 seeds) | 155 → 159 of 162 | 0.943 → 0.960 | 0.954 → 0.965 | 2 → 0 |
+| Streaks, held-out (11 × 5) | 261 → 264 of 270 | 0.939 → 0.949 | 0.951 → 0.955 | 4 → 0 |
+| Bent EDS maps, held-out (7 × 5) | 175 → 175 of 175 | 0.999 | 0.911 → 0.916 | bends used 33 → 33 |
+| Bent EDS maps, dev (7 × 3) | 105 → 105 of 105 | 0.998 | 0.899 → 0.893 | bends used 21 → 21 |
+| Bent maps at 10 % counts, no-bend controls | unchanged (74 of 80, 200 of 200) | unchanged | unchanged | 0 → 0 |
+| 149 inputs of every other kind | 612 → 612 of 738 | unchanged | unchanged | 2 → 0 |
+
+Held-out, by streak kind (BSD height r): 3 % offsets 0.926 → 0.940, 5 % 0.868 → 0.915 (22 → 23 of 25 checks),
+3 % with noise 0.924 → 0.941, 3 % with shading 0.926 → 0.940, 3 % gain + 2 % offsets 0.950 → 0.954. 1 % offsets,
+gain-only streaks, 3 free detectors, swapped labels and single-BSD inputs are not changed. The detector step fired on
+0 of 163 inputs without streaks. On bent EDS maps the row-mean change moves single maps both ways (largest drop: 2 px
+wave @702, 0.932 → 0.876) and is about neutral on average.
+
+On the workbench page (3 % offsets, seed 711, field 60 µm): the streak note shows, no bend is reported, EDS offset
+−0.66, 0.03 µm (true −0.65, 0.03; before this fix −0.64, 0.06 with a false 2.1 px bend), AFM offset 0.78, 2.86 µm
+(exact), in 3.7 s. The built-in sample still passes 5 of 5 with no console errors.
+
+**Mistakes caught on the way.**
+- A Wiener fix applied to each raw image (like section 22's) was worse (dev seed 702: r 0.977 → 0.891).
+- The first pair version also ran on 3-detector inputs, through the old high-pass path: 0.883 → 0.851. Now skipped
+  for anything but four labelled quadrants.
+- It also ran inside `bsdSeparateN`, the free path used when labels look swapped, where the pair order is unknown:
+  swapped labels @701 0.930 → 0.908. Removed there.
+- A first diagnostic scored the height with a raw Pearson r that did not match the check; redone with the check's own
+  plane-levelled fit.
+
+**Still open.** 3 free detectors and swapped labels keep their streaks (r about 0.90–0.93 at 3 %). The B−D part of
+the streak is left to the y-slope fix, so 5 % offsets still miss 2 of 25 checks.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1275,8 +1339,9 @@ the band spacing (1/16 of the map), are not found; drift within a row (along the
 - **Very noisy BSD height.** At quadrant noise ≥ 0.7 the BSD height stays below r 0.9 (0.85 / 0.76). This is the
   data's limit, not the method's: an oracle Wiener filter given the true spectrum scores lower (section 23). Average
   frames or rescan slower, or use AFM heights.
-- **Scan-line streaks.** Per-detector line offsets are found and mostly removed (section 22); slow drift between lines
-  that looks like the sample's own profile stays, so at 3 % offsets BSD height r can stay just under 0.9.
+- **Scan-line streaks.** Per-detector line offsets are now taken off the raw quadrant images before the ratio
+  (section 32; held-out 3 % offsets r 0.926 → 0.940, 5 % 0.868 → 0.915), and the y-slope part by section 22. With 3 free
+  detectors or swapped labels the pair order is unknown and only the y-slope fix runs; 5 % offsets still miss 2 of 25.
 - **SEM data bars.** Found at any side, in TIFF, PNG and JPEG, on a black, white or grey strip (sections 21 and 25).
   Text, a scale bar or a label box printed over the image itself is found and filled in (section 30) when drawn in a
   value beyond the data; text in a grey inside the data range, or over saturated data, is left in.
