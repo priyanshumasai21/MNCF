@@ -21,6 +21,7 @@ export function stressSet(seed, v) {
   const big = v.bigShift, ang = r() * 2 * Math.PI, mag = big ? 50 + r() * 20 : 0;
   const sh = big ? [mag * Math.cos(ang), mag * Math.sin(ang)] : [(r() - 0.5) * 30, (r() - 0.5) * 30], es = [(r() - 0.5) * 12, (r() - 0.5) * 12];
   const p = C.phantom(seed, { shift: sh, edsShift: es, zLeak: v.zLeak || 0, znFrac: v.znFrac, grains: v.grains, relief: v.relief });
+  const edsMap = v.edsBend || v.edsTruth ? C.phantom(seed, { shift: sh, edsShift: [0, 0], zLeak: v.zLeak || 0, znFrac: v.znFrac, grains: v.grains, relief: v.relief }).channels.EDS_Cu : null; // EDS without drift or noise, in the SEM frame
   const ch = p.channels;
   if (v.qnoise) for (const q of ['BSD_A', 'BSD_B', 'BSD_C', 'BSD_D']) { const a = ch[q]; for (let i = 0; i < a.length; i++) a[i] += v.qnoise * g(); }
   if (v.det3) { // 3 detectors 120° apart at an unknown azimuth, unequal gains
@@ -68,6 +69,10 @@ export function stressSet(seed, v) {
   let afm = ch.AFM_height;
   if (v.edsShear || v.edsRot || v.edsAniso) { const t = (v.edsRot || 0) * Math.PI / 180, sh = v.edsShear || 0, ax = v.edsAniso || 1, c = (N - 1) / 2; // EDS map drifted during a long acquisition
     ch.EDS_Cu = warp(ch.EDS_Cu, (x, y) => { const X = (x - c) / ax + sh * (y - c), Y = y - c; return [c + Math.cos(t) * X + Math.sin(t) * Y, c - Math.sin(t) * X + Math.cos(t) * Y]; }); }
+  if (v.edsBend) { // drift that bends the map (section 31): a smooth function of the row (time), zero at the centre row
+    const c = (N - 1) / 2, prof = ([kind, A]) => y => { const t = (y - c) / c; return kind === 'quad' ? A * t * t : kind === 'sin' ? A * Math.sin(Math.PI * t) : kind === 'wave' ? A * Math.sin(2 * Math.PI * t) : A * t ** 3; };
+    const bx = v.edsBend.x ? prof(v.edsBend.x) : () => 0, by = v.edsBend.y ? prof(v.edsBend.y) : () => 0;
+    ch.EDS_Cu = warp(ch.EDS_Cu, (x, y) => [x + bx(y), y + by(y)]); }
   if (v.edsScale && v.edsNoiseLast) edsCount(); // counts taken after the drift: white per-pixel noise on the drifted map (section 24)
   if (v.edsRes) { const m = v.edsRes, a = ch.EDS_Cu, lo = new Float32Array(m * m), f = N / m; // EDS map taken at m x m pixels
     for (let y = 0; y < m; y++) for (let x = 0; x < m; x++) { let sum = 0; for (let j = 0; j < f; j++) for (let i = 0; i < f; i++) sum += a[(y * f + j) * N + x * f + i]; lo[y * m + x] = sum / (f * f); }
@@ -127,7 +132,7 @@ export function stressSet(seed, v) {
     const s = new Float32Array(N * N); for (const c of chans.filter(c => c.role.startsWith('BSD_'))) for (let i = 0; i < N * N; i++) s[i] += c.grid[i] / 4;
     chans = chans.filter(c => !c.role.startsWith('BSD_') && c.role !== 'SE'); chans.push({ name: 'BSD', role: 'BSD', grid: s }); }
   const px = p.fieldUm / N;
-  return { chans, aspect, barFound, oldNote, truth: { afmUm: (afmCentre || sh).map(x => x * px), edsUm: es.map(x => x * px), fieldUm, afmFieldUm, height: truthH, comp: truthC } };
+  return { chans, aspect, barFound, oldNote, truth: { afmUm: (afmCentre || sh).map(x => x * px), edsUm: es.map(x => x * px), fieldUm, afmFieldUm, height: truthH, comp: truthC, edsMap } };
 }
 // The workbench analysis (site/workbench/index.html analyse()), with switches for the changes under test.
 export function run(set, P = {}) {
@@ -176,7 +181,8 @@ export function run(set, P = {}) {
       info.AFM = { conf: sp.confidence, psr: sp.psr }; reg.AFM = { dx: sp.dx, dy: sp.dy }; aligned.AFM = sp.aligned; info.afmMask = sp.mask; continue;
     }
     if (role === 'EDS' && P.edsAffine) { const af = C.registerAffine(comp, src, C.REG_OPTS.EDS, C.EDS_AFFINE, N, (a, b) => C.registerEDS(a, b)); info.edsAff = [af.used, +af.r0.toFixed(3), +af.r.toFixed(3), af.params, af.verified?.map(x => +x.toFixed(3)), +af.rMax.toFixed(3)]; if (af.used) src = af.warped; } // EDS drifted: undo turn / stretch / shear
-    if (role === 'EDS' && P.edsNcc) pc = C.registerEDS(comp, src);
+    if (role === 'EDS' && P.edsBend) { const bd = C.registerBend(comp, src, P.bendCfg || C.EDS_BEND); info.bendPts = bd.pts; info.edsBend = [bd.used, +bd.r0.toFixed(3), +bd.r.toFixed(3), bd.amp != null ? +bd.amp.toFixed(2) : null, bd.bands ?? null, bd.F != null ? +bd.F.toFixed(1) : null, bd.deg ?? null, bd.noisy]; if (bd.used) src = bd.warped; info.edsPc = bd.pc; } // EDS drift that bends the map
+    if (role === 'EDS' && P.edsNcc) pc = info.edsPc || C.registerEDS(comp, src);
     else if (role === 'AFM' && !height) { pc = !se && P.afmNcc ? C.registerAFMComp(comp, src) : !se && P.afmComp ? C.phaseCorrelate(comp, src, N, C.REG_OPTS_AFM_COMP) : C.registerChannel(se || comp, src, o);
       if (se) { const g = C.gradient(C.blur(src, 1)), m = g.gx.map((v, i) => Math.hypot(v, g.gy[i])); const p2 = C.registerChannel(se, m, { ...o, blur: 1 }); if (p2.psr > pc.psr) pc = p2; } }
     else if (role === 'AFM' && P.rotScale) { const hr = sep?.heightReg || height; const rs = C.registerRotScale(hr, src, o); info.rs = [rs.angle, rs.scale, rs.r0, rs.r]; pc = C.registerChannel(hr, rs.warped, o); if (rs.used) { pc = { ...pc }; src2 = rs.warped; } }
@@ -184,6 +190,7 @@ export function run(set, P = {}) {
     info[role] = { conf: pc.confidence, psr: pc.psr };
     if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
     reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src2 || src, pc.dx, pc.dy); }
+  if (truth.edsMap && aligned.EDS) { const m = new Uint8Array(N * N); for (let y = 16; y < N - 16; y++) for (let x = 16; x < N - 16; x++) m[y * N + x] = 1; info.edsMapR = +Math.abs(C.pearson(C.blur(aligned.EDS, 1), truth.edsMap, m)).toFixed(4); } // whole EDS map vs the true one (drift left anywhere lowers it)
   const acc = C.compareTruth({ px, pxY, truth, afm: reg.AFM ? [reg.AFM.dx * px, reg.AFM.dy * pxY] : null, eds: reg.EDS ? [reg.EDS.dx * px, reg.EDS.dy * pxY] : null,
     bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: info.afmMask || (reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null),
     comp: sep || by('BSD')[0] ? comp : null, trueHeight, trueComp, phaseFlatten: P.flatten ?? false });
@@ -242,6 +249,11 @@ export const WIDE = { wide_4x3: { crop: [256, 192] }, tall_3x4: { crop: [192, 25
 // text over the image (docs/WORKBENCH_STRESS.md section 30): table(cacheOf(OVERLAY, [700, 701, 702]), AFTER2)
 export const OVERLAY = Object.fromEntries(Object.entries({ txt_white: { overlay: 'white' }, txt_black: { overlay: 'black' }, txt_box: { overlay: 'box' }, txt_white_jpeg: { overlay: 'white', ovJpeg: true },
   txt_big: { overlay: 'white', ovScale: 2 }, txt_box_big: { overlay: 'box', ovScale: 2 }, txt_bsdonly: { overlay: 'white', bsdOnly: true }, txt_noisy: { overlay: 'white', qnoise: 0.2 } }).map(([k, v]) => [k, { ...v, barFix: true }])); // barFix: the page's strip cut runs first
+// EDS drift that bends the map (docs/WORKBENCH_STRESS.md section 31): table(cacheOf(BEND, [700, 701, 702]), { ...AFTER2, edsAffine: true, edsBend: true }); info.edsMapR = whole-map r vs the true map
+export const BEND = { bend_quad4: { edsBend: { x: ['quad', 4] } }, bend_sin3: { edsBend: { x: ['sin', 3] } }, bend_wave2: { edsBend: { x: ['wave', 2] } }, bend_quad_y3: { edsBend: { y: ['quad', 3] } },
+  bend_xy: { edsBend: { x: ['sin', 3], y: ['quad', 2] } }, bend_cubic4: { edsBend: { x: ['cubic', 4] } }, bend_rot2_quad3: { edsRot: 2, edsBend: { x: ['quad', 3] } },
+  bend_quad4_low: { edsBend: { x: ['quad', 4] }, edsScale: 0.1, edsNoiseLast: true }, bend_sin3_low: { edsBend: { x: ['sin', 3] }, edsScale: 0.1, edsNoiseLast: true },
+  null_clean: { edsTruth: true }, null_rot3: { edsRot: 3, edsTruth: true }, null_low: { edsScale: 0.1, edsTruth: true }, null_fewzn: { znFrac: 0.12, edsTruth: true }, null_combo: { afmLines: 2, hot: 0.002, shading: 0.2, qnoise: 0.03, edsScale: 0.3, edsTruth: true } };
 export const NOISY = { noise_0p2: { qnoise: 0.2 }, noise_0p4: { qnoise: 0.4 }, noise_0p7: { qnoise: 0.7 }, noise_1p0: { qnoise: 1.0 } };
 export function cacheOf(conds, seeds) { const S = {}; for (const [k, v] of Object.entries(conds)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
 export function cache(seeds) { const S = {}; for (const [k, v] of Object.entries(CONDS)) S[k] = seeds.map(s => stressSet(s, v)); return S; }
@@ -258,7 +270,7 @@ export function table(S, P) {
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
 export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
-Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, WIDE3, DRIFT, DATABAR, NOBAR, LINES, OVERLAY, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
+Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, WIDE3, DRIFT, DATABAR, NOBAR, LINES, OVERLAY, BEND, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
 </script></body></html>
