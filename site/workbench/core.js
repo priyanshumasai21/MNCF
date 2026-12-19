@@ -56,8 +56,10 @@ export function normalize(a) {
 // within ±greyTol (0.6 % of the range) of any one value: much flatter than any sample row. Counted from the edge,
 // allowing up to 2 lines of dense text; kept only if the bar is 2-30 % of the image and the 6 lines next to it have
 // under a quarter of their pixels at any of the bar's levels, so a dark pore or a saturated edge of the sample is not
-// cut. The same test runs on columns for a bar at the left or right side (section 25).
-export const DATABAR = { flat: 0.5, imgFlat: 0.25, minFrac: 0.02, maxFrac: 0.3, gap: 2, edge: 6, tol: 0.015, extreme: 0.05, grey: true, greyTol: 0.004, sides: true };
+// cut. The same test runs on columns for a bar at the left or right side (section 25). A strip runs from edge to edge,
+// so at both ends of its lines (DATABAR.ends of the length) at least DATABAR.endShare of the pixels must be at a bar
+// level or an end of the scale; a label box printed in a corner of the image is left to findOverlay (section 30).
+export const DATABAR = { flat: 0.5, imgFlat: 0.25, minFrac: 0.02, maxFrac: 0.3, gap: 2, edge: 6, tol: 0.015, extreme: 0.05, grey: true, greyTol: 0.004, sides: true, ends: 0.04, endShare: 0.6 };
 export function findDataBar(a, w, h, opts = DATABAR) {
   let lo = Infinity, hi = -Infinity;
   for (let i = 0; i < w * h; i++) { const v = a[i]; if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; } }
@@ -101,6 +103,11 @@ export function findDataBar(a, w, h, opts = DATABAR) {
       if (end < Math.max(3, opts.minFrac * depth) || end > opts.maxFrac * depth) continue;
       // background, and frame lines at the other extreme (Thermo: black strip, white lines)
       const levels = [...new Map(e.map(([B, b]) => [(B === A ? 'a' : 'g') + b, [B, b]])).values()];
+      // a strip runs from edge to edge: at both ends of its lines most pixels are at a bar level or an end of the scale
+      // (a label box printed in a corner of the image has sample at one end; section 30)
+      if (opts.ends) { const m = Math.max(2, Math.round(opts.ends * L)), barLike = v => Number.isFinite(v) && (isExtreme(A.bin(v)) || levels.some(([B, b]) => Math.abs(B.bin(v) - b) <= 1));
+        let okEnds = true; for (const j0 of [0, L - m]) { let c = 0; for (let k = 0; k < end; k++) for (let j = j0; j < j0 + m; j++) if (barLike(a[at(k, j)])) c++; if (c < opts.endShare * end * m) okEnds = false; }
+        if (!okEnds) continue; }
       let ok = true; for (let j = 0; j < opts.edge && ok; j++) for (const [B, b] of levels) if (near(at, L, end + j, B, b) >= opts.imgFlat) { ok = false; break; }
       if (ok) return end;
     }
@@ -150,9 +157,86 @@ export function prepareImage(data, w, h, opts = {}) {
       }
     }
   }
+  if (opts.overlay && opts.truth !== true) { const ov = findOverlay(data, w, h);
+    if (ov.count) { data = inpaint(data, w, h, ov.mask); notes.push(`text / scale bar printed over the image: ${ov.count} pixel(s) (${(100 * ov.count / (w * h)).toFixed(1)} %) filled in from their surroundings`); } }
   const sp = opts.truth === true || opts.despike === false ? { count: 0 } : despike(data, w, h);
   if (sp.count) { data = sp.data; notes.push(`${sp.count} isolated outlier pixel(s) (hot/dead pixels or spikes) replaced by the local median`); }
   return { data, w, h, notes };
+}
+
+// Text, a scale bar or a label box printed over the SEM image itself, with no strip (section 30). The software draws
+// them in one exact value at an end of the scale (white 255 / 65535 or black 0) with sharp edges. An end of the scale
+// is considered only when at least OVERLAY.minExact pixels hold exactly that value (noise spreads sample data), and
+// only when that value stands apart from the data: fewer data pixels lie within OVERLAY.jump of the data's 1-99 %
+// range of it than OVERLAY.gapRatio times the pixels at it, and than OVERLAY.gapFrac of all data pixels (clipped,
+// saturated data runs right up to its clip level: the published Vickers BSD images, clipped stress images).
+// Pixels at that value, or within a small tolerance of it (JPEG noise: min(OVERLAY.tol noise sigmas, OVERLAY.tolFrac
+// of the 5-95 % range)), are grouped into connected marks; a mark is taken when it is thin like a stroke
+// (2 area / edge <= 8 px, more for big images) and most of its edge (OVERLAY.edge) jumps by more than that same
+// OVERLAY.jump. A filled box at an end of the scale that holds such marks and fills its bounding rectangle
+// (OVERLAY.boxFill) is taken too, unless it spans 90 % of the image (a data strip: cut off by findDataBar). The pixels are then filled in from their surroundings (inpaint). Text drawn in a
+// value inside the data range, or over data already at that value, cannot be told from the sample and is left.
+export const OVERLAY = { minExact: 20, tol: 4, tolFrac: 0.05, jump: 0.15, gapRatio: 0.2, gapFrac: 0.005, edge: 0.6, thick: 0.004, boxFill: 0.95, minPx: 3, maxFrac: 0.15 };
+export function findOverlay(a, w, h, opts = OVERLAY) {
+  const n = w * h, mask = new Uint8Array(n), none = { mask, count: 0 };
+  const vals = new Set(); for (let i = 0; i < n && vals.size < 20; i += Math.max(1, Math.floor(n / 5000))) vals.add(a[i]);
+  if (vals.size < 20) return none;
+  let mx = -Infinity, mn = Infinity; for (let i = 0; i < n; i++) { const v = a[i]; if (v > mx) mx = v; if (v < mn) mn = v; }
+  let nMx = 0, nMn = 0; for (let i = 0; i < n; i++) { if (a[i] === mx) nMx++; else if (a[i] === mn) nMn++; }
+  const useHi = nMx >= opts.minExact, useLo = nMn >= opts.minExact;
+  if (!useHi && !useLo) return none;
+  const step = Math.max(1, Math.floor(n / 50000)), diffs = [], all = [];
+  for (let i = 0; i < n; i += step) { all.push(a[i]); if ((i % w) + 1 < w) diffs.push(Math.abs(a[i + 1] - a[i])); }
+  diffs.sort((x, y) => x - y); all.sort((x, y) => x - y);
+  const D0 = all[Math.floor(0.95 * (all.length - 1))] - all[Math.floor(0.05 * (all.length - 1))];
+  const tol = Math.min(opts.tol * 1.4826 * diffs[diffs.length >> 1] / Math.SQRT2, opts.tolFrac * D0);
+  const cand = new Int8Array(n); // +1 at the maximum, -1 at the minimum
+  for (let i = 0; i < n; i++) cand[i] = useHi && a[i] >= mx - tol ? 1 : useLo && a[i] <= mn + tol ? -1 : 0;
+  const rest = []; for (let i = 0; i < n; i += step) if (!cand[i]) rest.push(a[i]);
+  if (rest.length < 100) return none;
+  rest.sort((x, y) => x - y);
+  const D = rest[Math.floor(0.99 * (rest.length - 1))] - rest[Math.floor(0.01 * (rest.length - 1))], thr = opts.jump * D;
+  // the mark value must stand apart from the data: clipped data has many pixels just inside the clip level
+  let nearHi = 0, nearLo = 0, cHi = 0, cLo = 0;
+  for (let i = 0; i < n; i++) { const c = cand[i]; if (c > 0) cHi++; else if (c < 0) cLo++; else { if (mx - a[i] <= thr) nearHi++; if (a[i] - mn <= thr) nearLo++; } }
+  const nRest = n - cHi - cLo, okHi = cHi && nearHi <= Math.min(opts.gapRatio * cHi, opts.gapFrac * nRest), okLo = cLo && nearLo <= Math.min(opts.gapRatio * cLo, opts.gapFrac * nRest);
+  if (!okHi || !okLo) for (let i = 0; i < n; i++) if ((cand[i] > 0 && !okHi) || (cand[i] < 0 && !okLo)) cand[i] = 0;
+  if (!okHi && !okLo) return none;
+  const thick = Math.max(8, opts.thick * Math.max(w, h));
+  const lab = new Int32Array(n), comps = [], stack = [];
+  for (let i0 = 0; i0 < n; i0++) { if (!cand[i0] || lab[i0]) continue;
+    const sg = cand[i0], ext = sg > 0 ? mx : mn, id = comps.length + 1, px = []; let edge = 0, sharp = 0, x0 = w, x1 = 0, y0 = h, y1 = 0;
+    lab[i0] = id; stack.push(i0);
+    while (stack.length) { const i = stack.pop(), x = i % w, y = (i - x) / w; px.push(i);
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { if (!dx && !dy) continue; const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (cand[j] === sg) { if (!lab[j]) { lab[j] = id; stack.push(j); } }
+        else if (!dx || !dy) { edge++; if (Math.abs(a[j] - ext) > thr) sharp++; } } }
+    comps.push({ id, sg, px, edge, sharp, bb: [x0, x1, y0, y1] }); }
+  let count = 0; const take = c => { for (const i of c.px) mask[i] = 1; count += c.px.length; c.taken = true; };
+  for (const c of comps) if (c.px.length >= opts.minPx && c.edge && c.sharp >= opts.edge * c.edge && 2 * c.px.length / c.edge <= thick) take(c);
+  for (const c of comps) { if (c.taken) continue; const [x0, x1, y0, y1] = c.bb, bw = x1 - x0 + 1, bh = y1 - y0 + 1; if (bw < 8 || bh < 6) continue;
+    let fill = 0, marks = 0; for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = y * w + x; if (lab[i] === c.id) fill++; else if (mask[i]) { fill++; marks++; } }
+    if (marks && fill >= opts.boxFill * bw * bh && bw < 0.9 * w && bh < 0.9 * h) take(c); } // a full-width strip is findDataBar's
+  if (count > opts.maxFrac * n) return none; // too much: not an overlay
+  return { mask, count };
+}
+// Fill masked pixels from their surroundings: layer by layer from the edge inward (mean of known 8-neighbours),
+// then smoothed by Gauss-Seidel sweeps of the 4-neighbour mean (a harmonic fill).
+export function inpaint(a, w, h, mask, sweeps = 200) {
+  const o = Float32Array.from(a), known = new Uint8Array(w * h); let todo = [];
+  for (let i = 0; i < w * h; i++) { if (mask[i]) todo.push(i); else known[i] = 1; }
+  const list = todo.slice();
+  while (todo.length) { const next = [], done = [];
+    for (const i of todo) { const x = i % w, y = (i - x) / w; let s = 0, c = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if ((dx || dy) && xx >= 0 && yy >= 0 && xx < w && yy < h && known[yy * w + xx]) { s += o[yy * w + xx]; c++; } }
+      if (c) { o[i] = s / c; done.push(i); } else next.push(i); }
+    if (!done.length) break; for (const i of done) known[i] = 1; todo = next; }
+  for (let k = 0; k < sweeps; k++) for (const i of list) { const x = i % w, y = (i - x) / w; let s = 0, c = 0;
+    if (x > 0) { s += o[i - 1]; c++; } if (x < w - 1) { s += o[i + 1]; c++; } if (y > 0) { s += o[i - w]; c++; } if (y < h - 1) { s += o[i + w]; c++; }
+    o[i] = s / c; }
+  return o;
 }
 
 // Isolated outliers (hot/dead detector pixels, AFM spikes). A pixel is replaced by the median of
