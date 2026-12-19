@@ -1060,6 +1060,65 @@ true width); on seed 901 r is flat over 0.17–0.18 with a second peak at 0.15; 
 For these few-feature scans r cannot tell the width to better than about 5 %, and at 1/6 of the field that is already
 more than a pixel at the scan's edge. Scans this small still need the width entered when it is known.
 
+## 29. Turned scans on noisy BSD with the width blank (19 December 2026)
+
+Section 16's turned search accepts a width only by confidence, which needs a match r of at least 0.6. With noisy
+BSD quadrants (noise 0.4) or a single BSD image the confidence stays near 0, so a smaller scan that was also turned
+was never found with the width blank. Measured on 1/3 scans turned 6° and −10° (test seeds 700–702, the page's flow):
+1 of 12 placed right; noisy BSD 20 of 30 checks, single BSD image 12 of 24.
+
+**Where it failed.** On noisy BSD the search already had the answer: its coarse step (turn in 4° steps, width in
+15 % steps) put all six noisy scans within 0.5 px of the truth at sharp peaks (PSR 11.9–15.8). The width search
+there then found the width within 2 % by the sharp-peak route of section 17 — but that route is switched off inside
+the turned search, so nothing was accepted.
+
+**Fix (`detectSubFieldRot`).** The turned search still tries the confidence route first, unchanged, so clean turned
+scans give the same turn as before. Only when that finds nothing and the reference is the BSD height (quadrants) does
+a second route run: the sharp-peak route of section 17 (with section 27's neighbouring-width check), plus one more
+check for the extra free turn — a turn 2° either way must put the scan within 3 px of the same place with PSR ≥ 9.
+The coarse turn is refined by PSR (±2°, ±1°) before the width search, and the turn again (±2°, ±1°, ±0.5°) at the
+found width; the result must then still reach PSR 12 and lie inside the ±20° searched. A turned result from this route never replaces a match already accepted at 0°. (A first version ran the
+new route before the confidence route: every check still passed, but a 1/2 scan turned 4° was then kept at its 0°
+sharp-peak match, offset score 0.969 → 0.872, so the order was swapped.)
+
+**False matches, and a mistake from section 27 found and fixed.** A new set of 30 AFM maps of another sample, this
+time turned (1/2, 1/3 and 1/4 scans turned −15° to 12°, against single-BSD, noisy and clean references), was run
+through the page's whole width-blank flow. With a bar of 10 everywhere, 5 were accepted:
+- in the turned search, three against a single BSD image (PSR 10.5, 10.7, 11.5) — while true turned single-BSD
+  scans reached only 11.1–11.5, so the two cannot be told apart;
+- two by the unturned route of section 27 itself (PSR 10.4 on a single-BSD reference, 10.8 on a clean one). Section
+  27 lowered that bar to 10 after testing only unturned unrelated maps; turned ones reach higher.
+
+So: the unturned bar is now 11 (section 27's recovered scan, seed 1205, sits at 11.5); the turned bar is 11 against
+a BSD height (chance peaks up to 10.8; true noisy turned scans at least 11.9 at the search stage); and against a
+single BSD image the new route is off. A first version also let a turned result replace a 0° match whenever its PSR was higher; that
+moved a correctly placed unturned single-BSD scan (seed 902) to a 1°-turned chance place, which is why a turned
+result from this route never replaces a 0° match. Raising a bar can only reject more, so all 30 unrelated maps are now rejected.
+
+A further 20 unrelated maps were then run against BSD-height references only (noisy and clean; 1/2, 1/3 and 1/4
+scans turned 0°, 6°, −10°, 14° and −5°; reference seeds 640–659, AFM seeds 1440–1459), since the new route is used
+there. One was accepted: PSR 11.6 at 21.5°, just outside the ±20° searched, and as steady to a change of width or turn
+as a true match. After the final turn refine the six true noisy turned scans reach PSR 12.6–16.8, so a result from
+this route must now reach PSR 12 after that refine and lie inside the searched turn range. That map is now
+rejected (0 of 20), and the weakest true scans (seed 702, PSR 12.6 and 13.2) are still placed, 5 of 5 checks each.
+
+**Results.** Width blank, the page's flow, checks passed / mean AFM offset score, old → new:
+
+| Input (seeds 700–702, 1/3 scan unless noted) | Old | New |
+|---|---|---|
+| Noisy BSD (0.4), turned 6° | 9/15, 0.000 | **15/15, 0.864** (width 0.329–0.332, turn 5–6.5°) |
+| Noisy BSD (0.4), turned −10° | 11/15, 0.287 | **15/15, 0.869** (turn −9.5° to −10.5°) |
+| Single BSD image, turned 6° / −10° | 6/12, 6/12 | same (new route off; same code path as before) |
+| Clean turned scans: 1/3 at 6°, −10°, −18°; 1/2 at 15°, 4°; 1/4 at 8° | 90/90 | 90/90, same scores (0.947, 0.960, 0.960, 0.943, 0.969, 0.924) |
+| Single BSD image, unturned 1/3 (15 seeds, includes 1205) | 58/60, 0.794 | 58/60, 0.794 |
+
+On the workbench page (noisy BSD quadrants, 1/3 scan turned 6°, seed 700, field 60 µm, AFM width blank): width
+estimated at 19.93 µm (true 20), turned 5.50° (true 6°), AFM offset 4.28, 13.75 µm (true 4.30, 13.77 µm: 0.1 px
+off), in 62 s. The built-in sample still passes 5 of 5, with no console errors.
+
+**Still open.** A turned scan with only a single BSD image still needs the width entered: there a true match and a
+chance match of an unrelated map look the same (PSR 10.5–11.5 for both).
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1074,9 +1133,11 @@ more than a pixel at the scan's edge. Scans this small still need the width ente
   checked against the authors' reconstruction and the known pyramid shape only.
 - **AFM width left blank.** Found automatically for clean and noisy-BSD inputs (sections 13 and 17) and for turned
   scans (section 16, about 25 s). With a single BSD image the width is within 5 % (section 18) and 14 of 15 inputs
-  are accepted (section 27; the miss has almost no shared signal). A match must now hold at a neighbouring width, so
-  AFM maps of another sample are no longer taken (0 of 72, was 2). Scans of 1/6 of the field are now placed right in 12 of 15
-  inputs (was 8, section 28); for the rest enter the width. Not reliable for a turned scan on noisy or single-BSD inputs: enter the width there.
+  are accepted (section 27; the miss has almost no shared signal). A match must now hold at a neighbouring width and,
+  since section 29, reach PSR 11, so AFM maps of another sample are no longer taken (0 of 72 in section 27, 0 of 50
+  more, turned ones included, in section 29). Scans of 1/6 of the field are now placed right in 12 of 15
+  inputs (was 8, section 28); for the rest enter the width. Turned scans on noisy BSD are found too (section 29;
+  30 of 30 checks, was 20). Not reliable for a turned scan with a single BSD image: enter the width there.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
