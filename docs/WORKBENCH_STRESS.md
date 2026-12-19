@@ -954,6 +954,62 @@ drifted and drift-free maps (few-Zn maps give tile warps of up to 23 %, larger t
 **Remedy for users.** Take the EDS map with more counts (longer dwell or more frames), or with drift correction on;
 the page already reports when a warp was kept and when it compared after 4 px smoothing.
 
+## 27. Scan size with the width blank: a stability check (19 December 2026)
+
+Section 18 left one single-BSD test set in three unaccepted with the AFM width blank. Measured on 15 single-BSD 1/3
+scans (test 700–702, fresh 900–902, 1100–1102, and six never-used seeds 1200–1205): 13 accepted, two missed.
+
+**Where it failed.** The two misses are different. Seed 1205 has a real match: the scan lands in the same place at
+widths 0.32, 0.333, 0.345 and 0.36 of the field, but its sharpest peak is PSR 11.9 (11.5 on the width grid), just under
+the bar of 12. Seed 702 has no usable signal at all: PSR 5–8 at every width and the place jumps around; no rule on
+these images can find it.
+
+**And a false match.** Building a larger set of AFM maps from another sample (72 pairs: 24 from section 17's check and
+48 new, mostly single-BSD references, scans 1/6 to 1/2) showed that the old rules accepted 2 of them:
+- pair 546/1346 had PSR 12.2 at one width (over the bar of 12), but the neighbouring widths put the scan elsewhere;
+- pair 547/607 had confidence 0.19 at 17 % of the field (over the 0.15 bar), but its neighbours at the same place
+  had confidence 0.
+
+**Fix (`detectSubField`).** A true scan's match moves only slowly as the trial width changes; a chance match does
+not survive a change of width. So both ways of accepting a width now need a neighbouring width (at least 4 % wider or
+narrower, from the 7 % grid) that puts the scan within 3 px of the same place:
+- the confidence route: that neighbour must also have confidence ≥ 0.15. True scans from 1/2 to 1/6 of the field
+  always had one (≥ 0.56); the false pair's had 0;
+- the sharp-peak route: that neighbour must have PSR ≥ 9, and with this check the bar drops from 12 to 10. Unrelated
+  maps: no stable neighbour above PSR 9.3; true single-BSD scans: 9.2–17.3.
+
+**Results.** Width blank, checks passed / mean AFM offset score, old → new:
+
+| Scan (seeds) | old | new |
+|---|---|---|
+| 1/3, single BSD image (15 seeds) | 56 of 60 / 0.740 | **58 of 60 / 0.794** (1205 found at 0.34) |
+| 1/2 (700–702, 1100–1102) | 30 of 30 / 0.957 | 30 of 30 / **0.983** (width 0.504 → 0.499) |
+| 1/3 | 30 of 30 / 0.954 | 30 of 30 / 0.954 |
+| 1/4 | 30 of 30 / 0.920 | 30 of 30 / 0.925 |
+| 1/6 | 28 of 30 / 0.613 | 28 of 30 / 0.613 |
+| 1/3, noisy BSD | 29 of 30 / 0.895 | 29 of 30 / 0.895 |
+| AFM maps of another sample (72 pairs) | **2 accepted** | **0 accepted** (highest PSR 8.9) |
+
+**A side effect, caught and fixed.** With the bar at 10, a turned scan could be accepted at 0° through the sharp-peak
+route, and then the turn search of section 16 was skipped (1/3 scan turned 6°, seed 701: offset score 0.903 → 0.281,
+one check lost). Both the page and the stress harness now also run the turn search when only the sharp-peak route
+accepted the width, and take its result when it is accepted with confidence. Turned scans with the width blank
+(section 16 set, test seeds 700–702), old → new:
+
+| | checks | AFM offset score |
+|---|---|---|
+| 1/3 turned 6° | 15 of 15 | 0.877 → **0.932** |
+| 1/2 turned 4° | 15 of 15 | 0.872 → **0.969** (turn now found; was placed at 0°) |
+| 1/3 turned −10°, 1/2 turned 15°, 1/4 turned 8°, 1/3 turned −18° | 60 of 60 | unchanged |
+
+Single-BSD 1/3 scans run the way the page runs them (turn search on): 58 of 60, identical, so the extra turn search
+did not override a correct match. On the workbench page the previously missed input (seed 1205: one BSD image, 20 µm
+scan, width blank) is now estimated at 20.40 µm and placed at (11.83, 12.05) µm against the true (11.81, 12.14) µm,
+marked "weak match (sharp peak, low correlation): check by eye"; the built-in sample still passes 5/5.
+
+Seed 702 (single BSD) is still not found: its AFM and BSD share too little signal at any width. The 1/6 scans on
+seeds 701 and 1100 are found at 0.179 and 0.188 instead of 0.167 and fail the offset check, as before.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -967,9 +1023,10 @@ the page already reports when a warp was kept and when it compared after 4 px sm
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
   checked against the authors' reconstruction and the known pyramid shape only.
 - **AFM width left blank.** Found automatically for clean and noisy-BSD inputs (sections 13 and 17) and for turned
-  scans (section 16, about 25 s). With a single BSD image the width is now within 5 % (section 18) but one test set in three is still not
-  accepted; not reliable for scans
-  under 1/5 of the field, and not for a turned scan on noisy or single-BSD inputs: enter the width there.
+  scans (section 16, about 25 s). With a single BSD image the width is within 5 % (section 18) and 14 of 15 inputs
+  are accepted (section 27; the miss has almost no shared signal). A match must now hold at a neighbouring width, so
+  AFM maps of another sample are no longer taken (0 of 72, was 2). Not reliable for scans under 1/5 of the field
+  (2 of 6 1/6 scans placed wrong), and not for a turned scan on noisy or single-BSD inputs: enter the width there.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
