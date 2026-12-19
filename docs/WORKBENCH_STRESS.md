@@ -886,6 +886,44 @@ few counts" to the EDS row when this mode was used.
 
 **Still open:** a 4 % stretch at 10 % counts is fixed on 2 of 3 test inputs; one stays at EDS score 0.3.
 
+## 25. Grey data bars and bars at the side (19 December 2026)
+
+Section 21 finds a data bar at the top or bottom when its background is black or white. Two kinds were still missed: a
+grey strip, and a bar along the left or right side. One real image in the downloaded test sets (Thermo, 1536 × 1094,
+DESY nanolab) has a dark-grey bar at 18 % of the image range: it was not cut, so the 70-row strip was treated as sample.
+
+**Fix (`findDataBar`, `cropBar` in core.js).**
+- A line also counts as a bar line when at least half its pixels lie within ±0.6 % of the range of one value, at any
+  level: much flatter than any sample line, but a grey strip's background is flat to the last count.
+- Grey lines count only at the bar's own background level, and only when that level makes up at least half the lines
+  up to the bar's last grey line. A flat line of sample next to a black bar is therefore not part of the bar.
+- On a grey bar the image's own darkest level becomes the "black" extreme, so a flat dark background next to the bar
+  can look like more bar. The cut steps out from the bar's last grey line one line at a time and keeps the first that
+  passes the edge test: a Thermo frame line (white, one line) is kept, a flat dark sample is not.
+- The same test runs on columns for a bar at the left or right side; the page says which side was cut.
+
+The rules were built in a Python prototype and checked against the JS port on the same real images (56 of 56 cases
+identical).
+
+**Results.**
+
+| Test | Before | After |
+|---|---|---|
+| Real bars (Thermo P33, Thermo Vickers, Zeiss) as TIFF, 8-bit PNG, JPEG q95/q85, black or grey, at the bottom, top, left or right: 96 versions | black at top/bottom only | **96 of 96 exact** |
+| Real grey Thermo bar (Sample670) | not found | **70 rows, exact** |
+| Synthetic bars, 54 seeds each: 9 earlier kinds | 486 of 486 | 486 of 486 |
+| Synthetic grey bar, grey with a white frame line, grey at the side, grey at a light level, grey framed at the side | — | **54 of 54** each |
+| Synthetic bar at the right, at the left, at the right as JPEG | — | **54 of 54** each |
+| Synthetic grey bar with JPEG noise | — | 53 of 54 |
+| Images without a bar cut: 208 real and synthetic images (data/, Ni superalloy, three downloaded sets), 324 saturated or clipped synthetic images | 0 | **0** (the only new cut is the real grey bar above) |
+
+The built-in sample still passes 5 of 5.
+
+**Two mistakes caught on the way.** The first version counted a flat line of the synthetic SE image as part of a black
+bar and lost 3 of 54 bars that had always been found; the grey-level rule fixed it. The second counted the bar's main
+grey level over every line the scan passed, including dark sample after the bar, and missed half the grey bars; it now
+counts only up to the bar's last grey line.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -913,6 +951,5 @@ few counts" to the EDS row when this mode was used.
   frames or rescan slower, or use AFM heights.
 - **Scan-line streaks.** Per-detector line offsets are found and mostly removed (section 22); slow drift between lines
   that looks like the sample's own profile stays, so at 3 % offsets BSD height r can stay just under 0.9.
-- **SEM data bars.** Found at the top or bottom, in TIFF, PNG and JPEG (section 21), when the strip background is
-  black or white. A grey strip, a bar at the side, or text printed over the image itself is not removed: crop it
-  before loading.
+- **SEM data bars.** Found at any side, in TIFF, PNG and JPEG, on a black, white or grey strip (sections 21 and 25).
+  Text or a scale bar printed over the image itself (no strip) is not removed: crop it before loading.
