@@ -144,6 +144,7 @@ export function run(set, P = {}) {
   const aspect = P.aspect ? set.aspect || 1 : 1, pxY = px * aspect;
   if (q.every(Boolean)) { sep = C.bsdSeparate(...q.map(c => c.grid), N, C.SLOPE_SMOOTH, aspect); if (P.labelCheck) { const l = C.labelCheck(sep, q.map(c => c.grid)); info.curl = [l.curlLabelled, l.curlFree]; if (l.swap) { sep = l.sep; info.swapped = true; } } }
   else if (P.ndet && dets.length >= 3) sep = C.bsdSeparateN(dets.map(c => c.grid), N, C.SLOPE_SMOOTH, P.aspectN ? aspect : 1);
+  if (sep) info.detLines = !!sep.detLines; // raw-image line offsets removed (section 32)
   if (sep) { comp = sep.comp; height = sep.height; }
   else { const alt = by('BSD')[0] || by('SE')[0] || chans.find(c => !['AFM', 'EDS'].includes(c.role)); comp = alt.grid; }
   const trueHeight = truth.height || all.find(c => c.role === 'TRUE_HEIGHT')?.grid || null, trueComp = truth.comp || all.find(c => c.role === 'TRUE_COMP')?.grid || null;
@@ -241,7 +242,7 @@ export const DATABAR = { bar7: { dataBar: 0.07 }, bar12: { dataBar: 0.12 }, bar7
   bar7_grey_frame_right: { dataBar: 0.07, barGrey: true, barFrame: true, barSide: true } };
 // grey and side bars (section 25): check barFound with stressSet(seed, { ...DATABAR.bar7_grey, barFix: true }).barFound = [top, bottom, left, right]
 // no bar, but clipped (saturated) dark / bright areas: must not be cut
-export const LINES = { gain1: { lineGain: 0.01 }, gain3: { lineGain: 0.03 }, add1: { lineAdd: 0.01 }, add3: { lineAdd: 0.03 }, gain3_add2: { lineGain: 0.03, lineAdd: 0.02 }, add3_det3: { lineAdd: 0.03, det3: true }, add2_bsdonly: { lineAdd: 0.02, bsdOnly: true } };
+export const LINES = { gain1: { lineGain: 0.01 }, gain3: { lineGain: 0.03 }, add1: { lineAdd: 0.01 }, add3: { lineAdd: 0.03 }, gain3_add2: { lineGain: 0.03, lineAdd: 0.02 }, add3_det3: { lineAdd: 0.03, det3: true }, add2_bsdonly: { lineAdd: 0.02, bsdOnly: true } , add3_swap: { lineAdd: 0.03, swap: true }, add3_noisy: { lineAdd: 0.03, qnoise: 0.03 }, add5: { lineAdd: 0.05 }, add3_shading: { lineAdd: 0.03, shading: 0.2 } };
 // SEM scan-line streaks (docs/WORKBENCH_STRESS.md section 22): table(cacheOf(LINES, [700, 701, 702]), AFTER2)
 export const NOBAR = { clip_dark10: { clip: 0.1, clipDark: true }, clip_dark30: { clip: 0.3, clipDark: true }, clip_bright10: { clip: 0.1, clipBright: true }, clip_bright30: { clip: 0.3, clipBright: true }, clip_both15: { clip: 0.15 }, plain16: { clip: 0.0001 } };
 // SEM data bar (docs/WORKBENCH_STRESS.md section 21): table(cacheOf(DATABAR, [700, 701, 702]), { ...AFTER2, aspect: true }); add barFix: true to each condition for the fix
