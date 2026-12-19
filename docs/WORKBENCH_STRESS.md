@@ -1010,6 +1010,56 @@ marked "weak match (sharp peak, low correlation): check by eye"; the built-in sa
 Seed 702 (single BSD) is still not found: its AFM and BSD share too little signal at any width. The 1/6 scans on
 seeds 701 and 1100 are found at 0.179 and 0.188 instead of 0.167 and fail the offset check, as before.
 
+## 28. Small scans with the width blank: width refined by match strength (19 December 2026)
+
+Section 27 left scans under 1/5 of the field unreliable with the AFM width blank. Measured on 15 scans of 1/6 of the
+field (test 700–702, fresh 900–902, 1100–1102, never-used 1200–1205): 7 were placed more than a pixel off.
+
+**Where it failed.** The width was wrong, not the search. All 7 misses were accepted at a width of 0.178–0.222 instead
+of 0.167, and with the width entered 5 of the 7 pass. The width is picked by confidence, which is the lower of a peak
+sharpness part (PSR) and a match-strength part (r). On a small scan the PSR part is the lower one, and the PSR keeps
+rising as the trial patch grows (more pixels), so the most confident width runs 7–33 % too wide. A wrong width moves
+the placed centre by 1.5–3 px. The match strength r does not grow with the patch: on the same inputs it peaks at
+0.1625–0.17. (Smoothing the AFM first, in case the smoother BSD height favoured a larger patch, changed nothing.)
+
+**Fix (`detectSubField`, option `rRefineConf`).** After a width is accepted by confidence (with section 27's
+neighbour check), the width is refined by r: 70 % to 112 % of it in 2.5 % steps, then ±1.25 % and ±0.6 %. A width only
+counts if it is still confident (≥ 0.15) and puts the scan within 20 % of the scan size of the same place, so the
+refinement cannot jump to another match. Acceptance itself is unchanged, so AFM maps of another sample are still not
+taken (0 of 72; nothing new can be accepted).
+
+**Results.** Width blank, AFM offset check / mean AFM offset score, old → new:
+
+| Scan (seeds) | old | new |
+|---|---|---|
+| 1/6, 15 seeds | 8 of 15 placed right / 0.490 | **12 of 15 / 0.704** (68 → 72 of 75 checks) |
+| 1/6 (700–702, 1100–1102) | 28 of 30 / 0.613 | **29 of 30 / 0.752** |
+| 1/2 | 30 of 30 / 0.983 | 30 of 30 / 0.983 |
+| 1/3 | 30 of 30 / 0.954 | 30 of 30 / **0.956** |
+| 1/4 | 30 of 30 / 0.925 | 30 of 30 / **0.928** |
+| 1/3, noisy BSD | 29 of 30 / 0.895 | 29 of 30 / 0.895 |
+| 1/3, single BSD image (6 seeds) | sharp-peak route, not changed | 22 of 24 / 0.725 |
+
+Turned scans with the width blank (section 16 set, test seeds 700–702, the page's flow with the turn search), old → new:
+
+| | checks | AFM offset score |
+|---|---|---|
+| 1/3 turned 6° | 15 of 15 | 0.932 → **0.947** |
+| 1/3 turned −10° | 15 of 15 | 0.943 → **0.959** |
+| 1/3 turned −18° | 15 of 15 | 0.964 → 0.960 |
+| 1/2 turned 15°, 1/4 turned 8°, 1/2 turned 4° | 45 of 45 | unchanged (0.943, 0.924, 0.969) |
+
+Single-BSD 1/3 scans run the page's way (turn search on, 15 seeds): 58 of 60 / 0.794, identical to section 27.
+
+On the workbench page, a 10 µm AFM scan in a 60 µm field (seed 1100, four BSD quadrants, width blank; the old code
+put it at 0.188 of the field and failed the offset check) is now estimated at 9.88 µm and placed at (−10.91, −20.60) µm
+against the true (−10.97, −20.60) µm, 0.26 px off; the built-in sample still passes 5/5.
+
+**Still missed (3 of 15):** seed 701 fails even with the width entered (its 1/6 scan is placed 1.85 px off at the
+true width); on seed 901 r is flat over 0.17–0.18 with a second peak at 0.15; on seed 1201 r keeps rising up to 0.22.
+For these few-feature scans r cannot tell the width to better than about 5 %, and at 1/6 of the field that is already
+more than a pixel at the scan's edge. Scans this small still need the width entered when it is known.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1025,8 +1075,8 @@ seeds 701 and 1100 are found at 0.179 and 0.188 instead of 0.167 and fail the of
 - **AFM width left blank.** Found automatically for clean and noisy-BSD inputs (sections 13 and 17) and for turned
   scans (section 16, about 25 s). With a single BSD image the width is within 5 % (section 18) and 14 of 15 inputs
   are accepted (section 27; the miss has almost no shared signal). A match must now hold at a neighbouring width, so
-  AFM maps of another sample are no longer taken (0 of 72, was 2). Not reliable for scans under 1/5 of the field
-  (2 of 6 1/6 scans placed wrong), and not for a turned scan on noisy or single-BSD inputs: enter the width there.
+  AFM maps of another sample are no longer taken (0 of 72, was 2). Scans of 1/6 of the field are now placed right in 12 of 15
+  inputs (was 8, section 28); for the rest enter the width. Not reliable for a turned scan on noisy or single-BSD inputs: enter the width there.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
