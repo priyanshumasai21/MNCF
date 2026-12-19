@@ -924,6 +924,36 @@ bar and lost 3 of 54 bars that had always been found; the grey-level rule fixed 
 grey level over every line the scan passed, including dark sample after the bar, and missed half the grey bars; it now
 counts only up to the bar's last grey line.
 
+## 26. Stretched EDS map at low counts: measured on more inputs (19 December 2026)
+
+Section 24 left one case open: a 4 % stretch at 10 % counts was corrected on 2 of the 3 test inputs (test seed 700
+stays at EDS offset score 0). Three seeds are too few to tell a 1-in-3 failure from a rare one, so 20 more seeds were
+run (510–529, never used for tuning), with the code unchanged.
+
+**Measured rate.** The warp is kept on **20 of 20** new inputs (mean EDS offset score 0.86, all EDS checks pass); with
+the test seeds, 22 of 23. A 3 % stretch at 10 % counts: kept on 18 of 20, all checks pass. Drift-free maps at 10 % and
+5 % counts and few-Zn maps at 10 % counts on the same seeds: 0 of 60 warped. So the miss is about 1 input in 20, not 1 in 3.
+
+**Why seed 700 fails.** At 10 % counts the match surface is almost flat: on seed 700 the true warp (stretch 1/1.04)
+scores r 0.9371 under the page's EDS registration, a wrong one (x 0.9775, y 0.9925) scores 0.9381, and no warp 0.9309.
+The counting noise decides which warp scores highest, so no search over the match can find the true one there.
+
+**Tried and dropped** (test seeds 700–702, EDS offset score; section 24 code in brackets):
+
+| Change | turned 3°, 10 % | drift mix, 10 % | stretched 4 %, 10 % | turned 2°, 5 % |
+|---|---|---|---|---|
+| none (section 24) | 0.900 | 0.902 | 0.592 | 0.864 |
+| start the search from a tile estimate (128 px tiles, phase correlation per tile, plane fit) | 0.775 | 0.824 | 0.549 | 0.643 |
+| a second search pass with a finer turn scan | 0.934 | 0.811 | 0.573 | 0.846 |
+| both, plus dropping warp parts that noise alone picked | 0.861 | 0.829 | 0.604 | 0.834 |
+
+Each change finds a warp that matches better, but at these counts "matches better" is partly fitting the noise, and
+the scores drop. The tile estimate cannot decide on its own either: its warp size and significance overlap between
+drifted and drift-free maps (few-Zn maps give tile warps of up to 23 %, larger than the real 4 %). None was kept.
+
+**Remedy for users.** Take the EDS map with more counts (longer dwell or more frames), or with drift correction on;
+the page already reports when a warp was kept and when it compared after 4 px smoothing.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -944,8 +974,9 @@ counts only up to the bar's last grey line.
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
 - **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (sections 20 and 24) when it
-  already matches the composition at r ≥ 0.5, down to 5 % counts for a turn; a 4 % stretch at 10 % counts is still
-  missed on 1 input in 3. Drift that bends the map (not a straight turn, stretch or shear) is not modelled.
+  already matches the composition at r ≥ 0.5, down to 5 % counts for a turn; a 4 % stretch at 10 % counts is missed
+  on about 1 input in 20 (22 of 23 kept, section 26): there the counting noise outweighs the warp, so take more counts.
+  Drift that bends the map (not a straight turn, stretch or shear) is not modelled.
 - **Very noisy BSD height.** At quadrant noise ≥ 0.7 the BSD height stays below r 0.9 (0.85 / 0.76). This is the
   data's limit, not the method's: an oracle Wiener filter given the true spectrum scores lower (section 23). Average
   frames or rescan slower, or use AFM heights.
