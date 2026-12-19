@@ -599,6 +599,77 @@ export function registerAffine(ref, mov, regOpts = REG_OPTS.EDS, cfg = EDS_AFFIN
   }
   return use ? { params: best, warped: warpAffine(mov, best, n), r0, r: bestR, rMax, noisy, used: true } : { ...none, r: bestR, verified: v };
 }
+// EDS drift that bends the map (section 31). Drift changes over the minutes a map takes, and a map is scanned row
+// by row, so the misplacement is a smooth function of the row (time): b(y) = (bx(y), by(y)), not one turn, stretch
+// or shear for the whole map. registerBend measures the shift of 15 overlapping row bands against the composition
+// by correlation (both smoothed, smooth shading taken out; search +-6 px around the whole-map shift, sub-pixel by a
+// parabola). Bands that a cubic through all the other bands does not predict within maxResid px are dropped (leave
+// one out), then polynomials of degree 3 and 5 in the row are fitted (weighted, outliers dropped again) and the one
+// with the larger F (bend against one shift for the whole map, per extra parameter) is kept. The bend is used only
+// on maps with enough counts (not noisy), when F >= minF, it moves rows by minAmp..maxAmp px, and the map then matches
+// at least as well under the page's own EDS registration. The fit is held flat past the outer bands, its value at
+// the centre row is taken away (the map's offset stays for the registration, as with registerAffine), and the map is
+// unbent row by row.
+export const EDS_BEND = { bands: 15, search: 6, blur: 2, noisyBlur: 4, degs: [3, 5], minBands: 12, minPeak: 0.2, maxResid: 1.5, minR: 0.5, noisyR: 0.99, minF: 15, minAmp: 1.6, maxAmp: 8, rDrop: 0.002, looDeg: 3, hp: 20 };
+export function unbend(a, bx, by, n = N) { // out(X, Y) = a(X - bx(y), y) with y + by(y) = Y
+  const o = new Float32Array(n * n), at = (f, y) => { const y0 = Math.min(n - 1, Math.max(0, Math.floor(y))), y1 = Math.min(n - 1, y0 + 1), t = Math.min(1, Math.max(0, y - y0)); return f[y0] * (1 - t) + f[y1] * t; };
+  for (let Y = 0; Y < n; Y++) { let y = Y; for (let k = 0; k < 3; k++) y = Y - at(by, y); const sx = at(bx, y);
+    for (let X = 0; X < n; X++) o[Y * n + X] = sampleBilinear(a, Math.min(n - 1, Math.max(0, X - sx)), Math.min(n - 1, Math.max(0, y)), n); }
+  return o;
+}
+export function registerBend(ref, mov, cfg = EDS_BEND, n = N, verify = (a, b) => registerEDS(a, b)) {
+  const bm0 = blur(mov, 2, n), vb = stats(bm0).std ** 2, nb = noiseSigma(mov, n) ** 2 / 25;
+  const rMax = vb > 0 ? Math.sqrt(Math.max(0, 1 - nb / vb)) : 1, noisy = rMax < cfg.noisyR, fb = noisy ? cfg.noisyBlur : cfg.blur;
+  const g = verify(ref, mov), R = blur(ref, fb, n), M = blur(mov, fb, n);
+  const fitV = (w, pc = verify(ref, w)) => Math.abs(pearson(R, blur(shiftImage(w, pc.dx, pc.dy, n), fb, n), interiorMask(pc.dx, pc.dy, n)));
+  const r0 = fitV(mov, g), none = { used: false, r0, r: r0, noisy, warped: mov, pc: g }; // pc = registerEDS(ref, warped map): reused by the caller, it is the slow step
+  if (!(r0 >= cfg.minR) || noisy) return none; // few counts: noise, or a stretch registerAffine missed, fits as a bend as well as a real one does (section 31), so such maps are left alone
+  const sgn = pearson(R, shiftImage(M, g.dx, g.dy, n), interiorMask(g.dx, g.dy, n)) < 0 ? -1 : 1;
+  const hpf = a => { const lo = blur(a, cfg.hp, n), o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = a[i] - lo[i]; return o; }, Rh = hpf(R), Mh = hpf(M); // smooth shading taken out: it would pull the band shifts
+  const hh = Math.floor(n / (cfg.bands + 1)), S = cfg.search, gx = Math.round(g.dx), gy = Math.round(g.dy), pts = [], W2 = 2 * S + 1;
+  for (let k = 1; k <= cfg.bands; k++) { const yc = Math.round(k * n / (cfg.bands + 1)), y0 = Math.max(0, yc - hh), y1 = Math.min(n, yc + hh);
+    const sc = new Float64Array(W2 * W2).fill(NaN); let best = -Infinity, bu = 0, bv = 0;
+    const at = (u, v) => { const o = (v + S) * W2 + u + S; if (!Number.isNaN(sc[o])) return; const U = gx + u, V = gy + v; let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, c = 0;
+      for (let y = y0; y < y1; y++) { const yy = y + V; if (yy < 2 || yy >= n - 2) continue;
+        for (let x = 8; x < n - 8; x++) { const xx = x + U; if (xx < 2 || xx >= n - 2) continue; const p = Mh[y * n + x], q = Rh[yy * n + xx]; sa += p; sb += q; saa += p * p; sbb += q * q; sab += p * q; c++; } }
+      if (c < 200) { sc[o] = -Infinity; return; } const cov = sab - sa * sb / c, va = saa - sa * sa / c, vb2 = sbb - sb * sb / c, r = va > 0 && vb2 > 0 ? sgn * cov / Math.sqrt(va * vb2) : -Infinity;
+      sc[o] = r; if (r > best) { best = r; bu = u; bv = v; } };
+    for (let v = -S; v <= S; v += 2) for (let u = -S; u <= S; u += 2) at(u, v); // coarse 2 px grid (the smoothed peak is wider), then the neighbours of the best
+    for (let it = 0; it < 3; it++) { const u0 = bu, v0 = bv; for (let v = Math.max(-S, v0 - 1); v <= Math.min(S, v0 + 1); v++) for (let u = Math.max(-S, u0 - 1); u <= Math.min(S, u0 + 1); u++) at(u, v); if (bu === u0 && bv === v0) break; }
+    if (!(best >= cfg.minPeak) || Math.abs(bu) === S || Math.abs(bv) === S) continue;
+    const q = (u, v) => sc[(v + S) * W2 + u + S], par = (a, b, c) => { const d = a - 2 * b + c; return Number.isFinite(d) && d < 0 ? 0.5 * (a - c) / d : 0; };
+    pts.push({ y: (y0 + y1 - 1) / 2, tx: gx + bu + par(q(bu - 1, bv), best, q(bu + 1, bv)), ty: gy + bv + par(q(bu, bv - 1), best, q(bu, bv + 1)), w: best * best }); }
+  if (pts.length < cfg.minBands) return { ...none, bands: pts.length };
+  const c = (n - 1) / 2;
+  const fit = (ps, key, D) => { // weighted least squares in t = (y - c) / c
+    const m = D + 1, A = Array.from({ length: m }, () => new Float64Array(m + 1));
+    for (const p of ps) { const t = (p.y - c) / c, b = Array.from({ length: m }, (_, i) => t ** i); for (let i = 0; i < m; i++) { for (let j = 0; j < m; j++) A[i][j] += p.w * b[i] * b[j]; A[i][m] += p.w * b[i] * p[key]; } }
+    for (let i = 0; i < m; i++) { let piv = i; for (let r = i + 1; r < m; r++) if (Math.abs(A[r][i]) > Math.abs(A[piv][i])) piv = r; [A[i], A[piv]] = [A[piv], A[i]];
+      if (Math.abs(A[i][i]) < 1e-12) return null; for (let r = 0; r < m; r++) if (r !== i) { const f = A[r][i] / A[i][i]; for (let j = i; j <= m; j++) A[r][j] -= f * A[i][j]; } }
+    const co = A.map((row, i) => row[m] / row[i]); return y => { const t = (y - c) / c; let s2 = 0; for (let i = 0; i < m; i++) s2 += co[i] * t ** i; return s2; }; };
+  let pk = pts.slice(); // bands that disagree with a cubic through all the others (leave one out) are dropped first: a high-degree fit would bend to take them in
+  for (let it = 0; it < 3 && pk.length > cfg.minBands; it++) { let worst = -1, wd = cfg.maxResid;
+    for (let i = 0; i < pk.length; i++) { const o = pk.filter((_, j) => j !== i), gx = fit(o, 'tx', cfg.looDeg), gy = fit(o, 'ty', cfg.looDeg); if (!gx || !gy) continue;
+      const d = Math.hypot(pk[i].tx - gx(pk[i].y), pk[i].ty - gy(pk[i].y)); if (d > wd) { wd = d; worst = i; } }
+    if (worst < 0) break; pk.splice(worst, 1); }
+  let best = null;
+  for (const D of cfg.degs) { if (pk.length < D + 4) continue; let ps = pk, fx = null, fy = null;
+    for (let it = 0; it < 3; it++) { fx = fit(ps, 'tx', D); fy = fit(ps, 'ty', D); if (!fx || !fy) break;
+      const keep = ps.filter(p => Math.hypot(p.tx - fx(p.y), p.ty - fy(p.y)) <= cfg.maxResid); if (keep.length === ps.length || keep.length < cfg.minBands) break; ps = keep; }
+    if (!fx || !fy || ps.length < cfg.minBands) continue;
+    const W = ps.reduce((s2, p) => s2 + p.w, 0), k = ps.length, mx = ps.reduce((s2, p) => s2 + p.w * p.tx, 0) / W, my = ps.reduce((s2, p) => s2 + p.w * p.ty, 0) / W;
+    const s0 = ps.reduce((s2, p) => s2 + p.w * ((p.tx - mx) ** 2 + (p.ty - my) ** 2), 0) / W * k, s1 = ps.reduce((s2, p) => s2 + p.w * ((p.tx - fx(p.y)) ** 2 + (p.ty - fy(p.y)) ** 2), 0) / W * k;
+    const F = ((s0 - s1) / (2 * D)) / (Math.max(s1, 1e-9) / (2 * (k - D - 1))); // the bend against one shift for the whole map, per extra parameter
+    if (!best || F > best.F) best = { D, F, fx, fy, bands: k, rp: Math.sqrt(s1 / k), lo: Math.min(...ps.map(p => p.y)), hi: Math.max(...ps.map(p => p.y)) }; }
+  if (!best) return none;
+  const bx = new Float32Array(n), by = new Float32Array(n), x0 = best.fx(c), y0c = best.fy(c); let amp = 0;
+  for (let y = 0; y < n; y++) { const yy = Math.min(best.hi, Math.max(best.lo, y)); bx[y] = best.fx(yy) - x0; by[y] = best.fy(yy) - y0c; // held flat past the outer bands: no polynomial swing at the map edges
+    amp = Math.max(amp, Math.hypot(bx[y], by[y])); }
+  const info = { amp, F: best.F, deg: best.D, bands: best.bands, rp: best.rp, pts };
+  if (!(amp >= cfg.minAmp && amp <= cfg.maxAmp && best.F >= cfg.minF)) return { ...none, ...info };
+  const w = unbend(mov, bx, by, n), pw = verify(ref, w), r1 = fitV(w, pw), use = r1 >= r0 - cfg.rDrop;
+  return { used: use, r0, r: r1, noisy, ...info, bx, by, warped: use ? w : mov, pc: use ? pw : g };
+}
 export function interiorMask(dx, dy, n = N) {
   const m = new Uint8Array(n * n), pad = 8;
   const x0 = Math.max(pad, Math.ceil(dx) + pad), x1 = Math.min(n - pad, n + Math.floor(dx) - pad);
