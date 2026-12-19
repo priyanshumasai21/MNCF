@@ -144,7 +144,7 @@ export function run(set, P = {}) {
       const full = height ? C.registerChannel(sep?.heightReg || height, src, o) : C.registerAFMComp(comp, src);
       if (!full || full.confidence < 0.25) {
         const refs = height ? [sep?.heightReg || height] : [comp, C.edgeMap(comp)]; let d = C.detectSubField(refs, src, 1 / aspect);
-        if (P.detRot && (!(d && d.accepted) || d.byPsr)) { const d2 = C.detectSubFieldRot(refs, src, 1 / aspect); if (d2 && d2.accepted) d = d2; } // turned scan, width blank (also when only the sharp-peak test accepted it, section 27)
+        if (P.detRot && (!(d && d.accepted) || d.byPsr)) { const d2 = C.detectSubFieldRot(refs, src, 1 / aspect); if (d2 && d2.accepted && (!(d && d.accepted) || !d2.byPsr)) d = d2; } // turned scan, width blank (also when only the sharp-peak test accepted it, section 27)
         info.detect = d ? [+d.frac.toFixed(3), +d.confidence.toFixed(2), +d.r.toFixed(3), d.accepted, d.deg] : null;
         if (d && d.accepted) { const sp = C.placeSubFieldRS(refs, src, d.frac, d.frac / aspect, N, C.SUBFIELD_RS, d.deg || 0);
           info.AFM = { conf: sp.confidence, psr: sp.psr }; reg.AFM = { dx: sp.dx, dy: sp.dy }; aligned.AFM = sp.aligned; info.afmMask = sp.mask; continue; }
