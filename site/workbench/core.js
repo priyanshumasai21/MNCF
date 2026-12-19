@@ -685,32 +685,46 @@ export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUB
 // SUBFIELD_DETECT.minConf is used. Dev seeds: unrelated AFM maps (24 pairs, full field to 1/4 scans)
 // reached at most 0.03 after the size search; true 1/3 scans on noisy BSD (quadrant noise 0.4) 0.20-0.42,
 // clean ones 0.91-1.
-export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, rRefine: true };
+export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, minPsrStable: 10, stablePsr: 9, stablePx: 3, rRefine: true };
 export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT, deg = 0) {
   const R = prepSubRefs(refs, n), tried = [];
   const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, deg); if (p) tried.push({ f, p }); return p; };
   const better = (a, b) => !b || a.confidence > b.confidence + 1e-9 || (Math.abs(a.confidence - b.confidence) <= 1e-9 && a.r > b.r);
-  let best = null, bf = 0;
-  for (const f of opts.fracs) { const p = at(f); if (p && better(p, best)) { best = p; bf = f; } }
+  let best = null, bf = 0; const grid = [];
+  for (const f of opts.fracs) { const p = at(f); grid.push(p); if (p && better(p, best)) { best = p; bf = f; } }
   if (!best) return null;
   for (const step of [0.04, 0.02]) { const f0 = bf; for (const f of [f0 * (1 - step), f0 * (1 + step)]) { if (f >= 0.97) continue; const p = at(f); if (p && better(p, best)) { best = p; bf = f; } } }
-  if (best.confidence >= opts.minConf) return { ...best, frac: bf, accepted: true, tried: tried.length };
+  // Section 27: a confident width must be backed by a neighbouring grid width (at least 4 % wider or narrower) that puts the scan within
+  // stablePx of the same place and is confident too. True scans from 1/2 down to 1/6 of the field always had one
+  // (confidence >= 0.56); an AFM map of another sample matched at 17 % of the field with confidence 0.19, and its
+  // neighbours at the same place had confidence 0.
+  const nbOf = f => { let lo = -1, hi = -1; opts.fracs.forEach((g, k) => { if (g < f * 0.96 && (lo < 0 || g > opts.fracs[lo])) lo = k; if (g > f * 1.04 && (hi < 0 || g < opts.fracs[hi])) hi = k; }); return [lo, hi].filter(k => k >= 0).map(k => grid[k]); };
+  const confStable = !opts.stablePx || nbOf(bf).some(q => q && q.confidence >= opts.minConf && Math.hypot(q.dx - best.dx, q.dy - best.dy) <= opts.stablePx);
+  if (best.confidence >= opts.minConf && confStable) return { ...best, frac: bf, accepted: true, tried: tried.length };
   // Fallback for noisy or single-BSD references: confidence also needs match r >= 0.6, but r rises for any small
   // patch (AFM maps of another sample: r 0.42-0.46 at 15 % of the field) while staying 0.47-0.69 at the true size of a
   // noisy-BSD or single-BSD 1/3 scan. The peak sharpness separates them better: PSR 12.9-19.5 at the true size;
   // AFM maps of another sample reached at most 10.2 (24 pairs with clean, noisy and single-BSD references, dev seeds;
   // a first bar of 10 let that one through). So the sharpest width is used if its PSR is at least minPsr (12).
   // Not used inside detectSubFieldRot: trying 10 angles, unrelated maps reached PSR 11.7 there.
-  let sp = null, sf = 0; for (const t of tried) if (!sp || t.p.psr > sp.psr) { sp = t.p; sf = t.f; }
-  if (!(sp && opts.minPsr && sp.psr >= opts.minPsr)) return { ...best, frac: bf, accepted: false, tried: tried.length };
+  // Section 27: the sharpest width must also be stable. A neighbouring width of the grid (7 % apart) has to put the
+  // scan within stablePx of the same place with PSR >= stablePsr. A true scan's match drifts slowly with width; a
+  // chance peak of an unrelated map does not (48 more unrelated pairs: PSR up to 12.5 at one width, which the bar of
+  // 12 alone accepted, but no stable neighbour above 9.3). With that check the bar drops to minPsrStable (10):
+  // single-BSD 1/3 scans with PSR 10.5-11.9 at the true width are no longer lost.
+  let gi = -1; grid.forEach((p, k) => { if (p && (gi < 0 || p.psr > grid[gi].psr)) gi = k; });
+  const sp0 = gi >= 0 ? grid[gi] : null;
+  const stable = sp0 && [grid[gi - 1], grid[gi + 1]].some(q => q && q.psr >= opts.stablePsr && Math.hypot(q.dx - sp0.dx, q.dy - sp0.dy) <= opts.stablePx);
+  if (!(sp0 && opts.minPsr && sp0.psr >= opts.minPsrStable && stable)) return { ...best, frac: bf, accepted: false, tried: tried.length };
+  let sp = sp0, sf = opts.fracs[gi]; const bar = Math.min(opts.minPsr, sp0.psr);
   for (const step of [0.04, 0.02]) { const f0 = sf; for (const f of [f0 * (1 - step), f0 * (1 + step)]) { if (f >= 0.97) continue; const p = at(f); if (p && p.psr > sp.psr) { sp = p; sf = f; } } }
   // PSR is flat within a few % of the true width; the match r peaks there more sharply (dev seeds, single-BSD 1/3
   // scans: r 0.414-0.482 at 0.333-0.335 of the field, 0.36-0.44 at 0.35). So refine the width locally by r (±12 %),
   // keeping only widths whose peak is still clearly sharp.
   let rp = sp, rf = sf;
   if (opts.rRefine) for (const k of [0.88, 0.92, 0.96, 1.04, 1.08, 1.12, 0]) {
-    if (k === 0) { for (const st of [0.02, 0.01]) { const f0 = rf; for (const f of [f0 * (1 - st), f0 * (1 + st)]) { if (f >= 0.97) continue; const p = at(f); if (p && p.psr >= opts.minPsr && p.r > rp.r) { rp = p; rf = f; } } } break; }
-    const f = sf * k; if (f >= 0.97 || f < 0.1) continue; const p = at(f); if (p && p.psr >= opts.minPsr && p.r > rp.r) { rp = p; rf = f; } }
+    if (k === 0) { for (const st of [0.02, 0.01]) { const f0 = rf; for (const f of [f0 * (1 - st), f0 * (1 + st)]) { if (f >= 0.97) continue; const p = at(f); if (p && p.psr >= bar && p.r > rp.r) { rp = p; rf = f; } } } break; }
+    const f = sf * k; if (f >= 0.97 || f < 0.1) continue; const p = at(f); if (p && p.psr >= bar && p.r > rp.r) { rp = p; rf = f; } }
   return { ...rp, frac: rf, accepted: true, byPsr: true, tried: tried.length };
 }
 
