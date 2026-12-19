@@ -685,7 +685,7 @@ export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUB
 // SUBFIELD_DETECT.minConf is used. Dev seeds: unrelated AFM maps (24 pairs, full field to 1/4 scans)
 // reached at most 0.03 after the size search; true 1/3 scans on noisy BSD (quadrant noise 0.4) 0.20-0.42,
 // clean ones 0.91-1.
-export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, minPsrStable: 10, stablePsr: 9, stablePx: 3, rRefine: true };
+export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, minPsrStable: 10, stablePsr: 9, stablePx: 3, rRefine: true, rRefineConf: [0.7, 1.12] };
 export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT, deg = 0) {
   const R = prepSubRefs(refs, n), tried = [];
   const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, deg); if (p) tried.push({ f, p }); return p; };
@@ -700,7 +700,19 @@ export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DE
   // neighbours at the same place had confidence 0.
   const nbOf = f => { let lo = -1, hi = -1; opts.fracs.forEach((g, k) => { if (g < f * 0.96 && (lo < 0 || g > opts.fracs[lo])) lo = k; if (g > f * 1.04 && (hi < 0 || g < opts.fracs[hi])) hi = k; }); return [lo, hi].filter(k => k >= 0).map(k => grid[k]); };
   const confStable = !opts.stablePx || nbOf(bf).some(q => q && q.confidence >= opts.minConf && Math.hypot(q.dx - best.dx, q.dy - best.dy) <= opts.stablePx);
-  if (best.confidence >= opts.minConf && confStable) return { ...best, frac: bf, accepted: true, tried: tried.length };
+  if (best.confidence >= opts.minConf && confStable) {
+    // Section 28: confidence is capped by the PSR, and the PSR keeps rising with the patch size, so the most confident
+    // width runs 7-33 % too wide on small scans (1/6 of the field: 0.18-0.22 for 0.167, misplaced by 2-3 px). The
+    // match r peaks at the true width (0.1625-0.17 on the same inputs). So refine the width by r from 70 % to 112 % of
+    // it in 2.5 % steps, then 1.25 % and 0.6 %, keeping only widths still confident that put the scan near the same place.
+    let rp = best, rf = bf;
+    if (opts.rRefineConf) {
+      const lim = Math.max(opts.stablePx, 0.2 * best.mw), ok = p => p && p.confidence >= opts.minConf && Math.hypot(p.dx - best.dx, p.dy - best.dy) <= lim;
+      for (let k = opts.rRefineConf[0]; k <= opts.rRefineConf[1] + 1e-9; k += 0.025) { const f = bf * k; if (Math.abs(k - 1) < 1e-9 || f >= 0.97 || f < 0.1) continue; const p = at(f); if (ok(p) && p.r > rp.r) { rp = p; rf = f; } }
+      for (const st of [0.0125, 0.00625]) { const f0 = rf; for (const f of [f0 * (1 - st), f0 * (1 + st)]) { if (f >= 0.97) continue; const p = at(f); if (ok(p) && p.r > rp.r) { rp = p; rf = f; } } }
+    }
+    return { ...rp, frac: rf, accepted: true, tried: tried.length };
+  }
   // Fallback for noisy or single-BSD references: confidence also needs match r >= 0.6, but r rises for any small
   // patch (AFM maps of another sample: r 0.42-0.46 at 15 % of the field) while staying 0.47-0.69 at the true size of a
   // noisy-BSD or single-BSD 1/3 scan. The peak sharpness separates them better: PSR 12.9-19.5 at the true size;
