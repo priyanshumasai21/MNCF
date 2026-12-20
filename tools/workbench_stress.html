@@ -191,6 +191,7 @@ export function run(set, P = {}) {
     info[role] = { conf: pc.confidence, psr: pc.psr };
     if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
     reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src2 || src, pc.dx, pc.dy); }
+  if (P.afmRows && sep?.lineBias && height && aligned.AFM) { const ar = C.afmRowFix(height, aligned.AFM, info.afmMask || (reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null)); info.afmRows = ar.used ? [ar.rows, +ar.r0.toFixed(3), +ar.r.toFixed(3), +ar.beta.toFixed(2)] : null; if (ar.used) height = ar.height; } // AFM lines fix the BSD height's line streaks (section 35)
   if (truth.edsMap && aligned.EDS) { const m = new Uint8Array(N * N); for (let y = 16; y < N - 16; y++) for (let x = 16; x < N - 16; x++) m[y * N + x] = 1; info.edsMapR = +Math.abs(C.pearson(C.blur(aligned.EDS, 1), truth.edsMap, m)).toFixed(4); } // whole EDS map vs the true one (drift left anywhere lowers it)
   const acc = C.compareTruth({ px, pxY, truth, afm: reg.AFM ? [reg.AFM.dx * px, reg.AFM.dy * pxY] : null, eds: reg.EDS ? [reg.EDS.dx * px, reg.EDS.dy * pxY] : null,
     bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: info.afmMask || (reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null),
@@ -270,7 +271,7 @@ export function table(S, P) {
 }
 import { groups } from './wb_groups.mjs';
 export const BEFORE = {}, AFTER = { prep: true, ndet: true, labelCheck: true, afmClean: true, rotScale: true, afmComp: true, flatten: true };
-export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true };
+export const AFTER2 = { ...AFTER, edsNcc: true, afmNcc: true, afmRows: true }; // afmRows: section 35 (on in the page)
 Object.assign(window, { C, stressSet, run, CONDS, NOISY, WIDE, SUB, SUBRS, ORIENT, BIGROT, DETROT, WIDE3, DRIFT, DATABAR, NOBAR, LINES, OVERLAY, BEND, cacheOf, cache, table, groups, BEFORE, AFTER, AFTER2 });
 document.getElementById('out').textContent = 'ready: window.cache / table / run';
 window.ready = true;
