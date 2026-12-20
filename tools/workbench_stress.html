@@ -24,6 +24,7 @@ export function stressSet(seed, v) {
   const edsMap = v.edsBend || v.edsTruth ? C.phantom(seed, { shift: sh, edsShift: [0, 0], zLeak: v.zLeak || 0, znFrac: v.znFrac, grains: v.grains, relief: v.relief }).channels.EDS_Cu : null; // EDS without drift or noise, in the SEM frame
   const ch = p.channels;
   if (v.qnoise) for (const q of ['BSD_A', 'BSD_B', 'BSD_C', 'BSD_D']) { const a = ch[q]; for (let i = 0; i < a.length; i++) a[i] += v.qnoise * g(); }
+  if (v.qgain) { const rg = C.rng(seed * 13 + 5); for (const q of ['BSD_A', 'BSD_B', 'BSD_C', 'BSD_D']) { const a = ch[q], gq = 1 + (rg() - 0.5) * 2 * v.qgain; for (let i = 0; i < a.length; i++) a[i] *= gq; } } // unequal quadrant gains (section 42)
   if (v.det3) { // 3 detectors 120° apart at an unknown azimuth, unequal gains
     const h = p.truth.height, { gx, gy } = C.gradient(h), az = r() * 2 * Math.PI;
     for (const q of ['BSD_A', 'BSD_B', 'BSD_C', 'BSD_D']) delete ch[q];
@@ -198,7 +199,7 @@ export function run(set, P = {}) {
   if (truth.edsMap && aligned.EDS) { const m = new Uint8Array(N * N); for (let y = 16; y < N - 16; y++) for (let x = 16; x < N - 16; x++) m[y * N + x] = 1; info.edsMapR = +Math.abs(C.pearson(C.blur(aligned.EDS, 1), truth.edsMap, m)).toFixed(4); } // whole EDS map vs the true one (drift left anywhere lowers it)
   const acc = C.compareTruth({ px, pxY, truth, afm: reg.AFM ? [reg.AFM.dx * px, reg.AFM.dy * pxY] : null, eds: reg.EDS ? [reg.EDS.dx * px, reg.EDS.dy * pxY] : null,
     bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: info.afmMask || (reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null),
-    comp: sep || by('BSD')[0] ? comp : null, trueHeight, trueComp, phaseFlatten: P.flatten ?? false });
+    comp: sep || by('BSD')[0] ? comp : null, compSlopes: sep ? { sx: sep.sx, sy: sep.sy } : null, trueHeight, trueComp, phaseFlatten: P.flatten ?? false });
   delete info.afmMask;
   const out = { acc: acc.accuracy, passed: acc.passed, total: acc.total, info };
   for (const c of acc.checks) out[c.name] = c.score;
