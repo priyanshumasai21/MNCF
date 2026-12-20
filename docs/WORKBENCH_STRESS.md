@@ -1525,8 +1525,61 @@ site row. An earlier version of this section's comparison lost the last 4 of 60 
 navigated mid-run, so all 132 inputs were run again in one go.
 
 **Still open.** The PSR / √width bar has a small margin (16.5 wrong, 17.7 right). 1/4 scans on dev seeds and turns of
-18° are still often missed (dev: 10 of 18 placed). The search takes 45-100 s per input (about 200 s on the page with the
-tab in the background), so enter the width when you know it.
+18° are still often missed (dev: 10 of 18 placed). The search took 45-100 s per input (about 200 s on the page with the
+tab in the background); section 37 brought it to about 6-8 s (27 s on the page). Enter the width when you know it.
+
+## 37. Speed: the turned AFM search 5-7x faster, same results (20 December 2026)
+
+With the AFM width blank, a turned scan on a single BSD image took 40-50 s in the test harness and 100-210 s on the
+page. Every limit note since section 16 ended with "enter the width". This section only makes the same computation
+faster. No rule, threshold or result changes.
+
+**Where the time went.** One trial placement (`placeSubField`, one width and turn) took 207 ms. A turned search makes
+about 200 of them. Of the 207 ms, about 160 ms was eight 512 x 512 Fourier transforms: two forward (patch and mask)
+and six inverse (three correlations for each of two reference images). Each transform took 20 ms.
+
+**Three exact changes in `site/workbench/core.js`:**
+
+1. *No padding.* The correlations were padded to twice the grid (512 x 512) to avoid wrap-around, but
+   `placeSubField` only uses shifts that keep the patch inside the field (x + q <= n - 1). There a circular
+   correlation never wraps, so the spectra are now taken at the grid size (256 x 256): a quarter of the data.
+2. *Two real transforms in one.* The patch and its mask are transformed together (patch + i mask) and split by
+   symmetry, and the six inverse transforms are paired (real results x + i y): 8 transforms become 4. In the padded
+   case (still used elsewhere), rows known to be zero or not needed are skipped.
+3. *A faster blur.* The box blur summed 2r + 1 values per pixel. It now keeps a running window sum: 12.6x faster at
+   radii 3-32. This speeds up every step of the workbench that blurs. The FFT also uses precomputed bit-reversal and
+   twiddle tables.
+
+**Checks that nothing changed:**
+
+| Check | Result |
+|---|---|
+| Blur, 66 stress images x 5 radii (21.6 million pixels) | bit-identical |
+| 2-D FFT, old vs new, random 256 and 512 | largest difference 6e-12 |
+| `phaseCorrelate`, 51 channel pairs | identical shifts |
+| `placeSubField`, 108 cases (1 and 2 references, widths 0.15-0.9, turns −10° to 15°) | same place, PSR within 3e-13, r within 2e-14, identical aligned AFM and mask |
+| Section 36's 132 single-BSD inputs, whole flow | 132 of 132 identical (checks, placement, width, turn, AFM offset score) |
+| 349 stress inputs of every kind, whole flow, old and new code | 349 of 349 identical (checks, EDS offset, EDS map r, bend, BSD height r, streak flag) |
+
+**Timings** (same machine, tab in front):
+
+| | Before | Now |
+|---|---|---|
+| One trial placement | 207 ms | 29-35 ms |
+| Turned search, 1/4 scan turned 8° (seed 714) | 40.5 s | 6.0 s |
+| Section 36's 132-input run | about 110 min | 18.3 min (median 7.9 s per input) |
+| The 349-input run above (few turned searches in it) | 20.0 min | 19.0 min |
+| Page, 1/3 scan turned 6° (section 34's test, seed 701) | 101 s | 27.1 s |
+| Page, 1/4 scan turned 8° (section 36's test, seed 714) | 212 s (tab partly in the background) | 27.9 s |
+
+Both page results are identical to the earlier ones (19.94 µm wide, turned 5.5°, offset −1.96, 0.29 µm; 16.02 µm,
+8.5°, −14.31, −7.94 µm). The built-in sample still passes 5 of 5.
+
+**Tried and dropped.** Running the column transforms on a blocked transpose instead of copying each column was slower
+here (5.5 ms against 4.7 ms per 256 x 256 transform), so it was reverted.
+
+**Still open.** The turned search itself is now 6-8 s. The rest of the page's 27 s goes to the other steps of the run,
+which were not profiled here. Entering the AFM width still skips the search entirely.
 
 ## Limits (what is still weak, and why)
 
@@ -1550,7 +1603,8 @@ tab in the background), so enter the width when you know it.
   land in place (section 34), and 1/4 scans when the quarters fit one centre and width (section 36): 26 of 30 held-out,
   was 0. Section 36 found that the section 34 rule let 2 of 60 unrelated maps through, and the 0° sharp-peak route a
   third. Two guards (peak sharpness per scan size, and a match r floor) bring that to 0 of 60. Dev 1/4 scans and 18°
-  turns are still often missed: enter the width.
+  turns are still often missed: enter the width. Since section 37 the turned search takes about 6-8 s (27 s on the page,
+  was 100-210 s), with identical results.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
