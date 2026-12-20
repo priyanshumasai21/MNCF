@@ -2144,12 +2144,36 @@ export function flattenShading(comp, n = N, iters = 3) {
   const o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = Math.exp(best.cur[i]);
   return o;
 }
-export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLATTEN) {
+// One phase or two (section 40). If the whole field is one phase, the smoothed brightness varies only by its noise, and
+// the Otsu split cuts that noise in two: half the pixels wrong. rho = the smoothed image's spread / the spread its noise
+// alone would give (Immerkaer noise of the flattened image / (2r + 1) for the r px box). One phase gives rho 0.99-1.03 on
+// the stress phantoms (0.97-1.10 with 20-40 % shading, via the trend-only check below); two phases at least 2.08 on every
+// stress input, 1.52 with 3 % heavy phase at quadrant noise 0.7, 1.18-1.33 at noise 3.0 (3x the worst stress input).
+// Below maxRho (1.25, between 1.10 and 1.52) the field is called one phase and
+// the map is empty (all light). Texture of a real one-phase sample (channelling, topography) raises rho, so such a field
+// stays split as before; only "nothing but noise" is called one phase. Which phase it is cannot be told from BSD alone.
+export const PHASE_SINGLE = { on: true, maxRho: 1.25, trend: 6 };
+export function detrendQuad(a, n = N) { // least-squares quadratic surface taken off (1, x, y, x², xy, y²; coordinates in [-1, 1])
+  const B = (x, y) => [1, x, y, x * x, x * y, y * y], M = Array.from({ length: 6 }, () => new Float64Array(6)), v = new Float64Array(6);
+  for (let y = 0; y < n; y += 2) for (let x = 0; x < n; x += 2) { const b = B(2 * x / (n - 1) - 1, 2 * y / (n - 1) - 1), z = a[y * n + x];
+    for (let i = 0; i < 6; i++) { v[i] += b[i] * z; for (let j = 0; j < 6; j++) M[i][j] += b[i] * b[j]; } }
+  for (let i = 0; i < 6; i++) { let p = i; for (let k = i + 1; k < 6; k++) if (Math.abs(M[k][i]) > Math.abs(M[p][i])) p = k; [M[i], M[p]] = [M[p], M[i]]; [v[i], v[p]] = [v[p], v[i]];
+    for (let k = i + 1; k < 6; k++) { const f = M[k][i] / M[i][i]; for (let j = i; j < 6; j++) M[k][j] -= f * M[i][j]; v[k] -= f * v[i]; } }
+  const c = new Float64Array(6); for (let i = 5; i >= 0; i--) { let s = v[i]; for (let j = i + 1; j < 6; j++) s -= M[i][j] * c[j]; c[i] = s / M[i][i]; }
+  const o = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const b = B(2 * x / (n - 1) - 1, 2 * y / (n - 1) - 1); let f = 0; for (let i = 0; i < 6; i++) f += c[i] * b[i]; o[y * n + x] = a[y * n + x] - f; }
+  return o;
+}
+export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLATTEN, single = PHASE_SINGLE) {
   const c0 = flatten ? flattenShading(comp, n) : comp;
   const r = smooth === 'auto' ? phaseSmoothRadius(c0, n) : smooth;
   const c = r ? blur(c0, r, n) : c0, t = otsu(c), m = new Uint8Array(n * n);
-  for (let i = 0; i < n * n; i++) m[i] = c[i] > t ? 1 : 0;
-  m.smoothPx = r;
+  const rhoOf = (img, im0) => stats(img).std / ((noiseSigma(im0, n) / (2 * r + 1)) || 1e-30);
+  let rho = rhoOf(c, c0);
+  if (single && single.trend && rho < single.trend) { // also with only a smooth (quadratic) trend taken off: detector shading on a
+    // one-phase field survives the joint phase+trend fit (the fit splits the noise into two labels and keeps part of the trend)
+    const t2 = detrendQuad(comp, n), c2 = r ? blur(t2, r, n) : t2; rho = Math.min(rho, rhoOf(c2, t2)); }
+  m.smoothPx = r; m.rho = rho; m.single = !!(single && single.on && rho < single.maxRho);
+  if (!m.single) for (let i = 0; i < n * n; i++) m[i] = c[i] > t ? 1 : 0;
   return m;
 }
 export function otsu(a) {
@@ -2204,7 +2228,7 @@ export function compareTruth({ px, pxY = px, afm, eds, truth, bsdHeight, afmAlig
     const acc = ok / k, precision = np ? inter / np : 1, recall = nt ? inter / nt : 1;
     checks.push({ name: 'Heavy phase from BSD vs true phase', kind: 'composition', found: acc, iou: uni ? inter / uni : 1, unit: '%',
       precision, recall, f1: precision + recall ? 2 * precision * recall / (precision + recall) : 0,
-      pass: acc >= 0.9, score: acc, note: `BSD brightness smoothed ${pm.smoothPx} px (set by its noise), split at the Otsu threshold` });
+      pass: acc >= 0.9, score: acc, note: pm.single ? `one phase found: the smoothed brightness varies ${pm.rho.toFixed(2)}× what its noise alone gives (under ${PHASE_SINGLE.maxRho}), so no split` : `BSD brightness smoothed ${pm.smoothPx} px (set by its noise), split at the Otsu threshold` });
   }
   const scored = checks.filter(c => !c.missing);
   const passed = checks.filter(c => c.pass).length;

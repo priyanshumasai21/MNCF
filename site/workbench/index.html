@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261221b';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261221c';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -630,6 +630,7 @@ function analyse() {
   else if (result.sep?.detLines) notes.push('The BSD quadrant images carry scan-line streaks of their own (per-detector amplifier offsets): each line\'s offset was taken off the raw A and C images, and the part B and D share off theirs, before the ratio, so the streaks no longer leak into the x slope.');
   if (result.sep?.lineBias) notes.push('The BSD images show scan-line streaks that differ between detectors (amplifier offsets): the line-to-line part of the y slope was removed before integration, so the BSD height has fewer horizontal bands. Slow drift between lines cannot be told from the sample\'s own profile and may remain; check against AFM where you can.');
   if (result.sep?.seLines) notes.push(`The up-down part of the streaks was measured on the SE image of the same scan, which brightens with the slope's size whatever its direction: each line's y-slope offset was picked so the slope size follows the SE image (fit r ${fmt(result.sep.seLines[0], 3)} → ${fmt(result.sep.seLines[1], 3)}).`);
+  { const pm = C.phaseMap(comp); if (pm.single) notes.push(`The ${compSrc} brightness shows a single phase: smoothed by ${pm.smoothPx} px it varies only ${fmt(pm.rho, 2)}× what its own noise gives (two phases gave 2× or more even on very noisy test images), so it is not split into light and heavy phases. Which phase it is cannot be told from BSD brightness alone; the EDS counts or a reference can. An EDS map of such a field has no contrast to register.`); }
   if (result.sep?.preBlur) notes.push(`The BSD quadrants are very noisy (estimated slope signal-to-noise ${fmt(result.sep.slopeSnr, 2)} per pixel), so they were blurred by ${result.sep.preBlur} px before the slopes were taken${result.sep.wiener != null ? `, and the height was integrated with a Wiener filter set by that noise (${fmt(100 * result.sep.wiener, 0)} % of the frequency bands kept)` : ''}. At this noise the broad shape of the BSD height (hills and dips tens of pixels wide) is uncertain, not just fine detail: integrated noise piles up at long wavelengths, and better filtering cannot recover it from these images. Averaging about 3 frames (or a 3× longer dwell time) cuts the noise by √3, which on the test phantoms raised BSD height r from about 0.85 to 0.93; otherwise rely on AFM for heights.`);
   if (result.sep?.bowl) notes.push(`A bowl-shaped trend made up ${fmt(100 * result.sep.bowlShare, 0)} % of the BSD height and was removed: BSD integration cannot recover the longest wavelengths (detector shading reads as a bowl). Use AFM for overall form.`);
   const reg = [];
