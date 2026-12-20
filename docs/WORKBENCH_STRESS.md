@@ -1402,6 +1402,64 @@ comparison at once slowed both to about one input a minute, so the old code was 
 **Still open.** 1/4 scans are still often missed (3 of 8), and turns of 18° on the dev seeds. The search takes about
 45 s per input (100 s on the page): enter the width when you know it.
 
+## 35. Scan-line streaks between the up-down detectors: measured on the AFM lines (20 December 2026)
+
+Section 32 left the B−D part of the detector streaks to the y-slope fix (`lineBias`). At 5 % offsets 3 of 8 seeds
+kept BSD height r under 0.9 (dev 700: 0.844, held-out 710: 0.863, 712: 0.895).
+
+**Diagnosis.**
+- Oracle: removing the true B−D line offsets from the raw images gives r 0.989 / 0.993 / 0.996, so this part is the
+  whole problem.
+- From the images alone it cannot be split. Per line, the B−D streak and the sample's own mean slope down the image
+  enter the images the same way. The plain line median of B−D follows the true streak at r 0.94–0.98, but taking it all
+  off also erases the sample's shape down the image: worse on every streak kind (held-out 5 %: 0.915 → 0.894, 3 %:
+  0.940 → 0.897). Taking off only its fast part (windows 15–63 lines) was worse too (700: 0.844 → 0.74–0.82): the slow
+  part of the streak, summed up by the integration, causes most of the height error. A per-line fit against brightness
+  (an offset is the same at any brightness, the slope signal scales with it) followed the streak at r −0.06 to 0.44
+  only. The Wiener `lineBias` stays the best image-only answer.
+- The AFM measures it. Integrated, a per-line y-slope bias becomes a height error that is the same along each whole
+  line. Where the AFM covers part of a line, it measures that line's error.
+
+**Fix (`afmRowFix`, `AFM_ROWS` in `site/workbench/core.js`; page and harness).** Used only when streaks were found
+(`sep.lineBias`) and an AFM is registered.
+- Fit AFM ≈ a·BSD height + b on the AFM area (|r| ≥ 0.5 required). Per line, take the median over the AFM columns of
+  (AFM − b)/a − BSD height, and add it along the whole line. Then refit a and b on the corrected height (3 passes).
+- Lines the AFM does not cover take the nearest covered line's value. A fade-out beyond the AFM edge (8 or 32 lines)
+  was tried and was worse.
+- Carry-over check: the left half of the AFM's columns must predict the right half's line profile. The correction is
+  scaled by that correlation (0–1), so an error that is not the same along the line is not spread across the field.
+
+**Results** (whole workbench flow, every stress input: 8 seeds for streaks and bends, as in sections 32–33):
+
+| Inputs | Checks | BSD height r |
+|---|---|---|
+| Streaks, dev (8 kinds × 3 seeds, used on all 24) | 118 → 120 of 120 | 0.955 → 0.993 |
+| Streaks, held-out (8 × 5, used on all 40) | 195 → 200 of 200 | 0.941 → 0.989 |
+| 5 % offsets, held-out | 23 → 25 of 25 | 0.915 → 0.991 |
+| The other 285 inputs | unchanged | unchanged |
+
+- No streak input went down. 3 free detectors with the height upside down (negative AFM gain) are handled.
+- Gain-only streaks and single-BSD inputs have no B−D streak: the step does not run there.
+- It ran on 2 of the 285 other inputs (a 3-detector JPEG with a data bar, and bright clipping), with no change in
+  checks or height r.
+
+**AFM smaller than the field** (streaks plus a sub-field AFM, width given; 8 seeds each):
+- 1/2 scans, 5 % offsets: mean r 0.914 → 0.951. Up on 6, one down 0.934 → 0.923.
+- 1/3 scans, 3 % offsets: mean r 0.946 → 0.952. Two down (0.963 → 0.953, 0.962 → 0.938). On two seeds the carry-over
+  check gave 0 and nothing changed.
+- Inside the AFM's lines the fix is right (AFM vs BSD height r up to 0.99). Lines outside keep drifting from the
+  nearest corrected line, and over the whole field that can score lower.
+
+On the workbench page (5 % offsets, seed 710, field 60 µm, true height dropped in): BSD height vs true height r 0.992
+(0.863 before). The note gives 228 AFM lines, AFM vs BSD height r 0.893 → 0.994, and 95 % carry-over. AFM offset 0.16,
+−2.69 µm (true 0.16, −2.69), in 4.9 s. The built-in sample still passes 5 of 5 with no console errors.
+
+**Mistakes on the way.** Two image-only fixes (fast part only, all of it) were tested first, and both were worse. The
+first carry-over test had a smoothing step that did nothing; it was removed rather than kept as a claim.
+
+**Still open.** Without an AFM, the B−D streak stays at section 32's level (held-out 5 %: r 0.915, 23 of 25 checks).
+With a small AFM, lines far from it are not corrected.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1437,7 +1495,9 @@ comparison at once slowed both to about one input a minute, so the old code was 
 - **Scan-line streaks.** Per-detector line offsets are now taken off the raw quadrant images before the ratio
   (section 32; held-out 3 % offsets r 0.926 → 0.940, 5 % 0.868 → 0.915), and the y-slope part by section 22. With 3 free
   detectors or swapped labels the detectors' positions are found first and the same fix runs (section 33; held-out r
-  0.905 → 0.932 and 0.926 → 0.937). 5 % offsets still miss 2 of 25 checks.
+  0.905 → 0.932 and 0.926 → 0.937). The part between the up-down detectors cannot be told from the sample's own
+  slope in the images; where an AFM covers the lines it is measured there (section 35: held-out 195 → 200 of 200 checks,
+  r 0.941 → 0.989). Without an AFM, 5 % offsets still miss 2 of 25 checks; lines far from a small AFM scan keep theirs.
 - **SEM data bars.** Found at any side, in TIFF, PNG and JPEG, on a black, white or grey strip (sections 21 and 25).
   Text, a scale bar or a label box printed over the image itself is found and filled in (section 30) when drawn in a
   value beyond the data; text in a grey inside the data range, or over saturated data, is left in.
