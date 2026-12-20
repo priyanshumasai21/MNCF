@@ -1309,6 +1309,45 @@ On the workbench page (3 % offsets, seed 711, field 60 µm): the streak note sho
 **Still open.** 3 free detectors and swapped labels keep their streaks (r about 0.90–0.93 at 3 %). The B−D part of
 the streak is left to the y-slope fix, so 5 % offsets still miss 2 of 25 checks.
 
+## 33. Scan-line streaks with 3 free detectors or swapped labels (20 December 2026)
+
+Section 32 removed per-detector line offsets on the raw images, but only for four labelled quadrants. When the
+detector order is unknown (3 detectors at unknown angles, or labels that do not fit the images, `bsdSeparateN`), it
+was skipped, and those inputs kept their streaks (held-out 3 % offsets: r 0.905 with 3 detectors, 0.926 with swapped
+labels).
+
+**Fix (`detectorLineOffsets`, `bsdSeparateN` in `site/workbench/core.js`).** The pair scheme of section 32 is one case
+of a general rule. Each line's median of (detector − mean of all detectors) holds that detector's streak plus d_y(k)
+times one profile common to all detectors, where d_y(k) is the detector's position along y and the profile is the
+sample's own slope down the image. A line's mean left-right slope is about zero, so d_x drops out. Per line, the common
+profile is fitted across detectors on the centred d_y, and everything else is taken off the raw images. With A–D
+labelled (d_y 0, 1, 0, −1) this gives exactly section 32's result: A and C lose their whole line median, B and D only
+their shared part.
+
+With free detectors, `bsdSeparateN` already regresses each detector's log ratio on the recovered slopes to find its
+direction. Its y coefficient is d_y. When the streak gate fires (the same test and threshold as section 32, computed on
+the raw images, so it does not depend on detector order), the offsets are taken off with those d_y and the separation
+runs a second time. On inputs where it does not fire, nothing changes: the output is the same bit for bit.
+
+**Results** (BSD height vs true height r; checks; section 32 → now; the workbench's own steps):
+
+| Streaks, 3 % offsets | Dev seeds 700–702 | Held-out seeds 710–714 |
+|---|---|---|
+| 3 free detectors | 0.936 → 0.943 (14 → 14 of 15) | 0.905 → 0.932 (23 → 23 of 25) |
+| Swapped labels | 0.921 → 0.950 (14 → 15 of 15) | 0.926 → 0.937 (23 → 24 of 25) |
+
+Held-out 3 detectors went up on all 5 seeds (largest 713: 0.906 → 0.963). Swapped labels went up on 3 of 5 (713:
+0.906 → 0.962) and down slightly on 2 (711: 0.956 → 0.954, 712: 0.895 → 0.886). One dev input went down (3 detectors
+@702: 0.978 → 0.962). The other 72 streak inputs, and all 261 other inputs (bends, controls and every other stress
+kind), are unchanged: the step fired on none of them.
+
+On the workbench page (swapped labels with 3 % offsets, seed 713, field 60 µm): the label swap and the streak fix are
+both noted. BSD height vs AFM r is 0.96. EDS offset is 0.66, 1.25 µm (true 0.65, 1.25) and AFM offset −0.24, −1.28 µm
+(true −0.24, −1.28), in 4.6 s. The built-in sample still passes 5 of 5 with no console errors.
+
+**Still open.** With 3 detectors the rows span only two directions after the mean is taken, so one streak direction
+lies along d_y and stays for the y-slope fix (section 22). The free path runs the separation a second time when streaks are found.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1341,7 +1380,8 @@ the streak is left to the y-slope fix, so 5 % offsets still miss 2 of 25 checks.
   frames or rescan slower, or use AFM heights.
 - **Scan-line streaks.** Per-detector line offsets are now taken off the raw quadrant images before the ratio
   (section 32; held-out 3 % offsets r 0.926 → 0.940, 5 % 0.868 → 0.915), and the y-slope part by section 22. With 3 free
-  detectors or swapped labels the pair order is unknown and only the y-slope fix runs; 5 % offsets still miss 2 of 25.
+  detectors or swapped labels the detectors' positions are found first and the same fix runs (section 33; held-out r
+  0.905 → 0.932 and 0.926 → 0.937). 5 % offsets still miss 2 of 25 checks.
 - **SEM data bars.** Found at any side, in TIFF, PNG and JPEG, on a black, white or grey strip (sections 21 and 25).
   Text, a scale bar or a label box printed over the image itself is found and filled in (section 30) when drawn in a
   value beyond the data; text in a grey inside the data range, or over saturated data, is left in.
