@@ -1348,6 +1348,60 @@ both noted. BSD height vs AFM r is 0.96. EDS offset is 0.66, 1.25 µm (true 0.65
 **Still open.** With 3 detectors the rows span only two directions after the mean is taken, so one streak direction
 lies along d_y and stays for the y-slope fix (section 22). The free path runs the separation a second time when streaks are found.
 
+## 34. Turned AFM scan, single BSD image, width left blank (20 December 2026)
+
+With the AFM width blank, a smaller scan that was also turned was not found against a single BSD image (phase +
+boundary references). Section 29 had to switch the sharp-peak route off there: a true turned match and a chance peak of
+an unrelated AFM map both reach PSR 10.5-11.5, so the peak alone cannot tell them apart.
+
+**Idea: the quarter check (`subFieldQuarters`, `detectSubFieldRot` in `site/workbench/core.js`).** A candidate place
+says more than where the scan's centre is: with its width and turn it also says where each part of the scan must land.
+Each quarter of the AFM scan, in its own frame, is placed on its own over the whole field (at half the width, same
+turn). It is compared with where the candidate puts that quarter (its centre turned by the angle and scaled by the
+width). A true match puts most quarters in place. A chance peak of an unrelated map has no structure behind it, so its
+quarters land anywhere. For a single BSD image, when the confidence route finds nothing, two candidates are tried (the
+sharp-peak candidate at PSR 11 with its turn refined, then the confidence candidate). The first with at least 2 of 4
+quarters within 4 px is accepted. It never replaces a match already accepted at 0°.
+
+**Experiment that set the rule** (dev seeds 700-702, 1/2, 1/3 and 1/4 scans turned 6° to 15°):
+
+| Candidate | Quarters within 4 px |
+|---|---|
+| True scan, placed right (8) | 2-3 of 4 |
+| True scan, placed wrong (4) | 0-1 of 4 |
+| AFM map of another sample (18, seeds 640-657) | at most 1 of 4 |
+
+**Results** (whole workbench flow, single BSD image, width blank; 4 checks per input; turns 4° to 18°, widths 1/4 to
+1/2 of the field):
+
+| Scan | Dev 700-702: placed, checks | Held-out 710-714: placed, checks |
+|---|---|---|
+| 1/3, turned 6° | 2 of 3, 9 of 12 | 4 of 5, 18 of 20 |
+| 1/3, turned −10° | 1 of 3, 7 of 12 | 5 of 5, 19 of 20 |
+| 1/2, turned 15° | 3 of 3, 12 of 12 | 4 of 5, 18 of 20 |
+| 1/4, turned 8° | 2 of 3, 9 of 12 | 1 of 5, 12 of 20 |
+| 1/3, turned −18° | 0 of 3, 6 of 12 | 4 of 5, 18 of 20 |
+| 1/2, turned 4° | 2 of 3, 10 of 12 | 5 of 5, 19 of 20 |
+| **All** | **10 of 18, 53 of 72** | **23 of 30, 104 of 120** |
+
+Before, none of these were placed: the old code gave 2 of 4 checks (EDS and phase only) on every one of the 8 inputs
+it was run on, and the step only adds placements (anything accepted before takes the same path). Held-out AFM offset
+score, averaged over all 30 inputs: 0.57. **30 AFM maps of another sample** (single-BSD references, 1/4 to 1/2
+scans turned −10° to 12°, and unturned ones): **0 of 30 accepted**.
+
+One accepted placement was off (1/4 scan turned 8°, seed 700): it is in the right spot (AFM vs true height r 0.90), but
+the width came out 14 % too large (0.285 of the field for 0.25), so the offset check failed. On the workbench page (seed
+701, 1/3 scan turned 6°, field 60 µm, width blank), the scan came out 19.94 µm wide (true 20), turned 5.5°, AFM offset
+−1.96, 0.29 µm (true −1.93, 0.26). The note says "confirmed by placing each quarter of the scan on its own: 3 of 4
+landed in place". The built-in sample still passes 5 of 5 with no console errors.
+
+**Mistakes on the way.** The first full-flow run also searched flips and quarter turns (`orient`) and took about
+110 s per input, so it was restarted without that (it does not touch this step). Two browser tabs running the long
+comparison at once slowed both to about one input a minute, so the old code was measured on 8 inputs only.
+
+**Still open.** 1/4 scans are still often missed (3 of 8), and turns of 18° on the dev seeds. The search takes about
+45 s per input (100 s on the page): enter the width when you know it.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1366,7 +1420,9 @@ lies along d_y and stays for the y-slope fix (section 22). The free path runs th
   since section 29, reach PSR 11, so AFM maps of another sample are no longer taken (0 of 72 in section 27, 0 of 50
   more, turned ones included, in section 29). Scans of 1/6 of the field are now placed right in 12 of 15
   inputs (was 8, section 28); for the rest enter the width. Turned scans on noisy BSD are found too (section 29;
-  30 of 30 checks, was 20). Not reliable for a turned scan with a single BSD image: enter the width there.
+  30 of 30 checks, was 20). Turned scans with a single BSD image are now found when most quarters of the scan
+  land in place (section 34: 23 of 30 held-out, was 0; 0 of 30 unrelated maps accepted). 1/4 scans there are still often
+  missed: enter the width.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
