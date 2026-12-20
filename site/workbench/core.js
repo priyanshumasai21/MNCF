@@ -2152,7 +2152,16 @@ export function flattenShading(comp, n = N, iters = 3) {
 // Below maxRho (1.25, between 1.10 and 1.52) the field is called one phase and
 // the map is empty (all light). Texture of a real one-phase sample (channelling, topography) raises rho, so such a field
 // stays split as before; only "nothing but noise" is called one phase. Which phase it is cannot be told from BSD alone.
-export const PHASE_SINGLE = { on: true, maxRho: 1.25, trend: 6 };
+// Section 41: SEM scan-line streaks on a one-phase field add line-to-line contrast (rho 4.7-14), so a third candidate takes
+// each row's mean off (after the quadratic trend). Used only when it lowers rho by rowGain (15 %) or more: on two-phase
+// fields it lowers rho by 1-8 % (the grains also set row means), on streaked one-phase fields by 4x or more.
+export const PHASE_SINGLE = { on: true, maxRho: 1.25, trend: 6, rows: true, rowGain: 1.15 };
+export function rowMeansOff(a, n = N) { // each row's mean replaced by the image mean (scan-line streaks along x)
+  const m = new Float64Array(n); let g = 0;
+  for (let y = 0; y < n; y++) { let s = 0; for (let x = 0; x < n; x++) s += a[y * n + x]; m[y] = s / n; g += m[y] / n; }
+  const o = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = a[y * n + x] - m[y] + g;
+  return o;
+}
 export function detrendQuad(a, n = N) { // least-squares quadratic surface taken off (1, x, y, x², xy, y²; coordinates in [-1, 1])
   const B = (x, y) => [1, x, y, x * x, x * y, y * y], M = Array.from({ length: 6 }, () => new Float64Array(6)), v = new Float64Array(6);
   for (let y = 0; y < n; y += 2) for (let x = 0; x < n; x += 2) { const b = B(2 * x / (n - 1) - 1, 2 * y / (n - 1) - 1), z = a[y * n + x];
@@ -2172,6 +2181,9 @@ export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLA
   if (single && single.trend && rho < single.trend) { // also with only a smooth (quadratic) trend taken off: detector shading on a
     // one-phase field survives the joint phase+trend fit (the fit splits the noise into two labels and keeps part of the trend)
     const t2 = detrendQuad(comp, n), c2 = r ? blur(t2, r, n) : t2; rho = Math.min(rho, rhoOf(c2, t2)); }
+  m.rows = false;
+  if (single && single.rows) { const t3 = rowMeansOff(detrendQuad(comp, n), n), c3 = r ? blur(t3, r, n) : t3, rr = rhoOf(c3, t3);
+    if (rr * (single.rowGain || 1) <= rho) { rho = rr; m.rows = true; } }
   m.smoothPx = r; m.rho = rho; m.single = !!(single && single.on && rho < single.maxRho);
   if (!m.single) for (let i = 0; i < n * n; i++) m[i] = c[i] > t ? 1 : 0;
   return m;
@@ -2228,7 +2240,7 @@ export function compareTruth({ px, pxY = px, afm, eds, truth, bsdHeight, afmAlig
     const acc = ok / k, precision = np ? inter / np : 1, recall = nt ? inter / nt : 1;
     checks.push({ name: 'Heavy phase from BSD vs true phase', kind: 'composition', found: acc, iou: uni ? inter / uni : 1, unit: '%',
       precision, recall, f1: precision + recall ? 2 * precision * recall / (precision + recall) : 0,
-      pass: acc >= 0.9, score: acc, note: pm.single ? `one phase found: the smoothed brightness varies ${pm.rho.toFixed(2)}× what its noise alone gives (under ${PHASE_SINGLE.maxRho}), so no split` : `BSD brightness smoothed ${pm.smoothPx} px (set by its noise), split at the Otsu threshold` });
+      pass: acc >= 0.9, score: acc, note: pm.single ? `one phase found: the smoothed brightness${pm.rows ? ' (scan-line means taken off)' : ''} varies ${pm.rho.toFixed(2)}× what its noise alone gives (under ${PHASE_SINGLE.maxRho}), so no split` : `BSD brightness smoothed ${pm.smoothPx} px (set by its noise), split at the Otsu threshold` });
   }
   const scored = checks.filter(c => !c.missing);
   const passed = checks.filter(c => c.pass).length;
