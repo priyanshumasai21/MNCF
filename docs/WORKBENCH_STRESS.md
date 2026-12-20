@@ -1700,14 +1700,86 @@ publishing. That run found the two false uses above. The gate was raised and the
 **Still open.** Streaks of about 1 % are left to sections 22 and 32 (held-out r 0.967; all checks pass). The fix needs
 an SE image taken in the same scan.
 
+## 40. Single-phase fields, and the two open limits measured again (21 December 2026)
+
+### Single-phase fields: fixed
+
+If the whole field is one phase, the BSD brightness varies only by its noise. The phase map's Otsu split then cuts
+that noise in two, so about half the pixels come out wrong (phase check 0.41-0.64 on every one-phase input).
+
+**Test (`phaseMap`, `PHASE_SINGLE` in `site/workbench/core.js`).**
+- After the usual shading flattening and noise-set smoothing (r px box), compare how much the smoothed brightness
+  varies with how much its noise alone would make it vary: ρ = spread / (Immerkær noise / (2r + 1)).
+- One phase gives ρ ≈ 1. Two phases give much more.
+- With detector shading, the joint phase + trend fit keeps part of the trend on a one-phase field. So when ρ < 6, ρ is
+  also taken with only a quadratic trend removed, and the smaller value is used.
+- Below 1.25 the field is called one phase and not split. The page says so and explains that BSD brightness alone
+  cannot tell which phase it is.
+
+**Measured ρ** (before choosing the bar):
+
+| Inputs | ρ |
+|---|---|
+| One phase, all Cu or all Zn (10 inputs) | 0.99-1.03 |
+| One phase with 20 % or 40 % shading (16) | 0.97-1.10 |
+| Two phases, every stress kind (seed 700; noisy kinds also seed 711) | ≥ 2.08 (quadrant noise 1.0) |
+| Two phases, 3 % heavy phase at quadrant noise 0.7 (beyond the stress set) | 1.52 and 1.87 |
+| Two phases at quadrant noise 3.0 (3× the worst stress input) | 1.18 and 1.33 |
+
+The bar of 1.25 sits between 1.10 and 1.52. The only two-phase input below it is the noise-3.0 one, where the phase
+map is not usable anyway. A first version without the trend check missed the shaded one-phase fields (ρ above the bar).
+A bar on Otsu's between-class share was tried first and dropped: noisy two-phase inputs scored 0.73, close to the
+0.63 of one phase.
+
+**Results** (whole workbench flow, 8 seeds each: phase check, checks passed):
+
+| One-phase input | Before | Now |
+|---|---|---|
+| All Cu, all Zn | 0.47-0.53, 3 of 5 checks | **1.000, 4 of 5** |
+| With quadrant noise 0.4 | 0.47-0.52, 3 of 5 | **1.000, 4 of 5** |
+| Single BSD image | 0.48-0.53, 0-1 of 4 | **1.000, 1-2 of 4** |
+| 8-bit quadrants | 0.47-0.52, 3 of 5 | **1.000, 4 of 5** |
+| With 20 % shading | 0.47-0.52, 3 of 5 | **1.000, 4 of 5** |
+| With 3 % line streaks | 0.41-0.64 | unchanged: streaks add line-to-line contrast, so the field is still split |
+
+The check left failing is the EDS offset: an EDS map of one phase has no contrast to register (the "no contrast"
+limit, reported with confidence 0).
+
+**Everything else:** all 349 stress inputs of sections 37-39 give identical results (1598 of 1730 checks; no input is
+called one phase). On the 68 single-BSD inputs of section 36 (60 unrelated pairs and 8 seeds) the lowest ρ is 24.4.
+
+**On the workbench page** (one phase, seed 711, 20 % shading, quadrants, SE, EDS and AFM, true height and phase dropped
+in): the note says the field shows a single phase (ρ 1.02), and the phase check is 100 % (was about 50 %). Done in 2.1 s.
+The built-in sample still passes 5 of 5.
+
+### Low-count EDS stretch: measured, not changed
+
+Section 26 found that at 10 % counts the true stretch scores below a wrong one on seed 700. One possible cause was
+checked: the warp search interpolates the noisy count map, and interpolation smooths noise by a different amount for each
+warp, which raises the match of any warp. On seed 700 that bias is real: the true warp scores 0.9316 with it and
+0.9274 without (the clean reference warped instead, the counts left on their grid). But without it the wrong warp still
+scores higher (0.9281), and over a grid of stretches the best is 2 % (true 4 %), smoothed by 2 or 4 px. Seed 701
+finds 4 % either way. So the miss is the counting noise, not the method. The code is unchanged: take more counts.
+
+### Dev 1/4 and single-BSD scans that are missed: measured, not changed
+
+With a single BSD image, the dev misses have almost no match at the true place. The sharpest peak at the true width
+(±3 %) was PSR 6.7 (1/3 scan, seed 702), 8.6 (1/4, 702), 7.2 (1/4, 713) and 10.2 (1/4, 710). AFM maps of another
+sample reach 10.4-12.8 (sections 27-36), so any bar that accepts these accepts those too. The same seeds match the
+whole field at PSR 29-40 within 0.03 µm, so the sample is fine; the patch the AFM covers shares too little with the
+BSD image (few phase boundaries in it). Placed scans had 11.7-17.4. Enter the AFM width, or use BSD quadrants, where
+the height gives the match.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
   reported with confidence 0 ("no reliable match"), not with a guessed offset.
 - **Height up vs down without an AFM or a known detector side.** No image-only method can decide it (see
   section 5). The workbench says so and shows the detector positions it found, so one known side fixes it.
-- **Single-phase fields.** If a field is all one phase there is no phase map to find; one such extra phantom in
-  the shading experiments scored 0.5 on the phase check. All 297 held-out stress checks pass.
+- **Single-phase fields.** Now recognised (section 40): when the brightness varies no more than its noise, the field is
+  called one phase instead of being split (phase check about 0.5 → 1.000 on 48 one-phase inputs, with noise, shading,
+  8-bit or a single BSD image). Still split: a one-phase field with line streaks or real texture. Which phase it is cannot
+  be told from BSD alone, and its EDS map cannot be registered (no contrast).
 - **The AFM boundary feature assumes relief at phase boundaries**, which polished and etched multi-phase samples
   usually have. Where it is absent the composition feature alone still matches, as before.
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
@@ -1722,7 +1794,8 @@ an SE image taken in the same scan.
   land in place (section 34), and 1/4 scans when the quarters fit one centre and width (section 36): 26 of 30 held-out,
   was 0. Section 36 found that the section 34 rule let 2 of 60 unrelated maps through, and the 0° sharp-peak route a
   third. Two guards (peak sharpness per scan size, and a match r floor) bring that to 0 of 60. Dev 1/4 scans and 18°
-  turns are still often missed: enter the width. Since sections 37-38 the turned search takes about 6-8 s and a whole page
+  turns are still often missed: enter the width. Section 40 measured why: at the true place those scans peak at PSR
+  6.7-10.2, below what AFM maps of another sample reach (10.4-12.8), so no bar can take them safely. Since sections 37-38 the turned search takes about 6-8 s and a whole page
   run about 12 s (was 100-210 s), with identical results.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
@@ -1730,6 +1803,7 @@ an SE image taken in the same scan.
 - **Drifted EDS at low counts.** A turned, stretched or sheared EDS map is corrected (sections 20 and 24) when it
   already matches the composition at r ≥ 0.5, down to 5 % counts for a turn; a 4 % stretch at 10 % counts is missed
   on about 1 input in 20 (22 of 23 kept, section 26): there the counting noise outweighs the warp, so take more counts.
+  Section 40 removed a bias of the match (interpolating the noisy map) in a test, and the true warp still lost: it is the noise.
   Drift that bends the map row by row is corrected on maps with normal counts (section 31: held-out 174 → 175 of 175
   checks, 0 false uses on 223 inputs without a bend); at 10 % counts a bend cannot be told from noise and is left alone.
 - **Very noisy BSD height.** At quadrant noise ≥ 0.7 the BSD height stays below r 0.9 (0.85 / 0.76). This is the
