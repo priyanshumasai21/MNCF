@@ -330,6 +330,15 @@ export function shiftImage(a, dx, dy, n = N) { // out(x,y) = a(x - dx, y - dy), 
 export function blur(a, r, n = N) {
   if (r <= 0) return a;
   const t = new Float32Array(n * n), o = new Float32Array(n * n);
+  if (r >= 3) { // Section 37: running window sums (O(1) per pixel instead of O(r)); same window, same edge handling
+    for (let y = 0; y < n; y++) { const b = y * n; let s = 0, c = 0; for (let k = 0; k <= Math.min(r, n - 1); k++) { s += a[b + k]; c++; }
+      for (let x = 0; x < n; x++) { t[b + x] = s / c; const xa = x + r + 1, xd = x - r; if (xa < n) { s += a[b + xa]; c++; } if (xd >= 0) { s -= a[b + xd]; c--; } } }
+    const s = new Float64Array(n), c = new Int32Array(n);
+    for (let k = 0; k <= Math.min(r, n - 1); k++) for (let x = 0; x < n; x++) { s[x] += t[k * n + x]; c[x]++; }
+    for (let y = 0; y < n; y++) { for (let x = 0; x < n; x++) o[y * n + x] = s[x] / c[x]; const ya = y + r + 1, yd = y - r;
+      if (ya < n) for (let x = 0; x < n; x++) { s[x] += t[ya * n + x]; c[x]++; } if (yd >= 0) for (let x = 0; x < n; x++) { s[x] -= t[yd * n + x]; c[x]--; } }
+    return o;
+  }
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
     let s = 0, c = 0;
     for (let k = -r; k <= r; k++) { const xx = x + k; if (xx >= 0 && xx < n) { s += a[y * n + xx]; c++; } }
@@ -353,24 +362,24 @@ export function gradient(a, n = N) {
 }
 
 /* ---------- FFT ---------- */
+// Section 37: bit-reversal and twiddle tables are built once per length (the transform was 70-80 % of the turned
+// AFM search); the result is the same transform, with twiddles from a table instead of a running product.
+const _fftTab = new Map();
+function _fftTables(n) {
+  let t = _fftTab.get(n); if (t) return t;
+  const rev = new Uint32Array(n); for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; rev[i] = j; }
+  const cs = new Float64Array(n / 2), sn = new Float64Array(n / 2); for (let k = 0; k < n / 2; k++) { cs[k] = Math.cos(2 * Math.PI * k / n); sn[k] = Math.sin(2 * Math.PI * k / n); }
+  t = { rev, cs, sn }; _fftTab.set(n, t); return t;
+}
 function fft1(re, im, inv) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
-  }
+  const n = re.length, { rev, cs, sn } = _fftTables(n), sg = inv ? 1 : -1;
+  for (let i = 1; i < n; i++) { const j = rev[i]; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
   for (let len = 2; len <= n; len <<= 1) {
-    const ang = 2 * Math.PI / len * (inv ? 1 : -1), wr = Math.cos(ang), wi = Math.sin(ang);
-    for (let i = 0; i < n; i += len) {
-      let cr = 1, ci = 0;
-      for (let k = 0; k < len / 2; k++) {
-        const ar = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci, ai = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr;
-        re[i + k + len / 2] = re[i + k] - ar; im[i + k + len / 2] = im[i + k] - ai;
-        re[i + k] += ar; im[i + k] += ai;
-        const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
-      }
+    const half = len >> 1, step = n / len;
+    for (let i = 0; i < n; i += len) for (let k = 0; k < half; k++) {
+      const wr = cs[k * step], wi = sg * sn[k * step], a = i + k, b = a + half;
+      const ar = re[b] * wr - im[b] * wi, ai = re[b] * wi + im[b] * wr;
+      re[b] = re[a] - ar; im[b] = im[a] - ai; re[a] += ar; im[a] += ai;
     }
   }
   if (inv) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
@@ -387,6 +396,14 @@ export function fft2(re, im, inv = false, n = N) {
     fft1(r, i2, inv);
     for (let y = 0; y < n; y++) { re[y * n + x] = r[y]; im[y * n + x] = i2[y]; }
   }
+}
+// 2-D transform of an M x M array whose rows >= `rows` are zero (forward) or whose rows >= `rows` are not needed
+// (inverse): those rows are skipped (section 37).
+function _fft2Rows(re, im, inv, M, rows) {
+  const r = new Float64Array(M), i2 = new Float64Array(M);
+  const doRows = () => { for (let y = 0; y < rows; y++) { const o = y * M; for (let x = 0; x < M; x++) { r[x] = re[o + x]; i2[x] = im[o + x]; } fft1(r, i2, inv); for (let x = 0; x < M; x++) { re[o + x] = r[x]; im[o + x] = i2[x]; } } };
+  const doCols = () => { for (let x = 0; x < M; x++) { for (let y = 0; y < M; y++) { r[y] = re[y * M + x]; i2[y] = im[y * M + x]; } fft1(r, i2, inv); for (let y = 0; y < M; y++) { re[y * M + x] = r[y]; im[y * M + x] = i2[y]; } } };
+  if (inv) { doCols(); doRows(); } else { doRows(); doCols(); }
 }
 
 /* ---------- registration: windowed phase correlation ---------- */
@@ -767,13 +784,15 @@ export function subFieldPatch(afm, frac, fracY = frac, n = N, deg = 0) { // AFM 
 // Reference spectra for placeSubField, reusable across trial angles and sizes.
 export function prepSubRefs(refs, n = N, opts = SUBFIELD) {
   if (refs.prepared) return refs;
-  const out = refs.map((ref, i) => { const g = bandpass(ref, opts.blur, opts.highpass, n); return { G: _nccPad(g, n), G2: _nccPad(g.map(v => v * v), n), first: i === 0 }; });
+  // Section 37: spectra at the grid size, not padded to 2n. placeSubField only uses shifts that keep the patch inside the
+  // field (x + q <= n - 1), where a circular correlation never wraps, so the padding bought nothing and cost 4x.
+  const out = refs.map((ref, i) => { const g = bandpass(ref, opts.blur, opts.highpass, n), [Gf, G2f] = _nccPad2(g, g.map(v => v * v), n, n); return { G: Gf, G2: G2f, first: i === 0 }; });
   out.prepared = true; return out;
 }
 export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFIELD, deg = 0) {
   const { patch, mw, mh } = subFieldPatch(afm, frac, fracY, n, deg);
   if (mw >= n - 2 || mh >= n - 2) return null;
-  const M = 2 * n, P = new Float32Array(n * n), T = new Float32Array(n * n);
+  const M = n, P = new Float32Array(n * n), T = new Float32Array(n * n); // no padding (section 37, see prepSubRefs)
   let pm = 0, pc = 0; for (const v of patch) if (Number.isFinite(v)) { pm += v; pc++; } pm = pc ? pm / pc : 0;
   // band-pass the patch on its own (in a padded copy, mirrored so its edges do not ring; turned-out corners at the mean)
   const pp = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const xx = x % (2 * mw), yy = y % (2 * mh), v = patch[(yy < mh ? yy : 2 * mh - 1 - yy) * mw + (xx < mw ? xx : 2 * mw - 1 - xx)]; pp[y * n + x] = Number.isFinite(v) ? v : pm; }
@@ -781,11 +800,10 @@ export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFI
   let s1 = 0, k = 0; for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) if (Number.isFinite(patch[y * mw + x])) { P[y * n + x] = pb[y * n + x]; T[y * n + x] = 1; s1 += pb[y * n + x]; k++; }
   const mp = s1 / k; let spp = 0;
   for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) if (T[y * n + x]) { P[y * n + x] -= mp; spp += P[y * n + x] ** 2; }
-  const Pf = _nccPad(P, n), Tf = _nccPad(T, n), W = (n - mw + 1) * (n - mh + 1), S = new Float64Array((n - mw + 1) * (n - mh + 1));
-  let sign0 = null;
-  for (const ref of prepSubRefs(refs, n, opts)) {
-    const { G, G2 } = ref;
-    const num = _nccX(G, Pf, M), sg = _nccX(G, Tf, M), sgg = _nccX(G2, Tf, M); // [q] = sum_x patch(x) ref(x + q)
+  const [Pf, Tf] = _nccPad2(P, T, n, M), W = (n - mw + 1) * (n - mh + 1), S = new Float64Array((n - mw + 1) * (n - mh + 1));
+  let sign0 = null; const RR = prepSubRefs(refs, n, opts), XX = _nccXMany(RR.flatMap(r => [[r.G, Pf], [r.G, Tf], [r.G2, Tf]]), M, n);
+  for (const [ri, ref] of RR.entries()) {
+    const num = XX[3 * ri], sg = XX[3 * ri + 1], sgg = XX[3 * ri + 2]; // [q] = sum_x patch(x) ref(x + q)
     for (let y0 = 0; y0 <= n - mh; y0++) for (let x0 = 0; x0 <= n - mw; x0++) {
       const q = y0 * M + x0, varg = sgg[q] - sg[q] * sg[q] / k, c = num[q] / Math.sqrt(Math.max(1e-12, spp * varg));
       const j = y0 * (n - mw + 1) + x0; S[j] += c * c; if (sign0 === null) sign0 = []; if (ref.first) sign0[j] = c;
@@ -1029,9 +1047,24 @@ export function bandpass(a, b = 1, hp = 16, n = N) {
 }
 export function edgeMap(a, b = 1, n = N) { const { gx, gy } = gradient(blur(a, b, n), n); return gx.map((v, i) => Math.hypot(v, gy[i])); }
 const _nccPad = (a, n) => { const M = 2 * n, re = new Float64Array(M * M), im = new Float64Array(M * M);
-  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) re[y * M + x] = a[y * n + x]; fft2(re, im, false, M); return [re, im]; };
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) re[y * M + x] = a[y * n + x]; _fft2Rows(re, im, false, M, n); return [re, im]; };
 const _nccX = (A, B, M) => { const re = new Float64Array(M * M), im = new Float64Array(M * M);
   for (let k = 0; k < M * M; k++) { re[k] = A[0][k] * B[0][k] + A[1][k] * B[1][k]; im[k] = A[1][k] * B[0][k] - A[0][k] * B[1][k]; } fft2(re, im, true, M); return re; };
+// Section 37: two real images padded at once (a + i b), split by symmetry: half the forward transforms.
+const _nccPad2 = (a, b, n, M = 2 * n) => { const re = new Float64Array(M * M), im = new Float64Array(M * M);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { re[y * M + x] = a[y * n + x]; im[y * M + x] = b[y * n + x]; } _fft2Rows(re, im, false, M, n);
+  const Ar = new Float64Array(M * M), Ai = new Float64Array(M * M), Br = new Float64Array(M * M), Bi = new Float64Array(M * M);
+  for (let ky = 0; ky < M; ky++) { const my = ((M - ky) % M) * M; for (let kx = 0; kx < M; kx++) { const k = ky * M + kx, m = my + (M - kx) % M, a1 = re[k], b1 = im[k], c1 = re[m], d1 = im[m];
+    Ar[k] = (a1 + c1) / 2; Ai[k] = (b1 - d1) / 2; Br[k] = (b1 + d1) / 2; Bi[k] = (c1 - a1) / 2; } }
+  return [[Ar, Ai], [Br, Bi]]; };
+// Section 37: correlations X_j = A_j * conj(B_j), two per inverse transform (real results: x + i y), and only the
+// first n rows of the padded result (the shifts used) are transformed.
+const _nccXMany = (pairs, M, n) => { const out = [];
+  for (let j = 0; j < pairs.length; j += 2) { const [A, B] = pairs[j], [C2, D] = pairs[j + 1] || [null, null], re = new Float64Array(M * M), im = new Float64Array(M * M);
+    for (let k = 0; k < M * M; k++) { const xr = A[0][k] * B[0][k] + A[1][k] * B[1][k], xi = A[1][k] * B[0][k] - A[0][k] * B[1][k];
+      if (C2) { const yr = C2[0][k] * D[0][k] + C2[1][k] * D[1][k], yi = C2[1][k] * D[0][k] - C2[0][k] * D[1][k]; re[k] = xr - yi; im[k] = xi + yr; } else { re[k] = xr; im[k] = xi; } }
+    _fft2Rows(re, im, true, M, n); out.push(re); if (C2) out.push(im); }
+  return out; };
 // ncc of f against g moved by (sx, sy), |sx|,|sy| <= maxS, NaN where the overlap is < minOv of the image
 export function nccSurface(f, g, maxS = 64, minOv = 0.5, n = N) {
   const M = 2 * n, one = new Float64Array(n * n).fill(1), sq = a => a.map(v => v * v);
