@@ -59,7 +59,8 @@ export function stressSet(seed, v) {
     if (v.overlay === 'box') for (let y = N - 10 - 12 * sc; y < N - 2; y++) for (let x = N - 8 - 14 * 7 * sc; x < N - 2; x++) put(x, y, box);
     const jn = v.ovJpeg ? gaussOf(C.rng(seed * 43 + 1)) : null;
     for (const k of Object.keys(ch)) if (/^(BSD_|SE)/.test(k)) { const a = ch[k], st = C.stats(a), rg = st.max - st.min, hi = st.max + 0.3 * rg, lo = st.min - 0.3 * rg;
-      for (let i = 0; i < N * N; i++) { if (box[i]) a[i] = lo; if (pix[i]) a[i] = v.overlay === 'black' ? lo : hi; }
+      const gq = v.overlay === 'grey' ? Float32Array.from(a).sort()[Math.floor((v.ovQ ?? 0.9) * (N * N - 1))] : null; // grey text inside the data range (section 36)
+      for (let i = 0; i < N * N; i++) { if (box[i]) a[i] = lo; if (pix[i]) a[i] = gq != null ? gq : v.overlay === 'black' ? lo : hi; }
       if (jn) for (let i = 0; i < N * N; i++) a[i] = Math.min(hi, Math.max(lo, a[i] + 0.01 * rg * jn())); }
     if (v.barFix) for (const k of Object.keys(ch)) if (/^(BSD_|SE)/.test(k)) { const d = C.findDataBar(ch[k], N, N); // the page's strip cut runs first
       if (k === 'BSD_A') ovBar = [d.top, d.bottom, d.left, d.right]; if (d.top || d.bottom || d.left || d.right) ch[k] = C.resample(C.cropBar(ch[k], N, N, d), d.w, d.h); }
@@ -169,8 +170,9 @@ export function run(set, P = {}) {
       const full = height ? C.registerChannel(sep?.heightReg || height, src, o) : C.registerAFMComp(comp, src);
       if (!full || full.confidence < 0.25) {
         const refs = height ? [sep?.heightReg || height] : [comp, C.edgeMap(comp)]; let d = C.detectSubField(refs, src, 1 / aspect);
-        if (P.detRot && (!(d && d.accepted) || d.byPsr)) { const d2 = C.detectSubFieldRot(refs, src, 1 / aspect); if (d2 && d2.accepted && (!(d && d.accepted) || !d2.byPsr)) d = d2; } // turned scan, width blank (also when only the sharp-peak test accepted it, section 27)
-        info.detect = d ? [+d.frac.toFixed(3), +d.confidence.toFixed(2), +d.r.toFixed(3), d.accepted, d.deg] : null;
+        if (P.debugSplit && d) info.det0 = [+d.frac.toFixed(3), +(d.psr ?? 0).toFixed(1), +d.r.toFixed(3), !!d.byPsr, !!d.accepted];
+        if (P.detRot && (!(d && d.accepted) || d.byPsr)) { const d2 = C.detectSubFieldRot(refs, src, 1 / aspect); if (P.debugSplit && d2?.splitTried) info.split = d2.splitTried.map(t => ({ dx: +t.dx.toFixed(1), dy: +t.dy.toFixed(1), deg: t.deg, frac: +t.frac.toFixed(3), psr: +t.psr.toFixed(1), r: +(t.full?.r ?? 0).toFixed(3), conf: +(t.full?.confidence ?? 0).toFixed(3), dists: t.dists.map(v => +v.toFixed(1)), q: t.qinfo, ok: t.ok, fit: t.fit ? { n: t.fit.n, frac: +t.fit.frac.toFixed(3) } : null })); if (d2 && d2.accepted && (!(d && d.accepted) || !d2.byPsr)) d = d2; } // turned scan, width blank (also when only the sharp-peak test accepted it, section 27)
+        info.detect = d ? [+d.frac.toFixed(3), +d.confidence.toFixed(2), +d.r.toFixed(3), d.accepted, d.deg] : null; if (d) info.byFit = !!d.byFit;
         if (d && d.accepted) { const sp = C.placeSubFieldRS(refs, src, d.frac, d.frac / aspect, N, C.SUBFIELD_RS, d.deg || 0);
           info.AFM = { conf: sp.confidence, psr: sp.psr }; reg.AFM = { dx: sp.dx, dy: sp.dy }; aligned.AFM = sp.aligned; info.afmMask = sp.mask; continue; }
       }
