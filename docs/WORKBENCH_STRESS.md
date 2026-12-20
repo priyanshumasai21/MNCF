@@ -1625,6 +1625,81 @@ The page result is the same as before (19.94 µm wide, turned 5.5°, offset −1
 orientations. Sharing work between flipped copies would need a different search, which could change results, so it is
 left as it is. Entering the AFM width, or loading the AFM the right way up, skips most of it.
 
+## 39. Scan-line streaks without an AFM: measured on the SE image (21 December 2026)
+
+Section 35 left the up-down (B−D) part of the detector streaks uncorrected wherever no AFM covers the lines (held-out
+5 % offsets: r 0.915, 23 of 25 checks). From the BSD images alone that part cannot be told from the sample's own slope
+down the image. This section uses a second image of the same scan.
+
+**Idea.** The SE image brightens with the size of the local slope (tilt contrast), whatever its direction. A wrong
+y-slope offset d on a line moves the slope size |(sx, sy − d)| away from where the SE image is bright. Unlike the BSD
+images, the SE image does not carry the B−D offset. A first test (5 % offsets, seeds 700, 710, 712) found each line's
+leftover offset from the SE image at r 0.87-0.97 against the true one. The error was 2-4 times smaller than the offset.
+
+**Fix (`seLineFix`, `SE_LINES` in `site/workbench/core.js`; page and harness).**
+- Fit SE ≈ a_line + b·|slope|. b is shared by all lines. a is per line, which also takes up the SE image's own line
+  offsets.
+- Pick each line's d by least squares (coarse-to-fine search), then refit b. 3 passes. Both images are smoothed by 1 px.
+- The d profile is taken off the y slope before integration.
+- It runs with 4 quadrants, and with 3 free detectors or swapped labels once the detectors' positions are found.
+
+When it runs:
+- Only on strong streaks: the line-to-line spread must be at least 5 times the column-to-column one (`minRatio`, the
+  same bar as the raw-image line fix).
+- Only where the SE fit holds: r ≥ 0.4 and b > 0.
+
+**Tried and dropped:**
+- *Scaling the correction by a left-half vs right-half check* (as for the AFM in section 35). The halves disagree because
+  of the sample's own structure, even where the whole-line fix is right. On seed 700 (5 % offsets) the scaled
+  correction gave 0.934 and the full one 0.980. The check is kept only as a diagnostic.
+- *The first gate (lineBias's own, ratio ≥ 3).* It also let through two inputs without streaks: a 3-detector JPEG with a
+  data bar (2 → 0 of 5 checks) and bright clipping (height r 0.889 → 0.845). Those scored ratios of 3.1-3.7. Real 2-5 %
+  streaks score 6.3-10.4, and 1 % streaks 3.4-4.2 (where the fix gained little). Hence the gate at 5.
+
+**With an AFM.** Where an AFM covers most lines, its own line fix (section 35) does better on the height without the SE fix
+(r 0.002-0.005 higher than SE then AFM). `afmRowFixSE` runs it on that height when the AFM covers at least 80 % of the
+lines; otherwise the SE-fixed height is kept, so lines outside the AFM scan keep the SE fix.
+
+**Results** (whole workbench flow, every streak kind of section 32 on 8 seeds, no AFM line fix):
+
+| Inputs | Checks | Mean BSD height r | Lowest r |
+|---|---|---|---|
+| Streaks, dev (11 kinds × 3 seeds) | 160 → **162 of 162** | 0.964 → **0.986** | 0.844 → 0.959 |
+| Streaks, held-out (11 × 5) | 265 → **270 of 270** | 0.952 → **0.982** | 0.863 → 0.908 |
+| 5 % offsets, held-out | 23 → **25 of 25** | 0.915 → **0.983** | |
+
+- It ran on every input with 2-5 % offsets (56 of 88) and on none without offsets or with 1 % offsets.
+- Two inputs went down slightly: 3-detector seed 713 (0.963 → 0.955) and noisy seed 702 (0.986 → 0.983).
+- 3 detectors and swapped labels: held-out 23 → 25 and 24 → 25 of 25.
+
+**Everything else** (all 349 stress inputs of the sections 37-38 run, SE fix on): 1598 of 1730 checks, the same as
+section 38. The SE fix runs on the 56 inputs with 2-5 % offsets and on no other input. With the full-field AFM those
+inputs give results identical to section 38, because the AFM line fix runs on the height without the SE fix (see "With
+an AFM"). The 132-input single-BSD set has no quadrant images, so the fix cannot run there.
+
+**AFM smaller than the field** (streaks plus a sub-field AFM, width given, as in section 35; 8 seeds each):
+
+| Inputs | Section 35 (AFM lines only) | Now (SE fix, then the AFM lines) |
+|---|---|---|
+| 1/2 scans, 5 % offsets | 39 of 40 checks, mean r 0.951 | **40 of 40, 0.981** |
+| 1/3 scans, 3 % offsets | 40 of 40, mean r 0.952 | 40 of 40, **0.979** |
+
+All 16 went up and none went down. Lines the AFM does not reach now keep the SE fix.
+
+**On the workbench page** (5 % offsets, seed 710, field 60 µm; quadrants, SE and EDS, no AFM; true height dropped
+in): BSD height vs true height r 0.990 (0.863 in the section 32 run). The new note gives SE fit r 0.854 → 0.872. EDS
+offset 1.27, 1.43 µm (true 1.27, 1.40), done in 4.4 s. The built-in sample still passes 5 of 5, and the console shows only
+the old demo-video 404.
+
+**Cost.** About 1.5 s more per harness run, only on inputs where the fix runs (8 line searches over 256 lines, plus one
+integration without the fix for the AFM step).
+
+**Mistakes on the way.** The first version used lineBias's gate and was run over all 349 stress inputs before
+publishing. That run found the two false uses above. The gate was raised and the affected inputs were rerun.
+
+**Still open.** Streaks of about 1 % are left to sections 22 and 32 (held-out r 0.967; all checks pass). The fix needs
+an SE image taken in the same scan.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1665,7 +1740,9 @@ left as it is. Entering the AFM width, or loading the AFM the right way up, skip
   detectors or swapped labels the detectors' positions are found first and the same fix runs (section 33; held-out r
   0.905 → 0.932 and 0.926 → 0.937). The part between the up-down detectors cannot be told from the sample's own
   slope in the images; where an AFM covers the lines it is measured there (section 35: held-out 195 → 200 of 200 checks,
-  r 0.941 → 0.989). Without an AFM, 5 % offsets still miss 2 of 25 checks; lines far from a small AFM scan keep theirs.
+  r 0.941 → 0.989). Without an AFM it is now measured on the SE image of the same scan (section 39: held-out 265 → 270 of
+  270 checks, r 0.952 → 0.982; 5 % offsets 23 → 25 of 25). Still needed: an SE image from the same scan. Streaks near 1 %
+  are left to the earlier fixes (all checks pass).
 - **SEM data bars.** Found at any side, in TIFF, PNG and JPEG, on a black, white or grey strip (sections 21 and 25).
   Text, a scale bar or a label box printed over the image itself is found and filled in (section 30) when drawn in a
   value beyond the data; text in a grey inside the data range, or over saturated data, is left in. Measured in section 36:
