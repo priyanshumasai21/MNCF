@@ -2155,7 +2155,29 @@ export function flattenShading(comp, n = N, iters = 3) {
 // Section 41: SEM scan-line streaks on a one-phase field add line-to-line contrast (rho 4.7-14), so a third candidate takes
 // each row's mean off (after the quadratic trend). Used only when it lowers rho by rowGain (15 %) or more: on two-phase
 // fields it lowers rho by 1-8 % (the grains also set row means), on streaked one-phase fields by 4x or more.
-export const PHASE_SINGLE = { on: true, maxRho: 1.25, trend: 6, rows: true, rowGain: 1.15 };
+// Section 42: detectors with unequal gains (+-10 % is common) leave part of the surface relief in their sum, which raised
+// rho on one-phase fields to 1.3-1.7 (3 free detectors: 3 of 6 split; 4 quadrants: 4 of 12). When the BSD slopes are
+// known, a fourth candidate takes the part of log(comp) that follows the slopes off (least squares on sx, sy). It is
+// used for the one-phase test only, never for the map (on two-phase maps it would cost up to 0.2 % of pixels, since
+// phase boundaries carry relief), and only when it lowers rho by reliefGain (10 %) or more; on two-phase fields it
+// moves rho by 2 % or less.
+export const PHASE_SINGLE = { on: true, maxRho: 1.25, trend: 6, rows: true, rowGain: 1.15, relief: true, reliefGain: 1.1 };
+export function reliefOff(comp, sx, sy, n = N) { // comp / exp(a sx + b sy): a, b fitted on log(comp) jointly with a quadratic
+  // trend (1, x, y, x², xy, y²), which stays in. Fitting the slopes alone let detector shading that happens to follow the sample's
+  // large-scale tilt bias a and b (one phase, 10 % gains + 20 % shading: rho 1.35-3.2 instead of 0.99-1.06).
+  const L = new Float64Array(n * n); for (let i = 0; i < n * n; i++) L[i] = Math.log(Math.max(1e-30, comp[i]));
+  const K = 8, M = Array.from({ length: K }, () => new Float64Array(K + 1)), f = new Float64Array(K);
+  for (let y = 0; y < n; y++) { const Y = 2 * y / (n - 1) - 1; for (let x = 0; x < n; x++) { const i = y * n + x, X = 2 * x / (n - 1) - 1;
+    if (!Number.isFinite(sx[i] + sy[i] + L[i])) continue;
+    f[0] = sx[i]; f[1] = sy[i]; f[2] = 1; f[3] = X; f[4] = Y; f[5] = X * X; f[6] = X * Y; f[7] = Y * Y;
+    for (let j = 0; j < K; j++) { for (let l = 0; l < K; l++) M[j][l] += f[j] * f[l]; M[j][K] += f[j] * L[i]; } } }
+  for (let i = 0; i < K; i++) { let p = i; for (let k = i + 1; k < K; k++) if (Math.abs(M[k][i]) > Math.abs(M[p][i])) p = k; [M[i], M[p]] = [M[p], M[i]];
+    if (!(Math.abs(M[i][i]) > 1e-30)) { const o = new Float32Array(n * n); o.set(comp); return o; }
+    for (let k = i + 1; k < K; k++) { const q = M[k][i] / M[i][i]; for (let j = i; j <= K; j++) M[k][j] -= q * M[i][j]; } }
+  const c = new Float64Array(K); for (let i = K - 1; i >= 0; i--) { let t = M[i][K]; for (let j = i + 1; j < K; j++) t -= M[i][j] * c[j]; c[i] = t / M[i][i]; }
+  const o = new Float32Array(n * n); for (let i = 0; i < n * n; i++) o[i] = Math.exp(L[i] - c[0] * sx[i] - c[1] * sy[i]);
+  return o;
+}
 export function rowMeansOff(a, n = N) { // each row's mean replaced by the image mean (scan-line streaks along x)
   const m = new Float64Array(n); let g = 0;
   for (let y = 0; y < n; y++) { let s = 0; for (let x = 0; x < n; x++) s += a[y * n + x]; m[y] = s / n; g += m[y] / n; }
@@ -2172,7 +2194,7 @@ export function detrendQuad(a, n = N) { // least-squares quadratic surface taken
   const o = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const b = B(2 * x / (n - 1) - 1, 2 * y / (n - 1) - 1); let f = 0; for (let i = 0; i < 6; i++) f += c[i] * b[i]; o[y * n + x] = a[y * n + x] - f; }
   return o;
 }
-export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLATTEN, single = PHASE_SINGLE) {
+export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLATTEN, single = PHASE_SINGLE, slopes = null) {
   const c0 = flatten ? flattenShading(comp, n) : comp;
   const r = smooth === 'auto' ? phaseSmoothRadius(c0, n) : smooth;
   const c = r ? blur(c0, r, n) : c0, t = otsu(c), m = new Uint8Array(n * n);
@@ -2184,6 +2206,10 @@ export function phaseMap(comp, n = N, smooth = PHASE_SMOOTH, flatten = PHASE_FLA
   m.rows = false;
   if (single && single.rows) { const t3 = rowMeansOff(detrendQuad(comp, n), n), c3 = r ? blur(t3, r, n) : t3, rr = rhoOf(c3, t3);
     if (rr * (single.rowGain || 1) <= rho) { rho = rr; m.rows = true; } }
+  m.relief = false;
+  if (single && single.relief && slopes && slopes.sx && slopes.sy && stats(comp).min > 0) { // section 42: relief left in by unequal detector gains
+    const alt = phaseMap(reliefOff(comp, slopes.sx, slopes.sy, n), n, smooth, flatten, { ...single, relief: false }, null);
+    if (alt.rho * (single.reliefGain || 1) <= rho) { rho = alt.rho; m.relief = true; m.rows = alt.rows; } }
   m.smoothPx = r; m.rho = rho; m.single = !!(single && single.on && rho < single.maxRho);
   if (!m.single) for (let i = 0; i < n * n; i++) m[i] = c[i] > t ? 1 : 0;
   return m;
@@ -2204,7 +2230,7 @@ export function otsu(a) {
 // composition passes at >= 90 % of pixels in the right phase.
 // Each check also gets a 0..1 score: registration 1 - error / (2 x tolerance), floored at 0
 // (1 = exact, 0.5 = at the tolerance); height r (floored at 0); composition the share of pixels right.
-export function compareTruth({ px, pxY = px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, trueHeight, trueComp, phaseSmooth = PHASE_SMOOTH, phaseFlatten = PHASE_FLATTEN }, n = N) {
+export function compareTruth({ px, pxY = px, afm, eds, truth, bsdHeight, afmAligned, afmMask, comp, compSlopes = null, trueHeight, trueComp, phaseSmooth = PHASE_SMOOTH, phaseFlatten = PHASE_FLATTEN }, n = N) {
   const checks = [], tol = px;
   const reg = (name, found, want) => {
     if (!want) return;
@@ -2232,7 +2258,7 @@ export function compareTruth({ px, pxY = px, afm, eds, truth, bsdHeight, afmAlig
       relError: f.rmse / (f.relief || 1), pass: f.r >= 0.9, score: Math.max(0, f.r), note: 'checks the placement and the plane levelling' });
   }
   if (trueComp && comp) {
-    const pm = phaseMap(comp, n, phaseSmooth, phaseFlatten), tt = 0.5 * (stats(trueComp).min + stats(trueComp).max);
+    const pm = phaseMap(comp, n, phaseSmooth, phaseFlatten, PHASE_SINGLE, compSlopes), tt = 0.5 * (stats(trueComp).min + stats(trueComp).max);
     let ok = 0, k = 0, inter = 0, uni = 0, np = 0, nt = 0;
     for (let i = 0; i < n * n; i++) if (inner[i]) {
       const a = pm[i] === 1, b = trueComp[i] > tt; k++; if (a === b) ok++; if (a && b) inter++; if (a || b) uni++; if (a) np++; if (b) nt++;
@@ -2240,7 +2266,7 @@ export function compareTruth({ px, pxY = px, afm, eds, truth, bsdHeight, afmAlig
     const acc = ok / k, precision = np ? inter / np : 1, recall = nt ? inter / nt : 1;
     checks.push({ name: 'Heavy phase from BSD vs true phase', kind: 'composition', found: acc, iou: uni ? inter / uni : 1, unit: '%',
       precision, recall, f1: precision + recall ? 2 * precision * recall / (precision + recall) : 0,
-      pass: acc >= 0.9, score: acc, note: pm.single ? `one phase found: the smoothed brightness${pm.rows ? ' (scan-line means taken off)' : ''} varies ${pm.rho.toFixed(2)}× what its noise alone gives (under ${PHASE_SINGLE.maxRho}), so no split` : `BSD brightness smoothed ${pm.smoothPx} px (set by its noise), split at the Otsu threshold` });
+      pass: acc >= 0.9, score: acc, note: pm.single ? `one phase found: the smoothed brightness${pm.rows ? ' (scan-line means taken off)' : ''}${pm.relief ? ' (relief from unequal detector gains taken off)' : ''} varies ${pm.rho.toFixed(2)}× what its noise alone gives (under ${PHASE_SINGLE.maxRho}), so no split` : `BSD brightness smoothed ${pm.smoothPx} px (set by its noise), split at the Otsu threshold` });
   }
   const scored = checks.filter(c => !c.missing);
   const passed = checks.filter(c => c.pass).length;
