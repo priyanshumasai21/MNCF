@@ -1581,6 +1581,50 @@ here (5.5 ms against 4.7 ms per 256 x 256 transform), so it was reverted.
 **Still open.** The turned search itself is now 6-8 s. The rest of the page's 27 s goes to the other steps of the run,
 which were not profiled here. Entering the AFM width still skips the search entirely.
 
+## 38. Speed: the rest of the page run, same results (21 December 2026)
+
+After section 37 the turned search took 6-8 s, but a page run with the AFM width blank still took 27 s. A timing copy of
+the page (every core call timed, not published) showed where the rest went, on section 34's test (seed 701, 1/3 scan
+turned 6°, single BSD image):
+
+| Step (calls) | After section 37 (second run) | Now (first run) |
+|---|---|---|
+| Orientation search: 8 flips and quarter turns, by full-field match, then by width search (2) | 5.9 s | 5.0 s |
+| Rotation search: 21 angles of ±20°, full-field match at each (1) | 5.6 s | 2.2 s |
+| Turned width search (1) | 3.3 s | 3.3 s |
+| Other steps (EDS warp and bend search, untuned width search, ...) | 1.9 s | 1.6 s |
+| **Whole run**, tab in front | **27.1 s first run, 16.7 s second run** | **12.3 s first run** |
+
+**What was slow.** The full-field AFM match (`registerAFMComp`) runs a masked normalised cross-correlation for two
+features (phase and boundaries). Each one took 11 padded 512 x 512 transforms (276 ms per match). The rotation search
+runs it at every angle, and the orientation search for every flip.
+
+**Exact changes in `site/workbench/core.js`:**
+
+1. *Masked NCC (`nccRegister`, `nccSurface`).* The all-ones window's spectrum and overlap depend only on the grid size,
+   so they are now computed once and kept. The moving image's two spectra are taken once for both features. Real
+   images are transformed in pairs. Of each inverse transform only the rows of the shifts read (±64 px) are computed.
+   This brings 22 transforms per match down to about 5: 276 → 95-107 ms.
+2. *Placement (`placeSubField`).* Only the correlation rows of shifts that keep the patch inside the field are
+   computed, and the AFM-to-grid coordinates are computed inline. About 12 % faster.
+3. *Phase correlation.* The two real images are transformed in one pass. About 12 % faster.
+
+**Checks that nothing changed:**
+
+| Check | Result |
+|---|---|
+| `registerAFMComp`, 41 cases (clean, noisy, smaller and turned AFM) | shifts within 4e-14, PSR within 3e-13, same confidence |
+| `phaseCorrelate`, 204 cases (4 option sets) | identical shifts, PSR and r within 4e-14 |
+| `placeSubField`, 108 cases | identical place, PSR, r, confidence, aligned AFM and masks |
+| 349 stress inputs of every kind, whole flow | 349 of 349 identical; run time 19.0 → 10.2 min |
+| Section 36's 132 single-BSD inputs, whole flow | 132 of 132 identical; run time 18.3 → 10.0 min (median 7.9 → 4.3 s per input) |
+
+The page result is the same as before (19.94 µm wide, turned 5.5°, offset −1.96, 0.29 µm).
+
+**Still open.** The orientation search (5.0 s) now dominates. It runs the full width search for each of 8
+orientations. Sharing work between flipped copies would need a different search, which could change results, so it is
+left as it is. Entering the AFM width, or loading the AFM the right way up, skips most of it.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1603,8 +1647,8 @@ which were not profiled here. Entering the AFM width still skips the search enti
   land in place (section 34), and 1/4 scans when the quarters fit one centre and width (section 36): 26 of 30 held-out,
   was 0. Section 36 found that the section 34 rule let 2 of 60 unrelated maps through, and the 0° sharp-peak route a
   third. Two guards (peak sharpness per scan size, and a match r floor) bring that to 0 of 60. Dev 1/4 scans and 18°
-  turns are still often missed: enter the width. Since section 37 the turned search takes about 6-8 s (27 s on the page,
-  was 100-210 s), with identical results.
+  turns are still often missed: enter the width. Since sections 37-38 the turned search takes about 6-8 s and a whole page
+  run about 12 s (was 100-210 s), with identical results.
 - **Non-square images.** Fixed for the field as a whole (section 10). Still assumed: every channel except the AFM
   covers the same field (a channel with a different shape is stretched onto it; an AFM scan may be smaller,
   section 11). The slopes of 3 or more free detectors are now corrected for non-square pixels too (section 19).
