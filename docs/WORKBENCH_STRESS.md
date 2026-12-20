@@ -1770,6 +1770,53 @@ whole field at PSR 29-40 within 0.03 µm, so the sample is fine; the patch the A
 BSD image (few phase boundaries in it). Placed scans had 11.7-17.4. Enter the AFM width, or use BSD quadrants, where
 the height gives the match.
 
+## 41. One-phase fields with scan-line streaks (21 December 2026)
+
+Section 40 left one kind of one-phase field split in two: one with SEM scan-line streaks. The streaks add
+line-to-line contrast, so the smoothed brightness varied 4.7-14× its noise (above the 1.25 bar), and the phase check
+stayed at 0.30-0.70.
+
+**Fix (`rowMeansOff`, `PHASE_SINGLE.rows` in `site/workbench/core.js`).**
+- A third candidate for ρ: after the quadratic trend is removed, each row's mean is replaced by the image mean.
+- A row high-pass (each row against its ±4 neighbours) was tried first and did not help. The streaks drift slowly
+  from line to line, so the neighbours carry most of them.
+- The candidate is used only when it lowers ρ by 15 % or more. On two-phase fields it lowers ρ by at most 8 %, because the
+  grains also set the row means. On streaked one-phase fields it lowers ρ 4× or more, to 0.97-1.02.
+- When it is used, the page note says the scan-line means were taken off.
+
+**Measured ρ** (BSD sum, seeds 700-703):
+
+| Inputs | Without the row candidate | With it |
+|---|---|---|
+| One phase, 1-5 % line offsets or 3 % line gain | 4.7-13.9 | 0.97-1.02 |
+| One phase, 3 % offsets with 20 % shading | 8.9-10.4 | 1.28-1.57 (row means alone; the quadratic trend is taken off first in the code) |
+| Two phases (clean, streaks, few grains, 3 % Zn) | 7.6-32.1 | 7.2-29.7 (at most 8 % lower) |
+| Two phases at quadrant noise 1.0 | 1.73-2.66 | 1.71-2.48 |
+
+**Results** (whole workbench flow, seeds 700-707, phase check and checks passed):
+
+| One-phase input | Before | Now |
+|---|---|---|
+| 1 %, 3 % or 5 % line offsets; 3 % line gain; gain and offsets | 0.30-0.69, 24 of 40 each | **1.000, 32 of 40 each** |
+| All Zn, 3 % offsets | 0.48-0.68, 24 of 40 | **1.000, 32 of 40** |
+| 3 % offsets with 20 % shading | 0.47-0.70, 24 of 40 | **1.000, 32 of 40** |
+| 3 % offsets with quadrant noise 0.4 | 0.50-1.00, 23 of 40 | **1.000, 27 of 40** |
+| Single BSD image, 2 % offsets | 0.39-0.70, 1 of 32 | **1.000, 9 of 32** |
+| 3 free detectors, 3 % offsets | 0.43-0.68, 24 of 40 | **1.000 on 7 of 8** (0.567 on one), 31 of 40 |
+| **All 80 inputs** | **216 of 392 checks** | **291 of 392** |
+
+The check left failing on most inputs is the EDS offset again: a one-phase EDS map has no contrast to register.
+The one miss (3 free detectors, seed 704) is not the streaks. The three detectors have unequal gains, so their sum keeps
+some relief contrast (ρ 1.33). That is texture, so the bar was not moved for it.
+
+**Everything else:** all 349 stress inputs of sections 37-40 give identical results (1598 of 1730 checks, 0 differences
+in any recorded value). The phase checks below 0.9 there (side and JPEG data bars, 0.72-0.88) are the same with the
+row candidate turned off.
+
+**On the workbench page** (one phase, seed 703, 3 % line offsets; quadrants, SE, EDS and AFM, true height and phase dropped
+in): the note says the field shows a single phase with each scan line's mean taken off (ρ 0.99), and the phase check
+is 100 %. Done in 3.6 s. The built-in sample still passes 5 of 5, with no console errors.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1778,7 +1825,9 @@ the height gives the match.
   section 5). The workbench says so and shows the detector positions it found, so one known side fixes it.
 - **Single-phase fields.** Now recognised (section 40): when the brightness varies no more than its noise, the field is
   called one phase instead of being split (phase check about 0.5 → 1.000 on 48 one-phase inputs, with noise, shading,
-  8-bit or a single BSD image). Still split: a one-phase field with line streaks or real texture. Which phase it is cannot
+  8-bit or a single BSD image). Fields with scan-line streaks are now recognised too (section 41: 216 → 291 of 392 checks on 80 streaked one-phase
+  inputs, phase check 0.30-0.70 → 1.000 on 79). Still split: a one-phase field with real texture, or relief left in by
+  unequal detector gains. Which phase it is cannot
   be told from BSD alone, and its EDS map cannot be registered (no contrast).
 - **The AFM boundary feature assumes relief at phase boundaries**, which polished and etched multi-phase samples
   usually have. Where it is absent the composition feature alone still matches, as before.
