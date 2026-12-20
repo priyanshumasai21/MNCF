@@ -143,9 +143,10 @@ export function run(set, P = {}) {
   const dets = chans.filter(c => /^BSD_[A-D]$/.test(c.role)), px = (truth.fieldUm || 60) / N, info = {};
   let comp, height = null, sep = null;
   const aspect = P.aspect ? set.aspect || 1 : 1, pxY = px * aspect;
-  if (q.every(Boolean)) { sep = C.bsdSeparate(...q.map(c => c.grid), N, C.SLOPE_SMOOTH, aspect); if (P.labelCheck) { const l = C.labelCheck(sep, q.map(c => c.grid)); info.curl = [l.curlLabelled, l.curlFree]; if (l.swap) { sep = l.sep; info.swapped = true; } } }
-  else if (P.ndet && dets.length >= 3) sep = C.bsdSeparateN(dets.map(c => c.grid), N, C.SLOPE_SMOOTH, P.aspectN ? aspect : 1);
-  if (sep) info.detLines = !!sep.detLines; // raw-image line offsets removed (section 32)
+  const seL = P.seLines ? by('SE')[0]?.grid || null : null;
+  if (q.every(Boolean)) { sep = C.bsdSeparate(...q.map(c => c.grid), N, C.SLOPE_SMOOTH, aspect, seL); if (P.labelCheck) { const l = C.labelCheck(sep, q.map(c => c.grid), N, C.SLOPE_SMOOTH, seL); info.curl = [l.curlLabelled, l.curlFree]; if (l.swap) { sep = l.sep; info.swapped = true; } } }
+  else if (P.ndet && dets.length >= 3) sep = C.bsdSeparateN(dets.map(c => c.grid), N, C.SLOPE_SMOOTH, P.aspectN ? aspect : 1, false, seL);
+  if (sep) { info.detLines = !!sep.detLines; info.seLines = sep.seLines || null; } // raw-image line offsets removed (section 32)
   if (sep) { comp = sep.comp; height = sep.height; }
   else { const alt = by('BSD')[0] || by('SE')[0] || chans.find(c => !['AFM', 'EDS'].includes(c.role)); comp = alt.grid; }
   const trueHeight = truth.height || all.find(c => c.role === 'TRUE_HEIGHT')?.grid || null, trueComp = truth.comp || all.find(c => c.role === 'TRUE_COMP')?.grid || null;
@@ -193,7 +194,7 @@ export function run(set, P = {}) {
     info[role] = { conf: pc.confidence, psr: pc.psr };
     if (pc.confidence < 0.05) { reg[role] = { dx: 0, dy: 0 }; aligned[role] = src; continue; }
     reg[role] = { dx: pc.dx, dy: pc.dy }; aligned[role] = C.shiftImage(src2 || src, pc.dx, pc.dy); }
-  if (P.afmRows && sep?.lineBias && height && aligned.AFM) { const ar = C.afmRowFix(height, aligned.AFM, info.afmMask || (reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null)); info.afmRows = ar.used ? [ar.rows, +ar.r0.toFixed(3), +ar.r.toFixed(3), +ar.beta.toFixed(2)] : null; if (ar.used) height = ar.height; } // AFM lines fix the BSD height's line streaks (section 35)
+  if (P.afmRows && sep?.lineBias && height && aligned.AFM) { const ar = C.afmRowFixSE(height, sep.heightNoSE, aligned.AFM, info.afmMask || (reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null)); info.afmRows = ar.used ? [ar.rows, +ar.r0.toFixed(3), +ar.r.toFixed(3), +ar.beta.toFixed(2)] : null; if (ar.used) height = ar.height; } // AFM lines fix the BSD height's line streaks (section 35)
   if (truth.edsMap && aligned.EDS) { const m = new Uint8Array(N * N); for (let y = 16; y < N - 16; y++) for (let x = 16; x < N - 16; x++) m[y * N + x] = 1; info.edsMapR = +Math.abs(C.pearson(C.blur(aligned.EDS, 1), truth.edsMap, m)).toFixed(4); } // whole EDS map vs the true one (drift left anywhere lowers it)
   const acc = C.compareTruth({ px, pxY, truth, afm: reg.AFM ? [reg.AFM.dx * px, reg.AFM.dy * pxY] : null, eds: reg.EDS ? [reg.EDS.dx * px, reg.EDS.dy * pxY] : null,
     bsdHeight: height, afmAligned: aligned.AFM || null, afmMask: info.afmMask || (reg.AFM ? C.interiorMask(reg.AFM.dx, reg.AFM.dy) : null),
