@@ -915,7 +915,20 @@ export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DE
 // of an unturned scan; the route is off there (0). A turned result from this route never replaces a 0° match.
 // 20 more unrelated maps against BSD height: one reached 11.6 after the final turn refine (at 21.5°, outside the
 // range searched) while true noisy turned scans reach 12.6-16.8 there, hence rotFinalPsr 12 and the range check.
-export const SUBFIELD_DETECT_ROT = { range: 20, step: 4, fracs: Array.from({ length: 12 }, (_, i) => 0.9 * 0.85 ** i).filter(f => f >= 0.15), psrRoute: true, rotMinPsr: [11, 0], rotFinalPsr: 12, angStablePsr: 9 };
+export const SUBFIELD_DETECT_ROT = { range: 20, step: 4, fracs: Array.from({ length: 12 }, (_, i) => 0.9 * 0.85 ** i).filter(f => f >= 0.15), psrRoute: true, rotMinPsr: [11, 0], rotFinalPsr: 12, angStablePsr: 9, split: { psr: 11, px: 4, need: 2 } };
+// Quarter check (section 34): each quarter of the AFM scan, in its own frame, is placed on its own over the whole field and
+// must land where the candidate puts it (its centre turned by the candidate's angle and scaled by its width). A true match
+// puts 2-3 of 4 quarters within 4 px; a chance peak of an unrelated map puts each quarter anywhere (dev: at most 1 of 4).
+export function subFieldQuarters(refs, afm, d, n = N, opts = SUBFIELD_DETECT_ROT.split) {
+  const R = prepSubRefs(refs, n), h = n / 2, t = (d.deg || 0) * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), fy = d.fracY || d.frac, out = [];
+  for (const [qx, qy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    const a = new Float32Array(n * n);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) a[y * n + x] = sampleBilinear(afm, Math.min(n - 1, Math.max(0, qx * h - 0.5 + (x + 0.5) * h / n)), Math.min(n - 1, Math.max(0, qy * h - 0.5 + (y + 0.5) * h / n)), n);
+    const uo = qx * h + h / 2 - n / 2, vo = qy * h + h / 2 - n / 2, ex = d.dx + (c * uo - s * vo) * d.frac, ey = d.dy + (s * uo + c * vo) * fy; // _afmCoord inverted
+    const q = placeSubField(R, a, d.frac / 2, fy / 2, n, SUBFIELD, d.deg || 0); out.push(q ? Math.hypot(q.dx - ex, q.dy - ey) : Infinity);
+  }
+  return { dists: out, hits: out.filter(v => v <= opts.px).length, ok: out.filter(v => v <= opts.px).length >= opts.need };
+}
 export function detectSubFieldRot(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT_ROT) {
   const R = prepSubRefs(refs, n), at = (f, d) => placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, d);
   const rotBar = opts.rotMinPsr ? opts.rotMinPsr[R.length > 1 ? 1 : 0] : 0; // [BSD height reference, phase + boundary reference]
@@ -930,7 +943,18 @@ export function detectSubFieldRot(refs, afm, aspectY = 1, n = N, opts = SUBFIELD
     for (const d of [d0 - st, d0 + st]) { const p = at(best.frac, d);
       if (p && (p.confidence > best.confidence + 1e-9 || (Math.abs(p.confidence - best.confidence) <= 1e-9 && p.r > best.r))) best = { ...best, ...p, frac: best.frac }; } }
   const conf = { ...best, accepted: best.confidence >= SUBFIELD_DETECT.minConf };
-  if (conf.accepted || !opts.psrRoute || !rotBar) return conf;
+  const single = !rotBar && opts.split && R.length > 1; // phase + boundary references: a single BSD image (section 34)
+  if (conf.accepted || !opts.psrRoute || (!rotBar && !single)) return conf;
+  if (single) { // the PSR alone cannot tell a true single-BSD match from a chance one (both 10.5-11.5, section 29): the quarter check decides
+    for (const st of [opts.step / 2, opts.step / 4]) { const d0 = bd; for (const d of [d0 - st, d0 + st]) { if (Math.abs(d) < 1e-9) continue; const p = at(bf, d); if (p && p.psr > bp.psr) { bp = p; bd = d; } } }
+    let q = detectSubField(R, afm, aspectY, n, { ...SUBFIELD_DETECT, minPsr: opts.split.psr, minPsrStable: opts.split.psr }, bd);
+    const cands = [];
+    if (q && q.byPsr && q.accepted) { for (const st of [opts.step / 2, opts.step / 4, opts.step / 8]) { const d0 = q.deg; for (const d of [d0 - st, d0 + st]) { const p = at(q.frac, d); if (p && p.psr > q.psr) q = { ...q, ...p, frac: q.frac }; } } cands.push(q); }
+    cands.push(conf);
+    for (const cd of cands) { if (!(Math.abs(cd.deg) <= opts.range + 1e-9)) continue; const qc = subFieldQuarters(R, afm, cd, n, opts.split);
+      if (qc.ok) return { ...cd, accepted: true, byPsr: true, bySplit: true, quarters: qc.dists }; } // byPsr: never replaces a match already accepted at 0 deg
+    return { ...conf, quarters: null };
+  }
   // 2) PSR route (section 29): noisy BSD height, where the confidence measure fails
   for (const st of [opts.step / 2, opts.step / 4]) { const d0 = bd; for (const d of [d0 - st, d0 + st]) { if (Math.abs(d) < 1e-9) continue; const p = at(bf, d); if (p && p.psr > bp.psr) { bp = p; bd = d; } } }
   let q = detectSubField(R, afm, aspectY, n, { ...SUBFIELD_DETECT, minPsr: rotBar, minPsrStable: rotBar }, bd);

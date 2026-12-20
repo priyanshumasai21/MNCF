@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261220e';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261220f';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -678,7 +678,7 @@ function analyse() {
         const dRefs = height ? [ref] : [comp, C.edgeMap(comp)];
         let d = C.detectSubField(dRefs, src, (c.h / c.w) / aspect);
         if (!(d && d.accepted) || d.byPsr) { const d2 = C.detectSubFieldRot(dRefs, src, (c.h / c.w) / aspect); if (d2 && d2.accepted && (!(d && d.accepted) || !d2.byPsr)) d = d2; } // the scan may also be turned (also tried when only the weak sharp-peak test accepted it)
-        if (d && d.accepted) { subUm = d.frac * fieldUm; detDeg = d.deg || 0; detNote = `AFM field width was blank and the scan did not match the whole field; its width was estimated at ${fmt(subUm, 2)} µm (${fmt(100 * d.frac, 1)} % of the field)${detDeg ? `, turned ${fmt(detDeg, 2)}°` : ''}. Enter the true width if known`; }
+        if (d && d.accepted) { subUm = d.frac * fieldUm; detDeg = d.deg || 0; detNote = `AFM field width was blank and the scan did not match the whole field; its width was estimated at ${fmt(subUm, 2)} µm (${fmt(100 * d.frac, 1)} % of the field)${detDeg ? `, turned ${fmt(detDeg, 2)}°` : ''}${d.bySplit ? ` (confirmed by placing each quarter of the scan on its own: ${d.quarters.filter(v => v <= C.SUBFIELD_DETECT_ROT.split.px).length} of 4 landed in place)` : ''}. Enter the true width if known`; }
       }
     }
     if (c.role === 'AFM' && subUm) {
