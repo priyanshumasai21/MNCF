@@ -1156,7 +1156,9 @@ export function detectorLineOffsets(imgs, n = N, opts = DET_LINES, dy = null) {
     // B-D difference (the sample's y slope) is left to lineBias. Free detectors: d_y from bsdSeparateN's first pass.
     const dm = dy.reduce((a, b) => a + b, 0) / K, d = dy.map(v => v - dm), dd = d.reduce((a, b) => a + b * b, 0) || 1e-30;
     const prof = rows.map(() => new Float32Array(n));
-    for (let y = 0; y < n; y++) { let m = 0; for (let k = 0; k < K; k++) m += d[k] * rows[k][y]; m /= dd; for (let k = 0; k < K; k++) prof[k][y] = rows[k][y] - d[k] * m; }
+    const mY = new Float32Array(n);
+    for (let y = 0; y < n; y++) { let m = 0; for (let k = 0; k < K; k++) m += d[k] * rows[k][y]; m /= dd; mY[y] = m; for (let k = 0; k < K; k++) prof[k][y] = rows[k][y] - d[k] * m; }
+    if (opts.dyWin) { const f = hp(mY, opts.dyWin); for (let y = 0; y < n; y++) for (let k = 0; k < K; k++) prof[k][y] += d[k] * f[y]; }
     const out = imgs.map((a, k) => { const o = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = a[y * n + x] - prof[k][y]; return o; });
     return { imgs: out, used, ratios };
   }
@@ -1488,6 +1490,45 @@ export function leakBasis(comp, n = N) {
 // The plane (sample tilt, integration drift) is fitted jointly. The composition-leak term is
 // kept only if it lowers the 2-fold cross-validated RMSE (left/right halves) by > 5 %, so the
 // reported r and RMSE are honest. Pass comp = null to fit gain + plane only.
+// Section 35: per-detector streaks that differ between the up-down detectors (B-D) put a bias on every line of the y
+// slope. Per line this bias and the sample's own mean slope down the image enter the images the same way, so no image-only
+// method can split them (lineBias keeps the share the x slope says the sample has). Integrated, the bias becomes a height
+// error that is the same along each whole line. Where the AFM covers part of a line it measures that line's error, and the
+// correction then holds across the whole field width. Used only when streaks were found (sep.lineBias). Per line: median over
+// the AFM columns of (AFM - b)/a - BSD height, with a and b refitted on the corrected height (twice); lines the AFM does not
+// cover take the nearest covered line's value (the height error there keeps drifting from it).
+export const AFM_ROWS = { on: true, minCols: 24, minR: 0.5, iters: 3, cv: true };
+export function afmRowFix(height, afm, mask, n = N, opts = AFM_ROWS) {
+  if (!opts.on || !height || !afm || !mask) return { height, used: false };
+  const idx = []; for (let i = 0; i < n * n; i++) if (mask[i] && Number.isFinite(afm[i]) && Number.isFinite(height[i])) idx.push(i);
+  if (idx.length < opts.minCols * 8) return { height, used: false };
+  const fit = h => { let sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0; const m = idx.length;
+    for (const i of idx) { const x = h[i], y = afm[i]; sx += x; sy += y; sxx += x * x; sxy += x * y; syy += y * y; }
+    const vx = sxx - sx * sx / m, vy = syy - sy * sy / m, cv = sxy - sx * sy / m, a = cv / (vx || 1e-30);
+    return { a, b: (sy - a * sx) / m, r: cv / Math.sqrt((vx * vy) || 1e-30) }; };
+  const f0 = fit(height); if (!(Math.abs(f0.r) >= opts.minR)) return { height, used: false, r0: f0.r };
+  const med = v => v.length ? v.sort((p, q) => p - q)[v.length >> 1] : NaN;
+  const fill = rows => { let first = -1, last = -1; for (let y = 0; y < n; y++) if (Number.isFinite(rows[y])) { if (first < 0) first = y; last = y; }
+    if (first < 0) return null; const c = new Float32Array(n); let prev = rows[first];
+    for (let y = 0; y < n; y++) { if (Number.isFinite(rows[y])) prev = rows[y]; c[y] = y < first ? rows[first] : y > last ? rows[last] : prev; } return c; };
+  let f = f0, cur = height, beta = 1, rows = null; const out = new Float32Array(n * n);
+  for (let it = 0; it < opts.iters; it++) {
+    rows = new Float32Array(n).fill(NaN); const L = new Float32Array(n).fill(NaN), R = new Float32Array(n).fill(NaN);
+    for (let y = 0; y < n; y++) { const v = [], xs = []; for (let x = 0; x < n; x++) { const i = y * n + x; if (mask[i] && Number.isFinite(afm[i])) { v.push((afm[i] - f.b) / f.a - height[i]); xs.push(x); } }
+      if (v.length < opts.minCols) continue; const h = v.length >> 1; L[y] = med(v.slice(0, h)); R[y] = med(v.slice(h)); rows[y] = med(v); }
+    if (opts.cv) { // the left half's line profile must predict the right half's (and back): a line streak does, an error that
+      // is not the same along the line does not; the correction is scaled by that share (0-1).
+      const lm = L.filter(Number.isFinite), rmn = R.filter(Number.isFinite); const ml = lm.reduce((a, b) => a + b, 0) / (lm.length || 1), mr = rmn.reduce((a, b) => a + b, 0) / (rmn.length || 1);
+      let lr = 0, ll = 0, rr = 0; for (let y = 0; y < n; y++) if (Number.isFinite(L[y]) && Number.isFinite(R[y])) { const a = L[y] - ml, b = R[y] - mr; lr += a * b; ll += a * a; rr += b * b; }
+      beta = Math.max(0, Math.min(1, lr / Math.sqrt((ll * rr) || 1e-30)));
+    }
+    const c = fill(rows); if (!c) return { height, used: false, r0: f0.r };
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) out[y * n + x] = height[y * n + x] + beta * c[y];
+    cur = out; f = fit(cur);
+  }
+  let covered = 0; for (let y = 0; y < n; y++) if (Number.isFinite(rows[y])) covered++;
+  return { height: Float32Array.from(cur), used: true, r0: f0.r, r: f.r, rows: covered, beta };
+}
 export function fitHeight(bsdH, afm, mask, n = N, comp = null) {
   const lb = comp ? leakBasis(comp, n) : null;
   const xs = i => (i % n) / n, ys = i => Math.floor(i / n) / n, one = () => 1, hb = i => bsdH[i];

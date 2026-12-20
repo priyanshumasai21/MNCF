@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261220f';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261220g';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -734,6 +734,11 @@ function analyse() {
     if (result.sep?.signAmbiguous && !result.sep.signFixed && hfit.scale < 0) {
       result.sep = C.flipSep(result.sep); height = result.sep.height; hfit = C.fitHeight(height, aligned[afmC.name], mask, C.N, comp);
       notes.push('The BSD height came out upside down against the AFM and was turned over (detector positions unknown, so only the AFM can tell).');
+    }
+    if (result.sep?.lineBias) { // section 35: the AFM's lines measure the BSD height's line streaks, which hold along the whole line
+      const ar = C.afmRowFix(height, aligned[afmC.name], mask);
+      if (ar.used && ar.beta > 0) { height = ar.height; result.sep = { ...result.sep, height }; hfit = C.fitHeight(height, aligned[afmC.name], mask, C.N, comp);
+        notes.push(`Line streaks left in the BSD height were measured against the AFM on the ${ar.rows} image lines it covers and taken off along each whole line (AFM vs BSD height r ${fmt(ar.r0, 3)} → ${fmt(ar.r, 3)}; the left and right halves of the AFM agreed on ${fmt(100 * ar.beta, 0)} % of the correction, which is the share used).${ar.rows < 0.8 * C.N ? ' Lines outside the AFM scan keep the correction of the nearest AFM line, so slow drift there may remain.' : ''}`); }
     }
     if (hfit.leakUsed) notes.push(`Composition leak corrected: heavier-atom brightness was being read as slope. Fitting AFM ≈ gain·BSD + ${fmt(hfit.leak, 3)}·ln(BSD sum) + plane cut the cross-validated RMSE from ${fmt(hfit.rmsePlainCV)} to ${fmt(hfit.rmseCV)}.`);
     cls = C.classify(hfit.fit, aligned[afmC.name], comp, mask);
