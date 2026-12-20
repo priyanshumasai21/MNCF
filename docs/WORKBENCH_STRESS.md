@@ -1819,6 +1819,51 @@ those inputs score phase 1.000 and pass 5 of 5 (seed 700).
 in): the note says the field shows a single phase with each scan line's mean taken off (ρ 0.99), and the phase check
 is 100 %. Done in 3.6 s. The built-in sample still passes 5 of 5, with no console errors.
 
+## 42. One-phase fields with unequal detector gains (21 December 2026)
+
+Section 41 left one 3-detector input split. Its cause turned out to be more common than streaks: **detectors with unequal
+gains.** The composition image is the plain sum of the detector images, and each detector sees the surface slopes with
+its own sign. With equal gains the slope terms cancel in the sum. With unequal gains (±10 % is common for real BSD
+quadrants), part of the relief stays in. On a one-phase field that raised ρ to 1.3-1.7, above the 1.25 bar, and the field
+was split again. The stress set had no gain mismatch for four quadrants, so this was not seen before. A test switch
+`qgain` (each quadrant scaled by up to ±qgain) is now in `tools/workbench_stress.html`.
+
+**Fix (`reliefOff`, `PHASE_SINGLE.relief` in `site/workbench/core.js`; slopes passed as `compSlopes`).**
+- When the BSD slopes are known (four quadrants or 3+ free detectors), a fourth candidate for ρ is taken from the
+  composition with the part that follows the slopes removed. log(comp) is fitted by least squares on sx, sy and a quadratic
+  trend together, and only the slope part is taken off.
+- Fitting the slopes alone failed with shading: detector shading that happens to follow the sample's large-scale tilt
+  biased the slope terms (one phase with 10 % gains and 20 % shading: ρ 1.35-3.2). With the trend in the same fit it is 0.99-1.06.
+- A gain-normalised geometric mean of the detectors was tried first and was worse (ρ about 2): the log brings in a
+  squared-slope term.
+- It is used for the one-phase test only, never for the phase map itself: on two-phase maps the slope removal would cost
+  up to 0.2 % of pixels, because phase boundaries carry relief. It is used only when it lowers ρ by 10 % or more; on
+  two-phase fields it moves ρ by 2 % or less.
+
+**Results** (whole workbench flow, seeds 700-707, phase check and checks passed; before = the new candidate off):
+
+| Input | Before | Now |
+|---|---|---|
+| One phase, 3 free detectors | 0.48-1.00 (3 of 8 split), 29 of 40 | **1.000, 32 of 40** |
+| One phase, 3 free detectors, 3 % line offsets (section 41's miss) | 0.57-1.00, 31 of 40 | **1.000, 32 of 40** |
+| One phase, quadrant gains ±10 % | 0.50-1.00, 28 of 40 | **1.000, 32 of 40** |
+| … with 3 % line offsets | 0.51-1.00, 30 of 40 | **1.000, 32 of 40** |
+| … with 20 % shading | 0.44-1.00, 28 of 40 | **1.000, 32 of 40** |
+| … all Zn | 0.50-1.00, 28 of 40 | **1.000, 32 of 40** |
+| … with quadrant noise 0.4; or gains ±5 % | 1.000, 32 of 40 each | 1.000, 32 of 40 each |
+| **All 64 one-phase inputs** | **18 split; 238 of 320 checks** | **none split; 256 of 320** |
+| Two phases: gains ±10 % (also with shading, noise 1.0, 3 % Zn); 3 free detectors (40 inputs) | 192 of 200 | identical (every value) |
+
+BSD height is identical on every input (the candidate does not touch it).
+
+**Everything else:** all 349 stress inputs of sections 37-41 give identical results, the phase score included
+(1598 of 1730 checks, 0 differences in any recorded value).
+
+**On the workbench page** (one phase, seed 700, quadrant gains ±10 % and 20 % shading; quadrants, SE, EDS and AFM, true
+height and phase dropped in): the note says the field shows a single phase with the relief from unequal detector gains
+taken off (ρ 1.05), and the phase check is 100 % (was about 44 %). Done in 2.5 s. The built-in sample still passes 5 of 5,
+with no console errors.
+
 ## Limits (what is still weak, and why)
 
 - **No contrast, no offset.** An EDS map of a field that is all one phase cannot be registered. Such sets are
@@ -1828,9 +1873,10 @@ is 100 %. Done in 3.6 s. The built-in sample still passes 5 of 5, with no consol
 - **Single-phase fields.** Now recognised (section 40): when the brightness varies no more than its noise, the field is
   called one phase instead of being split (phase check about 0.5 → 1.000 on 48 one-phase inputs, with noise, shading,
   8-bit or a single BSD image). Fields with scan-line streaks are now recognised too (section 41: 216 → 291 of 392 checks on 80 streaked one-phase
-  inputs, phase check 0.30-0.70 → 1.000 on 79). Still split: a one-phase field with real texture, or relief left in by
-  unequal detector gains. Which phase it is cannot
-  be told from BSD alone, and its EDS map cannot be registered (no contrast).
+  inputs, phase check 0.30-0.70 → 1.000 on 79). Detectors with unequal gains
+  no longer leave relief that splits the field (section 42: 238 → 256 of 320 checks on 64 one-phase inputs with ±10 % gains
+  or 3 free detectors, phase 1.000 on all). Still split: a one-phase field with real texture (grain or channelling
+  contrast). Which phase it is cannot be told from BSD alone, and its EDS map cannot be registered (no contrast).
 - **The AFM boundary feature assumes relief at phase boundaries**, which polished and etched multi-phase samples
   usually have. Where it is absent the composition feature alone still matches, as before.
 - **Synthetic stress.** The stress sets are synthetic. The published data has no AFM or answer key, so it is
