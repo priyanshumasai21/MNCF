@@ -1811,7 +1811,9 @@ some relief contrast (ρ 1.33). That is texture, so the bar was not moved for it
 
 **Everything else:** all 349 stress inputs of sections 37-40 give identical results (1598 of 1730 checks, 0 differences
 in any recorded value). The phase checks below 0.9 there (side and JPEG data bars, 0.72-0.88) are the same with the
-row candidate turned off.
+row candidate turned off. They are not a weakness of the workbench: that regression job turns the strip cut on in `run`
+but not in `stressSet`, so the bar is never cut. With the page's strip cut (`barFix` in the condition too), all 8 of
+those inputs score phase 1.000 and pass 5 of 5 (seed 700).
 
 **On the workbench page** (one phase, seed 703, 3 % line offsets; quadrants, SE, EDS and AFM, true height and phase dropped
 in): the note says the field shows a single phase with each scan line's mean taken off (ρ 0.99), and the phase check
