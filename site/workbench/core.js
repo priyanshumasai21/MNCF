@@ -1205,6 +1205,48 @@ export function lineBias(sy, n = N, opts = SLOPE_LINES, sx = null) {
   const o = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = sy[y * n + x] - ex[y];
   return { sy: o, used, ratio };
 }
+// Line streaks from the SE image (section 39). The up-down streak (B-D amplifier offsets) adds a constant to each line's
+// y slope, and from the BSD images alone that cannot be told from the sample's own mean slope down the image (section 35).
+// The SE image, taken in the same scan, brightens with the slope's size (tilt contrast) whatever its sign: per line, a
+// wrong offset d moves |(sx, sy - d)| away from where the SE image is bright. Fit SE ~ a_line + b |slope| (b shared, a per line,
+// which also absorbs the SE image's own line offsets), then pick each line's d by least squares; 3 passes. Used only when
+// lineBias found streaks, the fit holds (r >= minR, b > 0), and the d found on the left half of the columns predicts the
+// right half's (conf >= minConf); the correction is scaled by conf. As tuned: streaks must be strong (line-to-line spread at least
+// minRatio times the column-to-column one, as for the raw-image fix): weaker ones (1 % offsets, ratio 3.4-4.2) gain little, and
+// the two inputs without streaks that passed lineBias's gate (a 3-detector JPEG, bright clipping) scored 3.1-3.7 and lost from it.
+// conf is kept as a diagnostic only (scale false, minConf -1): the halves disagree from the sample's own structure even
+// where the whole-line fix is right.
+export const SE_LINES = { on: true, iters: 3, minR: 0.4, minConf: -1, blur: 1, scale: false, confWin: 0, minRatio: 5 };
+export function seLineFix(sx, sy, se, n = N, opts = SE_LINES) {
+  if (!opts.on || !se) return { sy, used: false };
+  const X = blur(sx, opts.blur, n), Y = blur(sy, opts.blur, n), S = blur(se, opts.blur, n);
+  let sd = 0; for (let i = 0; i < n * n; i++) sd += Y[i] * Y[i]; sd = Math.sqrt(sd / (n * n));
+  const R = 3 * sd, m = new Float64Array(n);
+  const fitB = d => { let num = 0, den = 0, ss = 0; for (let y = 0; y < n; y++) { let ms = 0, mm = 0;
+      for (let x = 0; x < n; x++) { const i = y * n + x; m[x] = Math.hypot(X[i], Y[i] - d[y]); ms += S[i]; mm += m[x]; } ms /= n; mm /= n;
+      for (let x = 0; x < n; x++) { const a = S[y * n + x] - ms, c = m[x] - mm; num += a * c; den += c * c; ss += a * a; } }
+    return { b: num / (den || 1e-30), r: num / Math.sqrt((den * ss) || 1e-30) }; };
+  const err = (y, d, b, x0, x1) => { let ms = 0, mm = 0; for (let x = x0; x < x1; x++) { const i = y * n + x; m[x] = Math.hypot(X[i], Y[i] - d); ms += S[i]; mm += m[x]; }
+    const c = x1 - x0; ms /= c; mm /= c; let e = 0; for (let x = x0; x < x1; x++) { const r = (S[y * n + x] - ms) - b * (m[x] - mm); e += r * r; } return e; };
+  const lineD = (y, b, x0, x1) => { let bd = 0, be = Infinity; for (let step = R / 15, lo = -R, hi = R; step > R / 2000; step /= 6) {
+      for (let d = lo; d <= hi + 1e-12; d += step) { const e = err(y, d, b, x0, x1); if (e < be) { be = e; bd = d; } } lo = bd - step; hi = bd + step; }
+    return bd; };
+  let d = new Float64Array(n), fit = fitB(d); const r0 = fit.r;
+  for (let it = 0; it < opts.iters && fit.b > 0; it++) { const nd = new Float64Array(n); for (let y = 0; y < n; y++) nd[y] = lineD(y, fit.b, 0, n); d = nd; fit = fitB(d); }
+  if (!(fit.b > 0) || fit.r < opts.minR) return { sy, used: false, r: fit.r, b: fit.b };
+  const h = n >> 1, dl = new Float64Array(n), dr = new Float64Array(n);
+  for (let y = 0; y < n; y++) { dl[y] = lineD(y, fit.b, 0, h); dr[y] = lineD(y, fit.b, h, n); }
+  const sm = a => { if (!opts.confWin) return a; const hw = opts.confWin >> 1, o = new Float64Array(n);
+    for (let y = 0; y < n; y++) { let s = 0, c = 0; for (let k = Math.max(0, y - hw); k <= Math.min(n - 1, y + hw); k++) { s += a[k]; c++; } o[y] = s / c; } return o; };
+  const L = sm(dl), Rr = sm(dr);
+  let ml = 0, mr = 0; for (let y = 0; y < n; y++) { ml += L[y]; mr += Rr[y]; } ml /= n; mr /= n;
+  let sa = 0, sb = 0, sc = 0; for (let y = 0; y < n; y++) { const a = L[y] - ml, c = Rr[y] - mr; sa += a * c; sb += a * a; sc += c * c; }
+  const conf = sa / Math.sqrt((sb * sc) || 1e-30);
+  if (!(conf >= opts.minConf)) return { sy, used: false, r: fit.r, b: fit.b, conf };
+  const w = opts.w ?? (opts.scale === 'sb' ? 2 * conf / (1 + conf) : opts.scale ? conf : 1), o = new Float32Array(n * n);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = sy[y * n + x] - w * d[y];
+  return { sy: o, used: true, r0, r: fit.r, b: fit.b, conf, d, w };
+}
 // Detector line offsets, corrected on the raw images (before any ratio, where an offset would be divided by the local
 // brightness and spread into both slopes). Each detector minus the mean of all detectors cancels the sample's brightness
 // and leaves its slope signal plus its own line offsets. Per detector, the line-to-line spread of that difference's line
@@ -1251,7 +1293,8 @@ export function detectorLineOffsets(imgs, n = N, opts = DET_LINES, dy = null) {
 // aspect = grid pixel height / width (pixel_y_um / pixel_x_um). A non-square image stretched onto the
 // square grid has non-square grid pixels; the BSD contrast measures the physical slope, so the grid
 // slope in y is the physical slope times aspect (times the x pixel, common to both).
-export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1) {
+export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1, se = null) {
+  const raw4 = [A, B, C, D];
   const dl = detectorLineOffsets([A, B, C, D], n); [A, B, C, D] = dl.imgs;
   const comp = new Float32Array(n * n);
   for (let k = 0; k < n * n; k++) comp[k] = (A[k] + B[k] + C[k] + D[k]) / 4;
@@ -1265,12 +1308,16 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspec
   const mx = stats(sx).mean, my = stats(sy).mean;
   for (let k = 0; k < n * n; k++) { sx[k] -= mx; sy[k] = (sy[k] - my) * aspect; }
   const lb = lineBias(sy, n, SLOPE_LINES, sx); sy = lb.sy;
+  const strong = Math.max(lb.ratio || 0, ...(dl.ratios || [0])) >= SE_LINES.minRatio;
+  const sl = (lb.used || dl.used) && strong && se ? seLineFix(sx, sy, se, n) : { used: false }; if (sl.used) sy = sl.sy;
+  if (sl.used) sl.why = [+(lb.ratio || 0).toFixed(2), +Math.max(0, ...(dl.ratios || [0])).toFixed(2)];
   const fx = slopeSmooth ? blur(sx, slopeSmooth, n) : sx, fy = slopeSmooth ? blur(sy, slopeSmooth, n) : sy;
   let wiener = null, hRaw, heightReg = null;
   if (snr < NOISY_SNR && HEIGHT_WIENER.on) {
     const r0 = bsdRatiosLinear(A, B, C, D, n, HEIGHT_WIENER.den), m0x = stats(r0.sx).mean, m0y = stats(r0.sy).mean;
     for (let k = 0; k < n * n; k++) { r0.sx[k] -= m0x; r0.sy[k] = (r0.sy[k] - m0y) * aspect; }
     if (lb.used) r0.sy = lineBias(r0.sy, n, { ...SLOPE_LINES, gate: 0 }, r0.sx).sy;
+    if (sl.used) r0.sy = seLineFix(r0.sx, r0.sy, se, n, { ...SE_LINES, minR: -1, minConf: -1, w: sl.w }).sy;
     wiener = frankotWiener(r0.sx, r0.sy, noiseSigma(r0.sx, n), noiseSigma(r0.sy, n), n);
     hRaw = wiener.height;
     heightReg = levelHeight(frankotChellappa(fx, fy, n), n).height;
@@ -1279,7 +1326,8 @@ export function bsdSeparate(A, B, C, D, n = N, slopeSmooth = SLOPE_SMOOTH, aspec
   // SE is registered to the slope of the unsmoothed height: smoothing moved its sharpest edges
   // (512 px brass set: SE 0.003 -> 0.33 µm off with the smoothed height).
   const heightSharp = wiener ? height : slopeSmooth ? levelHeight(frankotChellappa(sx, sy, n), n, lv.bowl).height : height;
-  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr, wiener: wiener ? wiener.kept : null, heightReg: heightReg || height, lineBias: lb.used || dl.used, detLines: dl.used };
+  return { comp, sx, sy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, preBlur, slopeSnr: snr, wiener: wiener ? wiener.kept : null, heightReg: heightReg || height, lineBias: lb.used || dl.used, detLines: dl.used, seLines: sl.used ? [+sl.r0.toFixed(3), +sl.r.toFixed(3), +sl.conf.toFixed(3), ...sl.why] : null,
+    heightNoSE: sl.used ? bsdSeparate(...raw4, n, slopeSmooth, aspect, null).height : null }; // for the AFM line fix (afmRowFixSE)
 }
 // Curl energy of a slope field relative to its energy: 0 for a field that is the gradient of a
 // surface. Used to tell the detector layout from the data.
@@ -1335,7 +1383,7 @@ function eigSym(M) {
 // aspect = grid pixel height / width (section 10). The detectors see physical slopes; on a stretched grid the
 // curl-free condition becomes d(sx)/dY = aspect * d(sy)/dX (grid pixels), and the y slope Frankot-Chellappa needs is
 // aspect * sy. With aspect = 1 nothing changes.
-export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1, pass2 = false) {
+export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1, pass2 = false, se = null) {
   const dl = { used: false }; // detector order unknown: the line-offset fix needs each detector's position, found below, then a second pass
   const K = imgs.length, comp = new Float32Array(n * n), Lm = new Float64Array(n * n);
   const mean = imgs.map(a => Math.abs(stats(a).mean) || 1), L = imgs.map((a, k) => {
@@ -1361,6 +1409,8 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1
   let { gx, gy } = slopes(best.a, best.b, best.r);
   const raw = slopes(pc[0], best.b === opts[0].b ? pc[1] : neg, best.r);
   const lb = lineBias(gy, n, SLOPE_LINES, gx); gy = lb.sy; if (lb.used) raw.gy = lineBias(raw.gy, n, { ...SLOPE_LINES, gate: 0 }, raw.gx).sy;
+  const sl = (pass2 || (lb.used && lb.ratio >= SE_LINES.minRatio)) && se ? seLineFix(gx, gy, se, n) : { used: false }; // SE line fix (section 39); pass2 = detector streaks found
+  if (sl.used) { gy = sl.sy; raw.gy = seLineFix(raw.gx, raw.gy, se, n, { ...SE_LINES, minR: -1, minConf: -1 }).sy; sl.why = [+(lb.ratio || 0).toFixed(2), pass2 ? 1 : 0]; }
   const ya = a => aspect === 1 ? a : a.map(v => v * aspect);
   const lv = levelHeight(frankotChellappa(gx, ya(gy), n), n), height = lv.height;
   const heightSharp = slopeSmooth ? levelHeight(frankotChellappa(raw.gx, ya(raw.gy), n), n, lv.bowl).height : height;
@@ -1373,9 +1423,10 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1
     const det = xx * yy - xy * xy || 1e-30; o.dy = (xx * by - xy * bx) / det; return Math.atan2(-(xx * by - xy * bx) / det, -(yy * bx - xy * by) / det) * 180 / Math.PI; });
   if (!pass2 && DET_LINES.free) { // per-detector line streaks, fixed on the raw images with the detectors' y positions just found (section 33)
     const fx = detectorLineOffsets(imgs, n, DET_LINES, L.map(o => o.dy));
-    if (fx.used) { const s2 = bsdSeparateN(fx.imgs, n, slopeSmooth, aspect, true); return { ...s2, lineBias: true, detLines: true }; }
+    if (fx.used) { const s2 = bsdSeparateN(fx.imgs, n, slopeSmooth, aspect, true, se); return { ...s2, lineBias: true, detLines: true, seLines: s2.seLines ? [...s2.seLines.slice(0, 4), +Math.max(...fx.ratios).toFixed(2)] : null }; }
   }
-  return { comp, sx: gx, sy: gy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, curl: best.r.curl, curlOther: Math.max(opts[0].r.curl, opts[1].r.curl), slopeShare: share, signAmbiguous: true, detectors: K, azimuths, lineBias: lb.used || dl.used };
+  return { comp, sx: gx, sy: gy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, curl: best.r.curl, curlOther: Math.max(opts[0].r.curl, opts[1].r.curl), slopeShare: share, signAmbiguous: true, detectors: K, azimuths, lineBias: lb.used || dl.used, seLines: sl.used ? [+sl.r0.toFixed(3), +sl.r.toFixed(3), +sl.conf.toFixed(3), ...sl.why] : null,
+    heightNoSE: sl.used ? bsdSeparateN(imgs, n, slopeSmooth, aspect, pass2, null).height : null };
 }
 // Up vs down from detectors at unknown positions: turning every detector by 180 degrees and turning
 // the surface upside down give identical images, so the images alone cannot decide it (the
@@ -1384,7 +1435,7 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1
 // guess from the height distribution. flipSep turns the result upside down.
 export function flipSep(sep) {
   const neg = a => a && a.map(v => -v);
-  return { ...sep, sx: neg(sep.sx), sy: neg(sep.sy), height: neg(sep.height), heightSharp: neg(sep.heightSharp), heightReg: neg(sep.heightReg), azimuths: sep.azimuths?.map(a => a > 0 ? a - 180 : a + 180) };
+  return { ...sep, sx: neg(sep.sx), sy: neg(sep.sy), height: neg(sep.height), heightSharp: neg(sep.heightSharp), heightReg: neg(sep.heightReg), heightNoSE: neg(sep.heightNoSE), azimuths: sep.azimuths?.map(a => a > 0 ? a - 180 : a + 180) };
 }
 // side: 'top' | 'right' | 'bottom' | 'left' (image coordinates, y down): flip when detector A's
 // recovered direction points more than 90 degrees away from it.
@@ -1407,9 +1458,9 @@ export function heightSkew(h, n = N) {
 // slopes integrate; swapped labels leave a large curl. Compare with the best layout found from the
 // data and switch only when the labelled one is clearly worse (LABEL_SWAP x the curl).
 export const LABEL_SWAP = 3;
-export function labelCheck(sep, imgs, n = N, slopeSmooth = SLOPE_SMOOTH) {
+export function labelCheck(sep, imgs, n = N, slopeSmooth = SLOPE_SMOOTH, se = null) {
   const sm = a => slopeSmooth ? blur(a, slopeSmooth, n) : a;
-  const curlLabelled = curlRatio(sm(sep.sx), sm(sep.sy), n), free = bsdSeparateN(imgs, n, slopeSmooth);
+  const curlLabelled = curlRatio(sm(sep.sx), sm(sep.sy), n), free = bsdSeparateN(imgs, n, slopeSmooth, 1, false, se);
   return { curlLabelled, curlFree: free.curl, swap: curlLabelled > LABEL_SWAP * free.curl, sep: free };
 }
 // Frankot-Chellappa with a mirror boundary. The mirror-extended 2n FFT it used to run is
@@ -1579,6 +1630,13 @@ export function leakBasis(comp, n = N) {
 // correction then holds across the whole field width. Used only when streaks were found (sep.lineBias). Per line: median over
 // the AFM columns of (AFM - b)/a - BSD height, with a and b refitted on the corrected height (twice); lines the AFM does not
 // cover take the nearest covered line's value (the height error there keeps drifting from it).
+// With an AFM that covers most image lines, its line fix alone does better than the SE fix (section 39) followed by it
+// (r 0.002-0.005 higher): run it on the height without the SE fix then. With a smaller AFM the SE-fixed height is kept,
+// so lines the AFM does not reach keep the SE fix.
+export function afmRowFixSE(height, heightNoSE, afm, mask, n = N, opts = AFM_ROWS, cover = 0.8) {
+  if (heightNoSE) { const a = afmRowFix(heightNoSE, afm, mask, n, opts); if (a.used && a.rows >= cover * n) return { ...a, base: 'noSE' }; }
+  return { ...afmRowFix(height, afm, mask, n, opts), base: 'SE' };
+}
 export const AFM_ROWS = { on: true, minCols: 24, minR: 0.5, iters: 3, cv: true };
 export function afmRowFix(height, afm, mask, n = N, opts = AFM_ROWS) {
   if (!opts.on || !height || !afm || !mask) return { height, used: false };

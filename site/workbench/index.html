@@ -356,7 +356,7 @@ h = np.load(io.BytesIO(z.read("maps/bsd_height.npy")))</pre><button class="sm" d
 <footer><div class="wrap">Find It, Measure It · Team MOBLANDS · Priyanshu Bhatia · ML for Microscopy Hackathon 3, December 15–17, 2026. Synthetic sample data only; files you load stay in this browser tab.</div></footer>
 
 <script type="module">
-import * as C from './core.js?v=20261221a';  // bump on every core.js change: a cached old core.js breaks the page
+import * as C from './core.js?v=20261221b';  // bump on every core.js change: a cached old core.js breaks the page
 const N = C.N;
 const $ = id => document.getElementById(id);
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : '—';
@@ -596,18 +596,18 @@ function analyse() {
   const aspect = refC && Math.abs(refC.h / refC.w - 1) > 0.01 ? refC.h / refC.w : 1, pxY = px * aspect;
   if (aspect !== 1) notes.push(`Non-square field (${refC.w} × ${refC.h} px in ${refC.name}): it is ${fmt(fieldUm, 2)} × ${fmt(fieldUm * aspect, 2)} µm, so a grid pixel is ${fmt(px, 4)} µm wide and ${fmt(pxY, 4)} µm high. Offsets in y and the BSD slopes in y are scaled for it.`);
   let comp, height = null, refName, compSrc;
-  const dets = use.filter(c => /^BSD_[A-D]$/.test(c.role));
+  const dets = use.filter(c => /^BSD_[A-D]$/.test(c.role)), seG = by('SE')[0]?.grid || null; // SE: same scan, used for the up-down line streaks (section 39)
   if (q.every(Boolean)) {
-    let sep = C.bsdSeparate(q[0].grid, q[1].grid, q[2].grid, q[3].grid, N, C.SLOPE_SMOOTH, aspect);
+    let sep = C.bsdSeparate(q[0].grid, q[1].grid, q[2].grid, q[3].grid, N, C.SLOPE_SMOOTH, aspect, seG);
     comp = sep.comp; height = sep.height; compSrc = 'BSD A+B+C+D'; refName = 'BSD sum';
     if (q.some(c => c.eightBit)) notes.push('Some BSD quadrants were read as 8-bit PNG/JPG, which loses the small differences between detectors that the height comes from. For quadrants, use 16-bit TIFF, .npy or CSV.');
     // Check the quadrant labels: with the right labels the slopes integrate (little curl).
-    const lab = C.labelCheck(sep, q.map(c => c.grid));
+    const lab = C.labelCheck(sep, q.map(c => c.grid), N, C.SLOPE_SMOOTH, seG);
     if (lab.swap) { sep = lab.sep; height = sep.height; notes.push(`The quadrant labels do not fit the images (slope field ${fmt(lab.curlLabelled / lab.curlFree, 1)}× less integrable than the best layout), so the detector layout was found from the data instead. Height up vs down is then a guess${by('AFM')[0] ? ', fixed by the AFM fit' : ''}.`); }
     result = { sep };
   } else if (dets.length >= 3) {
     dets.sort((a, b) => a.role < b.role ? -1 : 1);
-    let sep = C.bsdSeparateN(dets.map(c => c.grid), N, C.SLOPE_SMOOTH, aspect);
+    let sep = C.bsdSeparateN(dets.map(c => c.grid), N, C.SLOPE_SMOOTH, aspect, false, seG);
     // Up vs down: turning every detector by 180° and the surface upside down give the same images.
     // Fixed by the side of detector A when the user knows it, else by the AFM fit further down.
     const side = $('detSide').value, kA = dets.findIndex(c => c.role === 'BSD_A');
@@ -629,6 +629,7 @@ function analyse() {
   if (result.sep?.detLines && result.sep?.detectors) notes.push('The BSD detector images carry scan-line streaks of their own (per-detector amplifier offsets). The detectors\' positions were found first, then each line\'s offset was taken off the raw images (all but the part that follows the sample\'s slope down the image) and the separation run again.');
   else if (result.sep?.detLines) notes.push('The BSD quadrant images carry scan-line streaks of their own (per-detector amplifier offsets): each line\'s offset was taken off the raw A and C images, and the part B and D share off theirs, before the ratio, so the streaks no longer leak into the x slope.');
   if (result.sep?.lineBias) notes.push('The BSD images show scan-line streaks that differ between detectors (amplifier offsets): the line-to-line part of the y slope was removed before integration, so the BSD height has fewer horizontal bands. Slow drift between lines cannot be told from the sample\'s own profile and may remain; check against AFM where you can.');
+  if (result.sep?.seLines) notes.push(`The up-down part of the streaks was measured on the SE image of the same scan, which brightens with the slope's size whatever its direction: each line's y-slope offset was picked so the slope size follows the SE image (fit r ${fmt(result.sep.seLines[0], 3)} → ${fmt(result.sep.seLines[1], 3)}).`);
   if (result.sep?.preBlur) notes.push(`The BSD quadrants are very noisy (estimated slope signal-to-noise ${fmt(result.sep.slopeSnr, 2)} per pixel), so they were blurred by ${result.sep.preBlur} px before the slopes were taken${result.sep.wiener != null ? `, and the height was integrated with a Wiener filter set by that noise (${fmt(100 * result.sep.wiener, 0)} % of the frequency bands kept)` : ''}. At this noise the broad shape of the BSD height (hills and dips tens of pixels wide) is uncertain, not just fine detail: integrated noise piles up at long wavelengths, and better filtering cannot recover it from these images. Averaging about 3 frames (or a 3× longer dwell time) cuts the noise by √3, which on the test phantoms raised BSD height r from about 0.85 to 0.93; otherwise rely on AFM for heights.`);
   if (result.sep?.bowl) notes.push(`A bowl-shaped trend made up ${fmt(100 * result.sep.bowlShare, 0)} % of the BSD height and was removed: BSD integration cannot recover the longest wavelengths (detector shading reads as a bowl). Use AFM for overall form.`);
   const reg = [];
@@ -736,7 +737,7 @@ function analyse() {
       notes.push('The BSD height came out upside down against the AFM and was turned over (detector positions unknown, so only the AFM can tell).');
     }
     if (result.sep?.lineBias) { // section 35: the AFM's lines measure the BSD height's line streaks, which hold along the whole line
-      const ar = C.afmRowFix(height, aligned[afmC.name], mask);
+      const ar = C.afmRowFixSE(height, result.sep.heightNoSE, aligned[afmC.name], mask);
       if (ar.used && ar.beta > 0) { height = ar.height; result.sep = { ...result.sep, height }; hfit = C.fitHeight(height, aligned[afmC.name], mask, C.N, comp);
         notes.push(`Line streaks left in the BSD height were measured against the AFM on the ${ar.rows} image lines it covers and taken off along each whole line (AFM vs BSD height r ${fmt(ar.r0, 3)} → ${fmt(ar.r, 3)}; the left and right halves of the AFM agreed on ${fmt(100 * ar.beta, 0)} % of the correction, which is the share used).${ar.rows < 0.8 * C.N ? ' Lines outside the AFM scan keep the correction of the nearest AFM line, so slow drift there may remain.' : ''}`); }
     }
