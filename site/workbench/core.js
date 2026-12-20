@@ -400,8 +400,8 @@ export function fft2(re, im, inv = false, n = N) {
 // 2-D transform of an M x M array whose rows >= `rows` are zero (forward) or whose rows >= `rows` are not needed
 // (inverse): those rows are skipped (section 37).
 function _fft2Rows(re, im, inv, M, rows) {
-  const r = new Float64Array(M), i2 = new Float64Array(M);
-  const doRows = () => { for (let y = 0; y < rows; y++) { const o = y * M; for (let x = 0; x < M; x++) { r[x] = re[o + x]; i2[x] = im[o + x]; } fft1(r, i2, inv); for (let x = 0; x < M; x++) { re[o + x] = r[x]; im[o + x] = i2[x]; } } };
+  const r = new Float64Array(M), i2 = new Float64Array(M), list = Array.isArray(rows) ? rows : Array.from({ length: rows }, (_, y) => y);
+  const doRows = () => { for (const y of list) { const o = y * M; for (let x = 0; x < M; x++) { r[x] = re[o + x]; i2[x] = im[o + x]; } fft1(r, i2, inv); for (let x = 0; x < M; x++) { re[o + x] = r[x]; im[o + x] = i2[x]; } } };
   const doCols = () => { for (let x = 0; x < M; x++) { for (let y = 0; y < M; y++) { r[y] = re[y * M + x]; i2[y] = im[y * M + x]; } fft1(r, i2, inv); for (let y = 0; y < M; y++) { re[y * M + x] = r[y]; im[y * M + x] = i2[y]; } } };
   if (inv) { doCols(); doRows(); } else { doRows(); doCols(); }
 }
@@ -419,7 +419,10 @@ export function phaseCorrelate(ref, mov, n = N, opts = {}) {
   for (let i = 0; i < n; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
   const ar = new Float64Array(n * n), ai = new Float64Array(n * n), br = new Float64Array(n * n), bi = new Float64Array(n * n);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const w = win[x] * win[y]; ar[y * n + x] = a[y * n + x] * w; br[y * n + x] = b[y * n + x] * w; }
-  fft2(ar, ai, false, n); fft2(br, bi, false, n);
+  { // section 38: both real images in one transform (a + i b), split by symmetry
+    const zr = Float64Array.from(ar), zi = Float64Array.from(br); fft2(zr, zi, false, n);
+    for (let ky = 0; ky < n; ky++) { const my = ((n - ky) % n) * n; for (let kx = 0; kx < n; kx++) { const k = ky * n + kx, m = my + (n - kx) % n, a1 = zr[k], b1 = zi[k], c1 = zr[m], d1 = zi[m];
+      ar[k] = (a1 + c1) / 2; ai[k] = (b1 - d1) / 2; br[k] = (b1 + d1) / 2; bi[k] = (c1 - a1) / 2; } } }
   const cr = new Float64Array(n * n), ci = new Float64Array(n * n);
   for (let k = 0; k < n * n; k++) {
     const re = ar[k] * br[k] + ai[k] * bi[k], im = ai[k] * br[k] - ar[k] * bi[k];
@@ -801,7 +804,7 @@ export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFI
   const mp = s1 / k; let spp = 0;
   for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) if (T[y * n + x]) { P[y * n + x] -= mp; spp += P[y * n + x] ** 2; }
   const [Pf, Tf] = _nccPad2(P, T, n, M), W = (n - mw + 1) * (n - mh + 1), S = new Float64Array((n - mw + 1) * (n - mh + 1));
-  let sign0 = null; const RR = prepSubRefs(refs, n, opts), XX = _nccXMany(RR.flatMap(r => [[r.G, Pf], [r.G, Tf], [r.G2, Tf]]), M, n);
+  let sign0 = null; const RR = prepSubRefs(refs, n, opts), XX = _nccXMany(RR.flatMap(r => [[r.G, Pf], [r.G, Tf], [r.G2, Tf]]), M, n - mh + 1); // only the rows of shifts used (section 38)
   for (const [ri, ref] of RR.entries()) {
     const num = XX[3 * ri], sg = XX[3 * ri + 1], sgg = XX[3 * ri + 2]; // [q] = sum_x patch(x) ref(x + q)
     for (let y0 = 0; y0 <= n - mh; y0++) for (let x0 = 0; x0 <= n - mw; x0++) {
@@ -818,9 +821,10 @@ export function placeSubField(refs, afm, frac, fracY = frac, n = N, opts = SUBFI
   const mu = c ? m1 / c : 0, sd = c ? Math.sqrt(Math.max(1e-30, m2 / c - mu * mu)) : 1, psr = c ? (Math.sqrt(best) - mu) / sd : 0;
   const x0 = ix + fx, y0 = iy + fy, dx = x0 + mw / 2 - n / 2, dy = y0 + mh / 2 - n / 2;
   // the AFM on the grid: grid pixel (x, y) -> patch coordinate (x - x0, y - y0) -> AFM grid coordinate
-  const aligned = new Float32Array(n * n), mask = new Uint8Array(n * n); let sum = 0, cnt = 0;
+  const aligned = new Float32Array(n * n), mask = new Uint8Array(n * n); let sum = 0, cnt = 0; const tr = deg * Math.PI / 180, ct = Math.cos(tr), st = Math.sin(tr);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-    const [au, av] = _afmCoord(x - x0, y - y0, mw, mh, deg, n), v = sampleBilinear(afm, au, av, n);
+    const u = (x - x0 + 0.5 - mw / 2) * n / mw, w = (y - y0 + 0.5 - mh / 2) * n / mh; // _afmCoord inlined (section 38)
+    const au = deg ? n / 2 - 0.5 + ct * u + st * w : n / 2 - 0.5 + u, av = deg ? n / 2 - 0.5 - st * u + ct * w : n / 2 - 0.5 + w, v = sampleBilinear(afm, au, av, n);
     if (Number.isFinite(v)) { aligned[y * n + x] = v; mask[y * n + x] = 1; sum += v; cnt++; }
   }
   const mean = cnt ? sum / cnt : 0; for (let i = 0; i < n * n; i++) if (!mask[i]) aligned[i] = mean;
@@ -1063,25 +1067,34 @@ const _nccXMany = (pairs, M, n) => { const out = [];
   for (let j = 0; j < pairs.length; j += 2) { const [A, B] = pairs[j], [C2, D] = pairs[j + 1] || [null, null], re = new Float64Array(M * M), im = new Float64Array(M * M);
     for (let k = 0; k < M * M; k++) { const xr = A[0][k] * B[0][k] + A[1][k] * B[1][k], xi = A[1][k] * B[0][k] - A[0][k] * B[1][k];
       if (C2) { const yr = C2[0][k] * D[0][k] + C2[1][k] * D[1][k], yi = C2[1][k] * D[0][k] - C2[0][k] * D[1][k]; re[k] = xr - yi; im[k] = xi + yr; } else { re[k] = xr; im[k] = xi; } }
-    _fft2Rows(re, im, true, M, n); out.push(re); if (C2) out.push(im); }
+    _fft2Rows(re, im, true, M, n); out.push(re); if (C2) out.push(im); } // n: the first n rows, or a list of rows
   return out; };
 // ncc of f against g moved by (sx, sy), |sx|,|sy| <= maxS, NaN where the overlap is < minOv of the image
-export function nccSurface(f, g, maxS = 64, minOv = 0.5, n = N) {
-  const M = 2 * n, one = new Float64Array(n * n).fill(1), sq = a => a.map(v => v * v);
-  const F = _nccPad(f, n), G = _nccPad(g, n), O = _nccPad(one, n);
-  const ov = _nccX(O, O, M), Sf = _nccX(F, O, M), Sg = _nccX(O, G, M), Sff = _nccX(_nccPad(sq(f), n), O, M), Sgg = _nccX(O, _nccPad(sq(g), n), M), Sfg = _nccX(F, G, M);
-  const W = 2 * maxS + 1, out = new Float64Array(W * W).fill(NaN);
-  for (let sy = -maxS; sy <= maxS; sy++) for (let sx = -maxS; sx <= maxS; sx++) {
-    const k = ((sy + M) % M) * M + ((sx + M) % M), o = ov[k]; if (o < minOv * n * n) continue;
-    out[(sy + maxS) * W + sx + maxS] = (Sfg[k] - Sf[k] * Sg[k] / o) / Math.sqrt(Math.max(1e-12, (Sff[k] - Sf[k] ** 2 / o) * (Sgg[k] - Sg[k] ** 2 / o)));
-  }
-  return out;
+// Section 38: the masked NCC surfaces of several features against one image, sharing what they have in common: the
+// all-ones window's spectrum and overlap are fixed per grid size (cached), the moving image's two spectra are taken
+// once, real images are transformed in pairs, and of each inverse transform only the rows of the shifts read
+// (|shift| <= maxS) are computed. Same formula and sums as before; only the transform bookkeeping changed.
+const _onesCache = new Map();
+function _nccOnes(n) { let c = _onesCache.get(n); if (c) return c; const M = 2 * n, O = _nccPad(new Float64Array(n * n).fill(1), n); c = { O, ov: _nccX(O, O, M) }; _onesCache.set(n, c); return c; }
+function _nccSurfMany(fs, g, maxS, minOv, n) {
+  const M = 2 * n, sq = a => a.map(v => v * v), { O, ov } = _nccOnes(n), rows = [];
+  for (let y = 0; y <= maxS; y++) rows.push(y); for (let y = M - maxS; y < M; y++) if (y > maxS) rows.push(y);
+  const [G, G2] = _nccPad2(g, sq(g), n), pairs = [[O, G], [O, G2]];
+  for (const f of fs) { const [F, F2] = _nccPad2(f, sq(f), n); pairs.push([F, O], [F2, O], [F, G]); }
+  const XX = _nccXMany(pairs, M, rows), Sg = XX[0], Sgg = XX[1], W = 2 * maxS + 1;
+  return fs.map((_, j) => { const Sf = XX[2 + 3 * j], Sff = XX[3 + 3 * j], Sfg = XX[4 + 3 * j], out = new Float64Array(W * W).fill(NaN);
+    for (let sy = -maxS; sy <= maxS; sy++) for (let sx = -maxS; sx <= maxS; sx++) {
+      const k = ((sy + M) % M) * M + ((sx + M) % M), o = ov[k]; if (o < minOv * n * n) continue;
+      out[(sy + maxS) * W + sx + maxS] = (Sfg[k] - Sf[k] * Sg[k] / o) / Math.sqrt(Math.max(1e-12, (Sff[k] - Sf[k] ** 2 / o) * (Sgg[k] - Sg[k] ** 2 / o)));
+    }
+    return out; });
 }
+export function nccSurface(f, g, maxS = 64, minOv = 0.5, n = N) { return _nccSurfMany([f], g, maxS, minOv, n)[0]; }
 // opts: blur, highpass, maxShift, minOverlap, conf: [psr0, span] -> confidence = (PSR - psr0) / span
 export function nccRegister(feats, mov, opts = {}, n = N) {
   const maxS = opts.maxShift ?? 64, W = 2 * maxS + 1, b = opts.blur ?? 1, hp = opts.highpass ?? 16;
   const g = bandpass(mov, b, hp, n), S = new Float64Array(W * W); let first = null;
-  for (const f of feats) { const s = nccSurface(bandpass(f, b, hp, n), g, maxS, opts.minOverlap ?? 0.5, n); first ||= s;
+  for (const s of _nccSurfMany(feats.map(f => bandpass(f, b, hp, n)), g, maxS, opts.minOverlap ?? 0.5, n)) { first ||= s;
     for (let k = 0; k < W * W; k++) S[k] += Number.isFinite(s[k]) ? s[k] * s[k] : 0; }
   let best = -1, bk = 0; for (let k = 0; k < W * W; k++) if (S[k] > best) { best = S[k]; bk = k; }
   const iy = Math.floor(bk / W), ix = bk % W, at = (x, y) => S[y * W + x];
