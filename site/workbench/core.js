@@ -1106,9 +1106,10 @@ export function lineBias(sy, n = N, opts = SLOPE_LINES, sx = null) {
 // line profile is replaced by its running mean over `win` lines (the slow part may be the sample's own profile and stays).
 // On since section 32, with the pair scheme below (the high-pass form lowered BSD height r with the Wiener lineBias, section 22).
 // gate 5: faint streaks (ratio 3.6-4.2 at 1% offsets) are within the line-median error, and fixing them cost ~0.003 r; 2% and up score 6.3+.
-export const DET_LINES = { on: true, detectWin: 5, win: 63, gate: 5, pairs: true };
-export function detectorLineOffsets(imgs, n = N, opts = DET_LINES) {
-  if (!opts.on || imgs.length < 2 || (opts.pairs && imgs.length !== 4)) return { imgs, used: false }; // pairs: only the labelled 4-quadrant layout (A-C left-right, B-D up-down)
+export const DET_LINES = { on: true, detectWin: 5, win: 63, gate: 5, pairs: true, free: true };
+export function detectorLineOffsets(imgs, n = N, opts = DET_LINES, dy = null) {
+  if (!dy && opts.pairs && imgs.length === 4) dy = [0, 1, 0, -1]; // labelled quadrants: A, C left-right, B, D up-down
+  if (!opts.on || imgs.length < 2 || (opts.pairs && !dy)) return { imgs, used: false }; // pairs: only the labelled 4-quadrant layout (A-C left-right, B-D up-down)
   const K = imgs.length, M = new Float32Array(n * n);
   for (const a of imgs) for (let i = 0; i < n * n; i++) M[i] += a[i] / K;
   const med = arr => Float32Array.from(arr).sort()[arr.length >> 1];
@@ -1124,10 +1125,14 @@ export function detectorLineOffsets(imgs, n = N, opts = DET_LINES) {
   }
   const used = Math.max(...ratios) > opts.gate;
   if (!used) return { imgs, used, ratios };
-  if (opts.pairs && K === 4) { // A, C (left-right pair): the line median of A - mean holds only the offset (a line's mean
-    // left-right slope is ~0), so all of it goes. B, D (up-down pair): their line medians also hold the sample's own slope
-    // down the image, with opposite signs, so only their common part goes; the rest is left to lineBias on the y slope.
-    const cBD = rows[1].map((v, y) => (v + rows[3][y]) / 2), prof = [rows[0], cBD, rows[2], cBD];
+  if (opts.pairs && dy) { // each line's median of (detector - mean) is the streak plus that detector's share of the sample's
+    // own slope down the image (a line's mean left-right slope is ~0). That share is d_y(k) times one profile common to all
+    // detectors, so per line the profile is fitted across detectors on the (centred) d_y and everything else removed.
+    // Labelled quadrants (d_y 0, 1, 0, -1): A and C lose their whole line median, B and D only the part they share; the
+    // B-D difference (the sample's y slope) is left to lineBias. Free detectors: d_y from bsdSeparateN's first pass.
+    const dm = dy.reduce((a, b) => a + b, 0) / K, d = dy.map(v => v - dm), dd = d.reduce((a, b) => a + b * b, 0) || 1e-30;
+    const prof = rows.map(() => new Float32Array(n));
+    for (let y = 0; y < n; y++) { let m = 0; for (let k = 0; k < K; k++) m += d[k] * rows[k][y]; m /= dd; for (let k = 0; k < K; k++) prof[k][y] = rows[k][y] - d[k] * m; }
     const out = imgs.map((a, k) => { const o = new Float32Array(n * n); for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = a[y * n + x] - prof[k][y]; return o; });
     return { imgs: out, used, ratios };
   }
@@ -1222,8 +1227,8 @@ function eigSym(M) {
 // aspect = grid pixel height / width (section 10). The detectors see physical slopes; on a stretched grid the
 // curl-free condition becomes d(sx)/dY = aspect * d(sy)/dX (grid pixels), and the y slope Frankot-Chellappa needs is
 // aspect * sy. With aspect = 1 nothing changes.
-export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1) {
-  const dl = { used: false }; // detector order unknown here (labels may be wrong, or 3 free detectors), so the A-C / B-D pair fix of detectorLineOffsets does not apply
+export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1, pass2 = false) {
+  const dl = { used: false }; // detector order unknown: the line-offset fix needs each detector's position, found below, then a second pass
   const K = imgs.length, comp = new Float32Array(n * n), Lm = new Float64Array(n * n);
   const mean = imgs.map(a => Math.abs(stats(a).mean) || 1), L = imgs.map((a, k) => {
     const o = new Float32Array(n * n), fl = 1e-3 * mean[k];
@@ -1257,7 +1262,11 @@ export function bsdSeparateN(imgs, n = N, slopeSmooth = SLOPE_SMOOTH, aspect = 1
   // falls towards the detector: the detector sits at -d_k. Angles in degrees, x right, y down.
   const azimuths = L.map(o => { let xx = 0, xy = 0, yy = 0, bx = 0, by = 0;
     for (let i = 0; i < n * n; i++) { xx += gx[i] * gx[i]; xy += gx[i] * gy[i]; yy += gy[i] * gy[i]; bx += gx[i] * o[i]; by += gy[i] * o[i]; }
-    const det = xx * yy - xy * xy || 1e-30; return Math.atan2(-(xx * by - xy * bx) / det, -(yy * bx - xy * by) / det) * 180 / Math.PI; });
+    const det = xx * yy - xy * xy || 1e-30; o.dy = (xx * by - xy * bx) / det; return Math.atan2(-(xx * by - xy * bx) / det, -(yy * bx - xy * by) / det) * 180 / Math.PI; });
+  if (!pass2 && DET_LINES.free) { // per-detector line streaks, fixed on the raw images with the detectors' y positions just found (section 33)
+    const fx = detectorLineOffsets(imgs, n, DET_LINES, L.map(o => o.dy));
+    if (fx.used) { const s2 = bsdSeparateN(fx.imgs, n, slopeSmooth, aspect, true); return { ...s2, lineBias: true, detLines: true }; }
+  }
   return { comp, sx: gx, sy: gy, height, heightSharp, bowl: lv.bowl, bowlShare: lv.share, curl: best.r.curl, curlOther: Math.max(opts[0].r.curl, opts[1].r.curl), slopeShare: share, signAmbiguous: true, detectors: K, azimuths, lineBias: lb.used || dl.used };
 }
 // Up vs down from detectors at unknown positions: turning every detector by 180 degrees and turning
