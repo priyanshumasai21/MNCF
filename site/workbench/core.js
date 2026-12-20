@@ -842,7 +842,7 @@ export function placeSubFieldRS(refs, afm, frac, fracY = frac, n = N, opts = SUB
 // SUBFIELD_DETECT.minConf is used. Dev seeds: unrelated AFM maps (24 pairs, full field to 1/4 scans)
 // reached at most 0.03 after the size search; true 1/3 scans on noisy BSD (quadrant noise 0.4) 0.20-0.42,
 // clean ones 0.91-1.
-export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, minPsrStable: 11, stablePsr: 9, stablePx: 3, rRefine: true, rRefineConf: [0.7, 1.12] };
+export const SUBFIELD_DETECT = { fracs: Array.from({ length: 25 }, (_, i) => 0.9 * 0.93 ** i).filter(f => f >= 0.15), minConf: 0.15, minPsr: 12, minPsrStable: 11, stablePsr: 9, stablePx: 3, rRefine: true, rRefineConf: [0.7, 1.12], minRPsr: 0.15 };
 export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT, deg = 0) {
   const R = prepSubRefs(refs, n), tried = [];
   const at = f => { const p = placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, deg); if (p) tried.push({ f, p }); return p; };
@@ -896,7 +896,10 @@ export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DE
   if (opts.rRefine) for (const k of [0.88, 0.92, 0.96, 1.04, 1.08, 1.12, 0]) {
     if (k === 0) { for (const st of [0.02, 0.01]) { const f0 = rf; for (const f of [f0 * (1 - st), f0 * (1 + st)]) { if (f >= 0.97) continue; const p = at(f); if (p && p.psr >= bar && p.r > rp.r) { rp = p; rf = f; } } } break; }
     const f = sf * k; if (f >= 0.97 || f < 0.1) continue; const p = at(f); if (p && p.psr >= bar && p.r > rp.r) { rp = p; rf = f; } }
-  return { ...rp, frac: rf, accepted: true, byPsr: true, tried: tried.length };
+  // Section 36: with 60 unrelated AFM maps (8 pairings) one was accepted here at 0 deg: PSR 12.8 at 80 % of the field,
+  // but match r 0.085. True matches accepted by this route had r 0.23-0.56 (72 single-BSD scans, 8 seeds), so a sharp
+  // peak with almost no likeness is refused.
+  return { ...rp, frac: rf, accepted: !(opts.minRPsr && rp.r < opts.minRPsr), byPsr: true, tried: tried.length };
 }
 
 // Width blank and the scan also turned (sections 13 and 15 together). detectSubField assumes no turn, and a full
@@ -915,19 +918,43 @@ export function detectSubField(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DE
 // of an unturned scan; the route is off there (0). A turned result from this route never replaces a 0° match.
 // 20 more unrelated maps against BSD height: one reached 11.6 after the final turn refine (at 21.5°, outside the
 // range searched) while true noisy turned scans reach 12.6-16.8 there, hence rotFinalPsr 12 and the range check.
-export const SUBFIELD_DETECT_ROT = { range: 20, step: 4, fracs: Array.from({ length: 12 }, (_, i) => 0.9 * 0.85 ** i).filter(f => f >= 0.15), psrRoute: true, rotMinPsr: [11, 0], rotFinalPsr: 12, angStablePsr: 9, split: { psr: 11, px: 4, need: 2 } };
+export const SUBFIELD_DETECT_ROT = { range: 20, step: 4, fracs: Array.from({ length: 12 }, (_, i) => 0.9 * 0.85 ** i).filter(f => f >= 0.15), psrRoute: true, rotMinPsr: [11, 0], rotFinalPsr: 12, angStablePsr: 9, split: { psr: 11, px: 4, need: 2, psrN: 17 }, splitFit: { on: true, loose: 12, px: 3, need: 2, fr: 0.25, move: 6 } };
 // Quarter check (section 34): each quarter of the AFM scan, in its own frame, is placed on its own over the whole field and
 // must land where the candidate puts it (its centre turned by the candidate's angle and scaled by its width). A true match
 // puts 2-3 of 4 quarters within 4 px; a chance peak of an unrelated map puts each quarter anywhere (dev: at most 1 of 4).
 export function subFieldQuarters(refs, afm, d, n = N, opts = SUBFIELD_DETECT_ROT.split) {
-  const R = prepSubRefs(refs, n), h = n / 2, t = (d.deg || 0) * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), fy = d.fracY || d.frac, out = [];
+  const R = prepSubRefs(refs, n), h = n / 2, t = (d.deg || 0) * Math.PI / 180, c = Math.cos(t), s = Math.sin(t), fy = d.fracY || d.frac, out = [], land = [], qinfo = [];
   for (const [qx, qy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
     const a = new Float32Array(n * n);
     for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) a[y * n + x] = sampleBilinear(afm, Math.min(n - 1, Math.max(0, qx * h - 0.5 + (x + 0.5) * h / n)), Math.min(n - 1, Math.max(0, qy * h - 0.5 + (y + 0.5) * h / n)), n);
     const uo = qx * h + h / 2 - n / 2, vo = qy * h + h / 2 - n / 2, ex = d.dx + (c * uo - s * vo) * d.frac, ey = d.dy + (s * uo + c * vo) * fy; // _afmCoord inverted
     const q = placeSubField(R, a, d.frac / 2, fy / 2, n, SUBFIELD, d.deg || 0); out.push(q ? Math.hypot(q.dx - ex, q.dy - ey) : Infinity);
+    land.push(q ? [q.dx, q.dy, c * uo - s * vo, (s * uo + c * vo) * fy / d.frac] : null); qinfo.push(q ? [+q.psr.toFixed(1), +q.r.toFixed(3), +q.confidence.toFixed(2)] : null);
   }
-  return { dists: out, hits: out.filter(v => v <= opts.px).length, ok: out.filter(v => v <= opts.px).length >= opts.need };
+  return { dists: out, land, qinfo, hits: out.filter(v => v <= opts.px).length, ok: out.filter(v => v <= opts.px).length >= opts.need };
+}
+// Section 36: on small scans (1/4 of the field) a width 15-20 % off moves the quarters' expected places by 3 px and more,
+// so a true match fails the fixed 4 px test. The landings themselves measure the width: fit the centre and width
+// (q = centre + width * w_k, the turn kept) to the quarters within `loose` px, keep those within `px` of the fit, and
+// accept with at least `need` of them, the width within `fr` of the candidate's and the centre within `move` px.
+export function quartersFit(qc, d, opts = SUBFIELD_DETECT_ROT.splitFit) {
+  let use = qc.land.map((l, k) => l && qc.dists[k] <= opts.loose ? l : null).filter(Boolean);
+  for (let it = 0; it < 2; it++) {
+    if (use.length < opts.need) return null;
+    // least squares in (cx, cy, S): qx = cx + S*wx, qy = cy + S*wy
+    const m = use.length; let swx = 0, swy = 0, sqx = 0, sqy = 0, sww = 0, swq = 0;
+    for (const [qx, qy, wx, wy] of use) { swx += wx; swy += wy; sqx += qx; sqy += qy; sww += wx * wx + wy * wy; swq += wx * qx + wy * qy; }
+    const den = sww - (swx * swx + swy * swy) / m; if (!(Math.abs(den) > 1e-9)) return null;
+    const S = (swq - (swx * sqx + swy * sqy) / m) / den, cx = (sqx - S * swx) / m, cy = (sqy - S * swy) / m;
+    const res = use.map(([qx, qy, wx, wy]) => Math.hypot(qx - cx - S * wx, qy - cy - S * wy));
+    const keep = use.filter((_, k) => res[k] <= opts.px);
+    if (keep.length === use.length || it === 1) {
+      const ok = keep.length >= opts.need && Math.abs(S / d.frac - 1) <= opts.fr && Math.hypot(cx - d.dx, cy - d.dy) <= opts.move;
+      return ok ? { frac: S, fracY: S * ((d.fracY || d.frac) / d.frac), dx: cx, dy: cy, n: keep.length } : null;
+    }
+    use = keep;
+  }
+  return null;
 }
 export function detectSubFieldRot(refs, afm, aspectY = 1, n = N, opts = SUBFIELD_DETECT_ROT) {
   const R = prepSubRefs(refs, n), at = (f, d) => placeSubField(R, afm, f, Math.min(0.97, f * aspectY), n, SUBFIELD, d);
@@ -951,9 +978,18 @@ export function detectSubFieldRot(refs, afm, aspectY = 1, n = N, opts = SUBFIELD
     const cands = [];
     if (q && q.byPsr && q.accepted) { for (const st of [opts.step / 2, opts.step / 4, opts.step / 8]) { const d0 = q.deg; for (const d of [d0 - st, d0 + st]) { const p = at(q.frac, d); if (p && p.psr > q.psr) q = { ...q, ...p, frac: q.frac }; } } cands.push(q); }
     cands.push(conf);
-    for (const cd of cands) { if (!(Math.abs(cd.deg) <= opts.range + 1e-9)) continue; const qc = subFieldQuarters(R, afm, cd, n, opts.split);
-      if (qc.ok) return { ...cd, accepted: true, byPsr: true, bySplit: true, quarters: qc.dists }; } // byPsr: never replaces a match already accepted at 0 deg
-    return { ...conf, quarters: null };
+    // every candidate is checked first (no early exit), then accepted in order: the plain quarter test, then the width fit
+    const tried = cands.filter(cd => Math.abs(cd.deg) <= opts.range + 1e-9).map(cd => { const qc = subFieldQuarters(R, afm, cd, n, opts.split);
+      return { dx: cd.dx, dy: cd.dy, deg: cd.deg, frac: cd.frac, fracY: cd.fracY, psr: cd.psr, dists: qc.dists, land: qc.land, qinfo: qc.qinfo, ok: qc.ok, full: cd }; });
+    // Section 36: the quarter check alone let 2 of 60 unrelated maps through (8 pairings instead of 6), and one true
+    // 1/4 scan was placed 16.5 deg off. The peak sharpness scaled by scan size (PSR / sqrt(width)) separates them: wrong
+    // placements 15.5-16.5, true placements 17.7-39.8 (72 single-BSD scans). Unrelated maps also reached 17.9-20.9,
+    // but never with the quarters agreeing, so both must hold.
+    const sharp = cd => !(opts.split.psrN > 0) || cd.psr / Math.sqrt(cd.frac) >= opts.split.psrN;
+    for (const t of tried) if (t.ok && sharp(t)) return { ...t.full, accepted: true, byPsr: true, bySplit: true, quarters: t.dists, splitTried: tried }; // byPsr: never replaces a match already accepted at 0 deg
+    if (opts.splitFit?.on) for (const t of tried) { const ft = quartersFit({ dists: t.dists, land: t.land }, t, opts.splitFit); t.fit = ft;
+      if (ft && sharp(t)) return { ...t.full, frac: ft.frac, fracY: ft.fracY, accepted: true, byPsr: true, bySplit: true, byFit: true, quarters: t.dists, splitTried: tried }; }
+    return { ...conf, quarters: null, splitTried: tried };
   }
   // 2) PSR route (section 29): noisy BSD height, where the confidence measure fails
   for (const st of [opts.step / 2, opts.step / 4]) { const d0 = bd; for (const d of [d0 - st, d0 + st]) { if (Math.abs(d) < 1e-9) continue; const p = at(bf, d); if (p && p.psr > bp.psr) { bp = p; bd = d; } } }
