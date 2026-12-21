@@ -429,6 +429,18 @@ Reproduce with `tools/workbench_tune.html`.
 
 **Stress-tested and checked on published data** ([docs/WORKBENCH_STRESS.md](docs/WORKBENCH_STRESS.md)).
 
+*Final status (21 December 2026).* The workbench model is complete; development stopped after section 42 of
+[docs/WORKBENCH_STRESS.md](docs/WORKBENCH_STRESS.md). Each of its 42 sections fixed or measured one weakness and reran every
+earlier test. The final regression set (349 stress inputs from sections 37-42) passes 1598 of 1730 checks, and sections
+39-42 each left it unchanged. The last three sections teach the phase map to recognise a field that is all one phase,
+including with scan-line streaks and with unequal detector gains, instead of splitting its noise into two phases. The limits
+that remain are limits of the data, not of the method, and are listed with measurements at the end of that file:
+- very noisy BSD;
+- EDS maps with very few counts;
+- small AFM scans placed without their width;
+- height up vs down without an AFM or a known detector side;
+- no registration for an EDS map with no contrast.
+
 *Published data.* On the published three-detector SEM images of [sem2surface](https://github.com/vyastreb/sem2surface)
 (Neggers et al. 2021; BSD-3 licence), the workbench now gives a height map. Before, it needed four labelled
 quadrants.
