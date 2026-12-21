@@ -8,6 +8,14 @@ After the tuning in `docs/WORKBENCH_TUNING.md`, the workbench was tested on inpu
 
 Fixes were chosen on one set of seeds and reported on another. Every earlier test group was rerun to check that nothing got worse.
 
+**Final status (21 December 2026).** This file now has 42 sections, and the model is complete: no further changes are planned.
+- The final regression set (349 stress inputs, sections 37-42) passes 1598 of 1730 checks; sections 39-42 each left
+  every recorded value unchanged.
+- Sections 40-42 made the phase map recognise one-phase fields, including fields with scan-line streaks and with unequal
+  detector gains.
+- What is still weak, and why, is listed under **Limits** at the end. These are limits of the data (noise, counts,
+  missing AFM or width, no contrast), each measured, not untested parts of the method.
+
 ## 1. Published data: sem2surface (Neggers et al. 2021)
 
 **Source.** The images come from Vladislav A. Yastrebov's [sem2surface](https://github.com/vyastreb/sem2surface) (BSD 3-Clause licence). It implements the multi-detector BSE topography method of Neggers et al., *Ultramicroscopy* (2021).
